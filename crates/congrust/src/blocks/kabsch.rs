@@ -8,6 +8,8 @@ type Key = [[f64; 4]; 4];
 
 const NEWTON_MAX_ITER: usize = 50;
 const NEWTON_TOL: f64 = 1e-14;
+const NEWTON_FLOOR: f64 = 1e-12;
+const GAP_MIN: f64 = 1e-2;
 const ADJUGATE_MIN: f64 = 1e-6;
 
 fn correlation(reference: &[Point], target: &[Point], s: f64) -> Rot {
@@ -106,6 +108,29 @@ pub(crate) fn fit_centered_eigen(
     (rotation, direct_distance(reference, target, &rotation, s))
 }
 
+/// The adjugate loses accuracy as 1/gap^2, so a top eigenvalue closer than GAP_MIN (relative
+/// to itself, the spectral radius of the traceless key matrix) to the second one is left to the eigen solver. Newton on the deflated cubic from the right
+/// decreases monotonically towards the second root.
+fn has_gap(lambda: f64, c2: f64, c1: f64) -> bool {
+    let q1 = lambda;
+    let q0 = lambda * lambda + c2;
+    let qm = lambda * (lambda * lambda + c2) + c1;
+    let mut mu = lambda;
+    for _ in 0..NEWTON_MAX_ITER {
+        let value = ((mu + q1) * mu + q0) * mu + qm;
+        let slope = (3.0 * mu + 2.0 * q1) * mu + q0;
+        let next = mu - value / slope;
+        if next.is_nan() || next >= mu {
+            return false;
+        }
+        if next < lambda * (1.0 - GAP_MIN) {
+            return true;
+        }
+        mu = next;
+    }
+    false
+}
+
 fn det3(m: [[f64; 3]; 3]) -> f64 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -153,7 +178,7 @@ pub(crate) fn fit_centered_qcp(
         let dp = 4.0 * l2 * lambda + 2.0 * c2 * lambda + c1;
         let step = p / dp;
         lambda -= step;
-        if step.abs() < NEWTON_TOL * lambda.abs() {
+        if step.abs() < NEWTON_TOL * lambda.abs().max(NEWTON_FLOOR) {
             converged = true;
             break;
         }
@@ -161,7 +186,7 @@ pub(crate) fn fit_centered_qcp(
             return None;
         }
     }
-    if !converged {
+    if !converged || !has_gap(lambda, c2, c1) {
         return None;
     }
 
@@ -423,7 +448,12 @@ mod tests {
         let (rr, _) = centered(reference);
         let (tt, _) = centered(target);
         let (er, ed) = fit_centered_eigen(&rr, &tt, inverted);
-        let (qr, qd) = fit_centered_qcp(&rr, &tt, inverted).expect("qcp converges");
+        let (qr, qd) = fit_centered_qcp(&rr, &tt, inverted).unwrap_or_else(|| {
+            panic!(
+                "qcp converges n={} inv={inverted} unique={unique}",
+                rr.len()
+            )
+        });
         assert!(
             (qd - ed).abs() <= 1e-12 * (1.0 + ed),
             "distance {qd} vs {ed}"
@@ -441,11 +471,11 @@ mod tests {
     #[test]
     fn qcp_matches_eigen() {
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
-        for case in 0..500 {
+        for case in 0..600 {
             let inverted = case % 2 == 1;
             let s = if inverted { -1.0 } else { 1.0 };
             let n = rng.gen_range(4..=60);
-            match case % 5 {
+            match case % 6 {
                 0 | 1 => {
                     let reference = random_points(&mut rng, n);
                     let target = random_points(&mut rng, n);
@@ -465,6 +495,31 @@ mod tests {
                     let q = random_rotation(&mut rng);
                     let reference = transformed(&planar, &q, s, [0.5, 0.0, 1.0]);
                     assert_qcp_matches_eigen(&reference, &planar, inverted, true);
+                }
+                5 => {
+                    let sigma = 10f64.powf(rng.gen_range(-4.0..-2.0));
+                    let line: Vec<Point> = (0..10)
+                        .map(|_| {
+                            let t: f64 = rng.gen_range(-3.0..3.0);
+                            [
+                                t,
+                                sigma * rng.gen_range(-1.0..1.0),
+                                sigma * rng.gen_range(-1.0..1.0),
+                            ]
+                        })
+                        .collect();
+                    let q = random_rotation(&mut rng);
+                    let mut reference = transformed(&line, &q, s, [0.0; 3]);
+                    for p in &mut reference {
+                        for c in p.iter_mut() {
+                            *c += 1e-3 * sigma * rng.gen_range(-1.0..1.0);
+                        }
+                    }
+                    let (rr, _) = centered(&reference);
+                    let (tt, _) = centered(&line);
+                    if fit_centered_qcp(&rr, &tt, inverted).is_some() {
+                        assert_qcp_matches_eigen(&reference, &line, inverted, true);
+                    }
                 }
                 _ => {
                     let m = rng.gen_range(1..=60);
