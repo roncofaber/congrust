@@ -1,3 +1,6 @@
+import copy
+import pickle
+
 import numpy as np
 import pytest
 
@@ -80,3 +83,26 @@ def test_n_polish_setting(rng):
     assert make().n_polish == 1
     with pytest.raises(ValueError):
         congrust.SphericalAlign(n_peaks=10, n_polish=11)
+
+
+def test_pickle_and_deepcopy_keep_settings_and_results(rng):
+    reference = random_cluster(rng, N)
+    moved = reference[rng.permutation(N)] @ random_rotation(rng).T
+    groups = [list(range(6)), list(range(6, N))]
+    for method in (make(), make(groups=groups, n_polish=0, invert=False)):
+        expected = method.align(reference, moved)
+        for clone in (pickle.loads(pickle.dumps(method)), copy.deepcopy(method)):
+            assert (clone.scale, clone.lmax, clone.groups, clone.invert) == (
+                method.scale, method.lmax, method.groups, method.invert)
+            assert (clone.n_peaks, clone.n_polish, clone.max_iter) == (
+                method.n_peaks, method.n_polish, method.max_iter)
+            got = clone.align(reference, moved)
+            assert got.distance == expected.distance
+            np.testing.assert_array_equal(got.rotation, expected.rotation)
+            np.testing.assert_array_equal(got.permutation, expected.permutation)
+
+
+def test_integer_settings_beyond_the_native_range_are_value_errors():
+    for kw in ({"lmax": 2**70}, {"n_peaks": 2**70}, {"max_iter": 2**70}):
+        with pytest.raises(ValueError):
+            congrust.SphericalAlign(**kw)

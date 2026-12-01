@@ -293,6 +293,11 @@ pub fn direct_overlap(
 #[allow(clippy::excessive_precision)]
 mod tests {
     use super::*;
+    use crate::rotation::from_euler_zyz;
+    use crate::wigner::big_d;
+    use rand::{Rng, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+    use std::f64::consts::PI;
 
     #[test]
     fn direct_overlap_gradient_matches_finite_difference() {
@@ -330,12 +335,6 @@ mod tests {
             assert!(err < 1e-6, "axis {axis}: {numeric} vs {analytic}");
         }
     }
-
-    use crate::rotation::from_euler_zyz;
-    use crate::wigner::big_d;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
-    use std::f64::consts::PI;
 
     const SCALED_I: [(usize, f64, f64); 73] = [
         (0, 0.0, 1.0),

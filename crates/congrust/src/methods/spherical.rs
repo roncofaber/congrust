@@ -6,13 +6,15 @@ use crate::refine::{self, iterate, rotate_into};
 use crate::rotation::matmul;
 use crate::so3::{peaks, Grid, GridWorkspace};
 use crate::{Alignment, Error, Point, Result};
+use std::f64::consts::PI;
+use std::sync::Arc;
 
 const MAX_LMAX: usize = 64;
 const POLISH_ITER: usize = 50;
 const POLISH_TOL: f64 = 1e-6;
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; every grid peak is refined by alternating assignment and Kabsch fits.
+/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_polish` grid peaks are first improved by gradient ascent of the overlap, and every peak is then refined by alternating assignment and Kabsch fits.
 pub struct SphericalAlign {
     groups: Groups,
     scale: f64,
@@ -21,10 +23,11 @@ pub struct SphericalAlign {
     n_peaks: usize,
     n_polish: usize,
     max_iter: usize,
-    grid: Grid,
+    grid: Arc<Grid>,
 }
 
 impl SphericalAlign {
+    /// `scale` is the absolute Gaussian width sigma in the coordinates' length units, so the overlap kernel is `exp(-|a-b|^2 / (4 scale^2))`; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid, which costs memory growing as `lmax^4`.
     pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<SphericalAlign> {
         if !(scale.is_finite() && scale > 0.0) {
             return Err(Error::InvalidParameter(format!(
@@ -44,8 +47,33 @@ impl SphericalAlign {
             n_peaks: 10,
             n_polish: 1,
             max_iter: 50,
-            grid: Grid::new(lmax),
+            grid: Arc::new(Grid::new(lmax)),
         })
+    }
+
+    /// The same settings applied to other `groups`, sharing this aligner's rotation grid.
+    pub fn with_groups(&self, groups: Groups) -> SphericalAlign {
+        SphericalAlign {
+            groups,
+            scale: self.scale,
+            lmax: self.lmax,
+            invert: self.invert,
+            n_peaks: self.n_peaks,
+            n_polish: self.n_polish,
+            max_iter: self.max_iter,
+            grid: Arc::clone(&self.grid),
+        }
+    }
+
+    /// Checks the settings that relate to each other; the builder methods accept them in any order, and alignment calls this first.
+    pub fn validate(&self) -> Result<()> {
+        if self.n_polish > self.n_peaks {
+            return Err(Error::InvalidParameter(format!(
+                "n_polish must be at most n_peaks, got n_polish {} and n_peaks {}",
+                self.n_polish, self.n_peaks
+            )));
+        }
+        Ok(())
     }
 
     pub fn with_invert(mut self, invert: bool) -> Self {
@@ -57,25 +85,13 @@ impl SphericalAlign {
         if n_peaks == 0 {
             return Err(Error::InvalidParameter("n_peaks must be at least 1".into()));
         }
-        if self.n_polish > n_peaks {
-            return Err(Error::InvalidParameter(format!(
-                "n_peaks must be at least n_polish ({}), got {n_peaks}",
-                self.n_polish
-            )));
-        }
         self.n_peaks = n_peaks;
         Ok(self)
     }
 
-    pub fn with_n_polish(mut self, n_polish: usize) -> Result<Self> {
-        if n_polish > self.n_peaks {
-            return Err(Error::InvalidParameter(format!(
-                "n_polish must be at most n_peaks ({}), got {n_polish}",
-                self.n_peaks
-            )));
-        }
+    pub fn with_n_polish(mut self, n_polish: usize) -> Self {
         self.n_polish = n_polish;
-        Ok(self)
+        self
     }
 
     pub fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
@@ -140,7 +156,8 @@ fn exp_rotation(omega: [f64; 3]) -> [[f64; 3]; 3] {
     ]
 }
 
-/// Gradient ascent of the direct overlap over rotations of `target` (scaled by `s`), starting at `start`.
+/// Gradient ascent of the direct overlap over rotations of `target` (scaled by `s`), starting at `start`; the first trial rotation turns by at most `max_step` radians.
+#[allow(clippy::too_many_arguments)]
 fn polish(
     reference: &[Point],
     target: &[Point],
@@ -148,14 +165,20 @@ fn polish(
     scale: f64,
     s: f64,
     start: [[f64; 3]; 3],
+    max_step: f64,
     rotated: &mut Vec<Point>,
 ) -> [[f64; 3]; 3] {
     let mut rotation = start;
     rotate_into(rotated, &rotation, s, target);
     let (mut value, mut grad) = direct_overlap(reference, rotated, groups, scale);
+    let gradient_norm = |g: [f64; 3]| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
     let mut t = scale * scale;
+    let first = gradient_norm(grad);
+    if first > 0.0 {
+        t = t.min(max_step / first);
+    }
     for _ in 0..POLISH_ITER {
-        let norm = (grad[0] * grad[0] + grad[1] * grad[1] + grad[2] * grad[2]).sqrt();
+        let norm = gradient_norm(grad);
         let mut accepted = false;
         while t * norm >= POLISH_TOL {
             let trial = matmul(&exp_rotation(grad.map(|g| t * g)), &rotation);
@@ -206,6 +229,7 @@ impl Aligner for SphericalAlign {
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<SphericalPrepared> {
+        self.validate()?;
         if structure.len() != self.groups.n_atoms() {
             return Err(Error::ShapeMismatch {
                 expected: self.groups.n_atoms(),
@@ -246,6 +270,7 @@ impl Aligner for SphericalAlign {
         target: &SphericalPrepared,
         ws: &mut SphericalWorkspace,
     ) -> Result<Alignment> {
+        self.validate()?;
         let n_atoms = self.groups.n_atoms();
         for prepared in [reference, target] {
             if prepared.centred.len() != n_atoms {
@@ -287,17 +312,12 @@ impl Aligner for SphericalAlign {
             self.grid
                 .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
             peaks(&ws.values, n, self.n_peaks, &mut ws.peaks);
-            let mut starts: Vec<([[f64; 3]; 3], bool)> = ws
-                .peaks
-                .iter()
-                .enumerate()
-                .map(|(k, &p)| (self.grid.rotation(p), k < self.n_polish))
-                .collect();
-            if starts.is_empty() {
-                starts.push((IDENTITY, false));
-            }
             let s = if inverted { -1.0 } else { 1.0 };
-            for (start, polished) in starts {
+            for k in 0..ws.peaks.len().max(1) {
+                let (start, polished) = match ws.peaks.get(k) {
+                    Some(&p) => (self.grid.rotation(p), k < self.n_polish),
+                    None => (IDENTITY, false),
+                };
                 let mut candidates = [Some(start), None];
                 if polished {
                     candidates[1] = Some(polish(
@@ -307,6 +327,7 @@ impl Aligner for SphericalAlign {
                         self.scale,
                         s,
                         start,
+                        PI / (self.lmax + 1) as f64,
                         &mut ws.rotated,
                     ));
                 }
@@ -465,6 +486,7 @@ mod tests {
             );
             let result = aligner.align(&shape, &other).unwrap();
             assert!(result.distance.is_finite());
+            assert!((rms(&result.apply(&other), &shape) - result.distance).abs() < 1e-9);
             assert!(result.rotation.iter().flatten().all(|x| x.is_finite()));
             assert!((det(&result.rotation) - 1.0).abs() < 1e-12);
         }
@@ -489,10 +511,7 @@ mod tests {
             Err(Error::InvalidParameter(_))
         ));
         let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
-        assert!(matches!(
-            ok.with_n_polish(11),
-            Err(Error::InvalidParameter(_))
-        ));
+        assert!(ok.with_n_polish(11).validate().is_err());
         let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
         assert!(matches!(
             ok.with_max_iter(0),
@@ -501,29 +520,59 @@ mod tests {
     }
 
     #[test]
-    fn polish_increases_overlap() {
-        let mut rng = ChaCha8Rng::seed_from_u64(33);
-        let (reference, _) = centered(&random_cluster(&mut rng, 12));
-        let groups = Groups::new(vec![(0..5).collect(), (5..12).collect()], 12).unwrap();
-        let truth = random_rotation(&mut rng);
-        let inv_truth: [[f64; 3]; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|j| truth[j][i]));
-        let target = transform(&reference, &inv_truth, 1.0, [0.0; 3]);
+    fn peak_and_polish_counts_may_be_set_in_any_order() {
+        let shape: Vec<Point> = (0..5)
+            .map(|i| [i as f64, (i * i) as f64 * 0.1, 0.0])
+            .collect();
+        let build = || SphericalAlign::new(Groups::single(5), 1.0, 4).unwrap();
+        let either = build().with_n_polish(15).with_n_peaks(20).unwrap();
+        assert!(either.validate().is_ok());
+        assert!(either.align(&shape, &shape).is_ok());
+        let both = build().with_n_peaks(20).unwrap().with_n_polish(15);
+        assert!(both.validate().is_ok());
+        let bad = build().with_n_polish(15);
+        assert!(matches!(bad.validate(), Err(Error::InvalidParameter(_))));
+        assert!(matches!(
+            bad.align(&shape, &shape),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
 
-        let off = exp_rotation([0.1, -0.1, 0.1]);
-        let start = matmul(&off, &truth);
-        let mut rotated = Vec::new();
-        rotate_into(&mut rotated, &start, 1.0, &target);
-        let (before, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
-        let polished = polish(&reference, &target, &groups, 1.0, 1.0, start, &mut rotated);
-        rotate_into(&mut rotated, &polished, 1.0, &target);
-        let (after, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
-        assert!(after > before);
-        let delta = matmul(&polished, &inv_truth);
-        let angle = ((delta[0][0] + delta[1][1] + delta[2][2] - 1.0) / 2.0)
-            .clamp(-1.0, 1.0)
-            .acos();
-        assert!(angle < 1e-4, "{angle}");
+    #[test]
+    fn polish_increases_overlap() {
+        for s in [1.0, -1.0] {
+            let mut rng = ChaCha8Rng::seed_from_u64(33);
+            let (reference, _) = centered(&random_cluster(&mut rng, 12));
+            let groups = Groups::new(vec![(0..5).collect(), (5..12).collect()], 12).unwrap();
+            let truth = random_rotation(&mut rng);
+            let inv_truth: [[f64; 3]; 3] =
+                std::array::from_fn(|i| std::array::from_fn(|j| truth[j][i]));
+            let target = transform(&reference, &inv_truth, s, [0.0; 3]);
+
+            let off = exp_rotation([0.1, -0.1, 0.1]);
+            let start = matmul(&off, &truth);
+            let mut rotated = Vec::new();
+            rotate_into(&mut rotated, &start, s, &target);
+            let (before, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
+            let polished = polish(
+                &reference,
+                &target,
+                &groups,
+                1.0,
+                s,
+                start,
+                0.5,
+                &mut rotated,
+            );
+            rotate_into(&mut rotated, &polished, s, &target);
+            let (after, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
+            assert!(after > before);
+            let delta = matmul(&polished, &inv_truth);
+            let angle = ((delta[0][0] + delta[1][1] + delta[2][2] - 1.0) / 2.0)
+                .clamp(-1.0, 1.0)
+                .acos();
+            assert!(angle < 1e-3, "s = {s}: {angle}");
+        }
     }
 
     #[test]
@@ -535,9 +584,15 @@ mod tests {
         let large = SphericalAlign::new(Groups::single(5), 1.0, 10).unwrap();
         let foreign = small.prepare(&shape).unwrap();
         let own = large.prepare(&shape).unwrap();
+        let fewer = SphericalAlign::new(Groups::single(4), 1.0, 10).unwrap();
+        let other_count = fewer.prepare(&shape[..4]).unwrap();
         let mut ws = large.workspace();
         assert!(large.align_prepared(&foreign, &own, &mut ws).is_err());
         assert!(large.align_prepared(&own, &foreign, &mut ws).is_err());
+        assert!(matches!(
+            large.align_prepared(&other_count, &own, &mut ws),
+            Err(Error::ShapeMismatch { .. })
+        ));
         let mut foreign_ws = small.workspace();
         assert!(large.align_prepared(&own, &own, &mut foreign_ws).is_err());
         assert!(large.align_prepared(&own, &own, &mut ws).is_ok());

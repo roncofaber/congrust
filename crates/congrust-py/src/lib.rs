@@ -285,35 +285,40 @@ struct Spherical {
     max_iter: usize,
     #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
-    fixed: Option<Arc<SphericalAlign>>,
+    base: Arc<SphericalAlign>,
     cache: Mutex<HashMap<usize, Arc<SphericalAlign>>>,
 }
 
-impl Spherical {
-    fn build(&self, n_atoms: usize) -> PyResult<SphericalAlign> {
-        let groups = match &self.groups {
-            None => Groups::single(n_atoms),
-            Some(members) => Groups::new(members.clone(), n_atoms).map_err(core_error)?,
-        };
-        SphericalAlign::new(groups, self.scale, self.lmax)
-            .and_then(|m| m.with_n_peaks(self.n_peaks))
-            .and_then(|m| m.with_n_polish(self.n_polish))
-            .and_then(|m| m.with_max_iter(self.max_iter))
-            .map(|m| m.with_invert(self.invert))
-            .map_err(core_error)
-    }
+type SphericalSettings = (f64, usize, Option<Vec<Vec<u32>>>, bool, usize, usize, usize);
 
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalAlign>> {
-        if let Some(fixed) = &self.fixed {
-            return Ok(Arc::clone(fixed));
+fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error> {
+    let (scale, lmax, groups, invert, n_peaks, n_polish, max_iter) = settings;
+    let groups = match groups {
+        None => Groups::single(1),
+        Some(members) => {
+            let n_atoms = members.iter().map(Vec::len).sum();
+            Groups::new(members, n_atoms)?
+        }
+    };
+    let method = SphericalAlign::new(groups, scale, lmax)?
+        .with_n_peaks(n_peaks)?
+        .with_n_polish(n_polish)
+        .with_max_iter(max_iter)?
+        .with_invert(invert);
+    method.validate()?;
+    Ok(method)
+}
+
+impl Spherical {
+    fn method(&self, n_atoms: usize) -> Arc<SphericalAlign> {
+        if self.groups.is_some() {
+            return Arc::clone(&self.base);
         }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&n_atoms) {
-            return Ok(Arc::clone(found));
-        }
-        let built = Arc::new(self.build(n_atoms)?);
-        cache.insert(n_atoms, Arc::clone(&built));
-        Ok(built)
+        let found = cache
+            .entry(n_atoms)
+            .or_insert_with(|| Arc::new(self.base.with_groups(Groups::single(n_atoms))));
+        Arc::clone(found)
     }
 }
 
@@ -321,7 +326,9 @@ impl Spherical {
 impl Spherical {
     #[new]
     #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_polish, max_iter))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         scale: f64,
         lmax: usize,
         groups: Option<Vec<Vec<u32>>>,
@@ -330,7 +337,19 @@ impl Spherical {
         n_polish: usize,
         max_iter: usize,
     ) -> PyResult<Self> {
-        let mut this = Spherical {
+        let settings = (
+            scale,
+            lmax,
+            groups.clone(),
+            invert,
+            n_peaks,
+            n_polish,
+            max_iter,
+        );
+        let base = py
+            .detach(|| build_spherical(settings))
+            .map_err(core_error)?;
+        Ok(Spherical {
             scale,
             lmax,
             invert,
@@ -338,17 +357,9 @@ impl Spherical {
             n_polish,
             max_iter,
             groups,
-            fixed: None,
+            base: Arc::new(base),
             cache: Mutex::new(HashMap::new()),
-        };
-        let n_atoms = this.groups.as_ref().map(|g| g.iter().map(Vec::len).sum());
-        match n_atoms {
-            Some(n) => this.fixed = Some(Arc::new(this.build(n)?)),
-            None => {
-                this.build(1)?;
-            }
-        }
-        Ok(this)
+        })
     }
 
     fn align<'py>(
@@ -357,7 +368,7 @@ impl Spherical {
         reference: PyReadonlyArray2<'py, f64>,
         target: PyReadonlyArray2<'py, f64>,
     ) -> PyResult<Arrays<'py>> {
-        let method = self.method(reference.shape()[0])?;
+        let method = self.method(reference.shape()[0]);
         run_align(py, &*method, &reference, &target)
     }
 
@@ -371,7 +382,7 @@ impl Spherical {
         threads: Option<usize>,
         distances_only: bool,
     ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms)?;
+        let method = self.method(n_atoms);
         run_one_to_many(
             py,
             &*method,
@@ -393,7 +404,7 @@ impl Spherical {
         threads: Option<usize>,
         distances_only: bool,
     ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms)?;
+        let method = self.method(n_atoms);
         run_many_to_many(
             py,
             &*method,
@@ -414,7 +425,7 @@ impl Spherical {
         threads: Option<usize>,
         distances_only: bool,
     ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms)?;
+        let method = self.method(n_atoms);
         run_all_pairs(py, &*method, &structures, n_atoms, threads, distances_only)
     }
 }

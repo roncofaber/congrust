@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+import sys
 from collections.abc import Sequence
 
 import numpy as np
@@ -236,6 +237,8 @@ def _count(value, name, minimum):
         raise ValueError(f"{name} must be an integer, got {value!r}") from None
     if n < minimum:
         raise ValueError(f"{name} must be at least {minimum}, got {n}")
+    if n > sys.maxsize:
+        raise ValueError(f"{name} must be at most {sys.maxsize}, got {n}")
     return n
 
 
@@ -263,12 +266,14 @@ class IterativeAlign(_Method):
 class SphericalAlign(_Method):
     """Global alignment by Gaussian overlap over a grid of rotations, with every peak refined.
 
-    ``scale`` is the Gaussian width as a fraction of the structure's size (positive),
-    ``lmax`` the harmonic cutoff (0 to 64, which sets the rotation grid), ``n_peaks`` the
-    number of grid peaks refined, ``n_polish`` how many of the best peaks are first improved by
-    local maximization of the overlap (0 to ``n_peaks``). ``groups`` restricts matching as in ``IterativeAlign``;
-    with ``None`` all atoms form one group and the grid is built on first use for each atom
-    count. Settings are fixed at construction.
+    `scale` is the absolute Gaussian width sigma (positive), in the length units of the
+    coordinates; the overlap kernel is `exp(-|a - b|**2 / (4 * scale**2))`. `lmax` is the
+    harmonic cutoff (0 to 64), which sets the rotation grid; memory grows as `lmax**4`.
+    `n_peaks` is the number of grid peaks refined, `n_polish` how many of the best peaks
+    are first improved by local maximization of the overlap (0 to `n_peaks`). `groups`
+    restricts matching as in `IterativeAlign`; with `None` all atoms form one group sized
+    to each input. The rotation grid is built once at construction and shared by all atom
+    counts. Settings are fixed at construction.
     """
 
     def __init__(self, scale: float = 0.8, lmax: int = 10,
@@ -283,6 +288,12 @@ class SphericalAlign(_Method):
             _count(n_peaks, "n_peaks", 0),
             _count(n_polish, "n_polish", 0), _count(max_iter, "max_iter", 0),
         )
+
+    def __reduce__(self):
+        return (SphericalAlign, (
+            self.scale, self.lmax, self.groups, self.invert,
+            self.n_peaks, self.n_polish, self.max_iter,
+        ))
 
     scale = property(lambda self: self._core.scale)
     lmax = property(lambda self: self._core.lmax)
