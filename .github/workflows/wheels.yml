@@ -53,7 +53,9 @@ jobs:
       - name: Test the wheel under QEMU
         if: matrix.name == 'linux-aarch64'
         run: |
-          docker run --rm --platform linux/arm64 -v "$PWD:/work" -w /work python:3.12 bash -c '
+          # QEMU's default "max" CPU exposes SVE, and numpy's OpenBLAS SVE kernels give wrong
+          # matmul results under emulation, which corrupts the test inputs; pin a CPU without SVE.
+          docker run --rm --platform linux/arm64 -e QEMU_CPU=neoverse-n1 -e CI=1 -v "$PWD:/work" -w /work python:3.12 bash -c '
             python -m venv /tmp/env &&
             /tmp/env/bin/pip install numpy pytest ase &&
             /tmp/env/bin/pip install --no-index --no-deps --find-links dist congrust &&
