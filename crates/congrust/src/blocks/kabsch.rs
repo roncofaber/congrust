@@ -3,9 +3,14 @@ use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::{Error, Point, Result};
 use nalgebra::{Matrix4, SymmetricEigen};
 
-pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([[f64; 3]; 3], f64) {
-    debug_assert_eq!(reference.len(), target.len());
-    let s = if inverted { -1.0 } else { 1.0 };
+type Rot = [[f64; 3]; 3];
+type Key = [[f64; 4]; 4];
+
+const NEWTON_MAX_ITER: usize = 50;
+const NEWTON_TOL: f64 = 1e-14;
+const ADJUGATE_MIN: f64 = 1e-6;
+
+fn correlation(reference: &[Point], target: &[Point], s: f64) -> Rot {
     let mut c = [[0.0; 3]; 3];
     for (r, t) in reference.iter().zip(target) {
         for a in 0..3 {
@@ -14,32 +19,42 @@ pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([
             }
         }
     }
-    let key = Matrix4::new(
-        c[0][0] + c[1][1] + c[2][2],
-        c[1][2] - c[2][1],
-        c[2][0] - c[0][2],
-        c[0][1] - c[1][0],
-        c[1][2] - c[2][1],
-        c[0][0] - c[1][1] - c[2][2],
-        c[0][1] + c[1][0],
-        c[2][0] + c[0][2],
-        c[2][0] - c[0][2],
-        c[0][1] + c[1][0],
-        -c[0][0] + c[1][1] - c[2][2],
-        c[1][2] + c[2][1],
-        c[0][1] - c[1][0],
-        c[2][0] + c[0][2],
-        c[1][2] + c[2][1],
-        -c[0][0] - c[1][1] + c[2][2],
-    );
-    let eig = SymmetricEigen::new(key);
-    let best = (0..4)
-        .max_by(|&i, &j| eig.eigenvalues[i].total_cmp(&eig.eigenvalues[j]))
-        .unwrap_or(0);
-    let q = eig.eigenvectors.column(best);
-    let norm = q.norm();
-    let (w, x, y, z) = (q[0] / norm, q[1] / norm, q[2] / norm, q[3] / norm);
-    let rotation = [
+    c
+}
+
+fn key_matrix(c: &Rot) -> Key {
+    [
+        [
+            c[0][0] + c[1][1] + c[2][2],
+            c[1][2] - c[2][1],
+            c[2][0] - c[0][2],
+            c[0][1] - c[1][0],
+        ],
+        [
+            c[1][2] - c[2][1],
+            c[0][0] - c[1][1] - c[2][2],
+            c[0][1] + c[1][0],
+            c[2][0] + c[0][2],
+        ],
+        [
+            c[2][0] - c[0][2],
+            c[0][1] + c[1][0],
+            -c[0][0] + c[1][1] - c[2][2],
+            c[1][2] + c[2][1],
+        ],
+        [
+            c[0][1] - c[1][0],
+            c[2][0] + c[0][2],
+            c[1][2] + c[2][1],
+            -c[0][0] - c[1][1] + c[2][2],
+        ],
+    ]
+}
+
+fn rotation_from_quaternion(q: [f64; 4]) -> Rot {
+    let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let [w, x, y, z] = q.map(|v| v / norm);
+    [
         [
             1.0 - 2.0 * (y * y + z * z),
             2.0 * (x * y - w * z),
@@ -55,7 +70,10 @@ pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([
             2.0 * (y * z + w * x),
             1.0 - 2.0 * (x * x + y * y),
         ],
-    ];
+    ]
+}
+
+fn direct_distance(reference: &[Point], target: &[Point], rotation: &Rot, s: f64) -> f64 {
     let mut sq = 0.0;
     for (r, t) in reference.iter().zip(target) {
         for k in 0..3 {
@@ -63,7 +81,112 @@ pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([
             sq += (v - r[k]) * (v - r[k]);
         }
     }
-    (rotation, sq.sqrt())
+    sq.sqrt()
+}
+
+pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> (Rot, f64) {
+    fit_centered_qcp(reference, target, inverted)
+        .unwrap_or_else(|| fit_centered_eigen(reference, target, inverted))
+}
+
+pub(crate) fn fit_centered_eigen(
+    reference: &[Point],
+    target: &[Point],
+    inverted: bool,
+) -> (Rot, f64) {
+    debug_assert_eq!(reference.len(), target.len());
+    let s = if inverted { -1.0 } else { 1.0 };
+    let k = key_matrix(&correlation(reference, target, s));
+    let eig = SymmetricEigen::new(Matrix4::from_fn(|i, j| k[i][j]));
+    let best = (0..4)
+        .max_by(|&i, &j| eig.eigenvalues[i].total_cmp(&eig.eigenvalues[j]))
+        .unwrap_or(0);
+    let q = eig.eigenvectors.column(best);
+    let rotation = rotation_from_quaternion([q[0], q[1], q[2], q[3]]);
+    (rotation, direct_distance(reference, target, &rotation, s))
+}
+
+fn det3(m: [[f64; 3]; 3]) -> f64 {
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+fn minor(a: &Key, row: usize, col: usize) -> f64 {
+    let skip = |k: usize, gap: usize| if k < gap { k } else { k + 1 };
+    det3(std::array::from_fn(|i| {
+        std::array::from_fn(|j| a[skip(i, row)][skip(j, col)])
+    }))
+}
+
+fn det4(a: &Key) -> f64 {
+    (0..4)
+        .map(|j| if j % 2 == 0 { 1.0 } else { -1.0 } * a[0][j] * minor(a, 0, j))
+        .sum()
+}
+
+pub(crate) fn fit_centered_qcp(
+    reference: &[Point],
+    target: &[Point],
+    inverted: bool,
+) -> Option<(Rot, f64)> {
+    debug_assert_eq!(reference.len(), target.len());
+    let s = if inverted { -1.0 } else { 1.0 };
+    let norms = |p: &[Point]| p.iter().flatten().map(|v| v * v).sum::<f64>();
+    let scale = 0.5 * (norms(reference) + norms(target));
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let mut c = correlation(reference, target, s);
+    c.iter_mut().flatten().for_each(|v| *v /= scale);
+    let key = key_matrix(&c);
+
+    // Characteristic polynomial of the traceless key matrix (Theobald 2005).
+    let c2 = -2.0 * c.iter().flatten().map(|v| v * v).sum::<f64>();
+    let c1 = -8.0 * det3(c);
+    let c0 = det4(&key);
+    let mut lambda = 1.0;
+    let mut converged = false;
+    for _ in 0..NEWTON_MAX_ITER {
+        let l2 = lambda * lambda;
+        let p = (l2 + c2) * l2 + c1 * lambda + c0;
+        let dp = 4.0 * l2 * lambda + 2.0 * c2 * lambda + c1;
+        let step = p / dp;
+        lambda -= step;
+        if step.abs() < NEWTON_TOL * lambda.abs() {
+            converged = true;
+            break;
+        }
+        if !step.is_finite() {
+            return None;
+        }
+    }
+    if !converged {
+        return None;
+    }
+
+    // Any nonzero column of adj(K - lambda I) is proportional to the top eigenvector (Liu et al. 2010).
+    let mut shifted = key;
+    for (i, row) in shifted.iter_mut().enumerate() {
+        row[i] -= lambda;
+    }
+    let mut best: Option<([f64; 4], f64)> = None;
+    for j in 0..4 {
+        let column: [f64; 4] = std::array::from_fn(|i| {
+            let sign = if (i + j) % 2 == 0 { 1.0 } else { -1.0 };
+            sign * minor(&shifted, i, j)
+        });
+        let norm2 = column.iter().map(|v| v * v).sum::<f64>();
+        if best.is_none_or(|(_, b)| norm2 > b) {
+            best = Some((column, norm2));
+        }
+    }
+    let (q, norm2) = best?;
+    if norm2.is_nan() || norm2.sqrt() <= ADJUGATE_MIN {
+        return None;
+    }
+    let rotation = rotation_from_quaternion(q);
+    Some((rotation, direct_distance(reference, target, &rotation, s)))
 }
 
 pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alignment> {
@@ -289,6 +412,102 @@ mod tests {
         let a = fit(&reference, &target, false).unwrap();
         assert!(a.rotation.iter().flatten().all(|x| x.is_finite()));
         assert!(a.distance.is_finite());
+    }
+
+    fn assert_qcp_matches_eigen(
+        reference: &[Point],
+        target: &[Point],
+        inverted: bool,
+        unique: bool,
+    ) {
+        let (rr, _) = centered(reference);
+        let (tt, _) = centered(target);
+        let (er, ed) = fit_centered_eigen(&rr, &tt, inverted);
+        let (qr, qd) = fit_centered_qcp(&rr, &tt, inverted).expect("qcp converges");
+        assert!(
+            (qd - ed).abs() <= 1e-12 * (1.0 + ed),
+            "distance {qd} vs {ed}"
+        );
+        assert_abs_diff_eq!(det(&qr), 1.0, epsilon = 1e-12);
+        if unique {
+            for i in 0..3 {
+                for j in 0..3 {
+                    assert_abs_diff_eq!(qr[i][j], er[i][j], epsilon = 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qcp_matches_eigen() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
+        for case in 0..500 {
+            let inverted = case % 2 == 1;
+            let s = if inverted { -1.0 } else { 1.0 };
+            let n = rng.gen_range(4..=60);
+            match case % 5 {
+                0 | 1 => {
+                    let reference = random_points(&mut rng, n);
+                    let target = random_points(&mut rng, n);
+                    assert_qcp_matches_eigen(&reference, &target, inverted, true);
+                }
+                2 => {
+                    let target = random_points(&mut rng, n);
+                    let q = random_rotation(&mut rng);
+                    let reference = transformed(&target, &q, s, [1.0, -2.0, 3.0]);
+                    assert_qcp_matches_eigen(&reference, &target, inverted, true);
+                }
+                3 => {
+                    let planar: Vec<Point> = random_points(&mut rng, n)
+                        .iter()
+                        .map(|p| [p[0], p[1], 0.0])
+                        .collect();
+                    let q = random_rotation(&mut rng);
+                    let reference = transformed(&planar, &q, s, [0.5, 0.0, 1.0]);
+                    assert_qcp_matches_eigen(&reference, &planar, inverted, true);
+                }
+                _ => {
+                    let m = rng.gen_range(1..=60);
+                    let line: Vec<Point> = (0..m)
+                        .map(|_| {
+                            let t: f64 = rng.gen_range(-3.0..3.0);
+                            [t, 2.0 * t, -t]
+                        })
+                        .collect();
+                    let q = random_rotation(&mut rng);
+                    let reference = transformed(&line, &q, s, [0.0; 3]);
+                    let (rr, _) = centered(&reference);
+                    let (tt, _) = centered(&line);
+                    let (_, ed) = fit_centered_eigen(&rr, &tt, inverted);
+                    let (fr, fd) = fit_centered(&rr, &tt, inverted);
+                    assert!((fd - ed).abs() <= 1e-12 * (1.0 + ed));
+                    assert_abs_diff_eq!(det(&fr), 1.0, epsilon = 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn qcp_falls_back_on_degenerate() {
+        let single = [[0.0; 3]];
+        let coincident = [[0.0; 3]; 4];
+        let line = [[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let line_y = [[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let cases: [(&[Point], &[Point]); 3] = [
+            (&single, &single),
+            (&coincident, &coincident),
+            (&line, &line_y),
+        ];
+        for (reference, target) in cases {
+            for inverted in [false, true] {
+                assert!(fit_centered_qcp(reference, target, inverted).is_none());
+                let (rotation, distance) = fit_centered(reference, target, inverted);
+                let (er, ed) = fit_centered_eigen(reference, target, inverted);
+                assert_eq!(rotation, er);
+                assert_eq!(distance, ed);
+                assert_abs_diff_eq!(det(&rotation), 1.0, epsilon = 1e-12);
+            }
+        }
     }
 
     #[test]
