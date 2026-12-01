@@ -1,9 +1,10 @@
-use crate::alignment::Alignment;
 use crate::alignment::Permutation;
+use crate::alignment::{Alignment, Source};
 use crate::blocks::assignment;
 use crate::blocks::groups::{assign_into, Groups};
 use crate::blocks::kabsch::fit_centered;
-use crate::{Point, Result};
+use crate::blocks::rotation::Rotation;
+use crate::{Error, Point, Result};
 
 pub(crate) fn rotate_into(
     out: &mut Vec<Point>,
@@ -28,6 +29,44 @@ pub struct Workspace {
     matched: Vec<Point>,
     perm: Vec<u32>,
     next: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Start {
+    pub rotation: Rotation,
+    pub inverted: bool,
+    pub source: Source,
+}
+
+/// Refines every start in order and keeps the lowest distance; on exact ties the earlier start wins. `translation` of the result is left at zero.
+pub fn best_of_starts(
+    reference: &[Point],
+    target: &[Point],
+    groups: &Groups,
+    starts: &[Start],
+    max_iter: usize,
+    ws: &mut Workspace,
+) -> Result<Alignment> {
+    let mut best: Option<Alignment> = None;
+    for start in starts {
+        let candidate = iterate(
+            reference,
+            target,
+            groups,
+            start.rotation,
+            start.inverted,
+            max_iter,
+            ws,
+        )?
+        .with_source(start.source);
+        if best
+            .as_ref()
+            .is_none_or(|b| candidate.distance < b.distance)
+        {
+            best = Some(candidate);
+        }
+    }
+    best.ok_or_else(|| Error::InvalidParameter("at least one start is required".into()))
 }
 
 /// Inputs must be centred, finite, and match `groups`; `translation` of the result is left at zero.
@@ -77,6 +116,8 @@ mod tests {
     use super::*;
     use crate::alignment::Permutation;
     use crate::blocks::geometry::centered;
+    use crate::blocks::refine::{best_of_starts, Start};
+    use crate::Error;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
 
@@ -128,5 +169,61 @@ mod tests {
             .sum::<f64>()
             .sqrt();
         assert!((direct - result.distance).abs() < 1e-9);
+    }
+
+    const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    fn start(source: Source) -> Start {
+        Start {
+            rotation: IDENTITY,
+            inverted: false,
+            source,
+        }
+    }
+
+    #[test]
+    fn best_of_starts_keeps_earlier_on_ties() {
+        let reference = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+        let groups = Groups::single(2);
+        let first = start(Source::PrincipalAxes);
+        let second = start(Source::GridPeak {
+            rank: 3,
+            refined: true,
+        });
+        let mut ws = Workspace::default();
+        let a = best_of_starts(
+            &reference,
+            &reference,
+            &groups,
+            &[first, second],
+            5,
+            &mut ws,
+        )
+        .unwrap();
+        let b = best_of_starts(
+            &reference,
+            &reference,
+            &groups,
+            &[second, first],
+            5,
+            &mut ws,
+        )
+        .unwrap();
+        assert_eq!(a.source, Source::PrincipalAxes);
+        assert_eq!(b.source, second.source);
+    }
+
+    #[test]
+    fn best_of_starts_rejects_empty() {
+        let pts = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+        let result = best_of_starts(
+            &pts,
+            &pts,
+            &Groups::single(2),
+            &[],
+            5,
+            &mut Workspace::default(),
+        );
+        assert!(matches!(result, Err(Error::InvalidParameter(_))));
     }
 }

@@ -20,6 +20,17 @@ impl Permutation {
     }
 }
 
+/// Where the winning start of an alignment came from.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    PrincipalAxes,
+    Identity,
+    GridPeak { rank: u32, refined: bool },
+    Frame { rank: u32 },
+    Fallback,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Alignment {
@@ -28,6 +39,7 @@ pub struct Alignment {
     pub translation: Point,
     pub inverted: bool,
     pub permutation: Permutation,
+    pub source: Source,
 }
 
 impl Alignment {
@@ -44,7 +56,13 @@ impl Alignment {
             translation,
             inverted,
             permutation,
+            source: Source::Identity,
         }
+    }
+
+    pub fn with_source(mut self, source: Source) -> Self {
+        self.source = source;
+        self
     }
 
     pub fn apply(&self, target: &[Point]) -> Vec<Point> {
@@ -107,6 +125,7 @@ mod tests {
             translation: c_ref,
             inverted,
             permutation: perm,
+            source: Source::Identity,
         };
         let aligned = alignment.apply(&target);
         for (a, r) in aligned.iter().zip(REFERENCE.iter()) {

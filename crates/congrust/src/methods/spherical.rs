@@ -1,10 +1,11 @@
 use crate::aligner::Aligner;
+use crate::alignment::Source;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::overlap::{
     coefficients, direct_overlap, Coefficients, Harmonics, OverlapScratch,
 };
-use crate::blocks::refine::{self, iterate, rotate_into};
+use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
 use crate::blocks::rotation::matmul;
 use crate::blocks::so3::{peaks, Grid, GridWorkspace};
 use crate::{Alignment, Error, Point, Result};
@@ -309,50 +310,59 @@ impl Aligner for SphericalAlign {
             &[false]
         };
         let n = self.grid.size();
-        let mut best: Option<Alignment> = None;
+        let mut starts: Vec<Start> = Vec::new();
         for &inverted in orientations {
             self.grid
                 .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
             peaks(&ws.values, n, self.n_peaks, &mut ws.peaks);
             let s = if inverted { -1.0 } else { 1.0 };
-            for k in 0..ws.peaks.len().max(1) {
-                let (start, refined) = match ws.peaks.get(k) {
-                    Some(&p) => (self.grid.rotation(p), k < self.n_refine_peaks),
-                    None => (IDENTITY, false),
-                };
-                let mut candidates = [Some(start), None];
-                if refined {
-                    candidates[1] = Some(refine_peak(
-                        &reference.centred,
-                        &target.centred,
-                        &self.groups,
-                        self.scale,
-                        s,
-                        start,
-                        PI / (self.lmax + 1) as f64,
-                        &mut ws.rotated,
-                    ));
-                }
-                for start in candidates.into_iter().flatten() {
-                    let candidate = iterate(
-                        &reference.centred,
-                        &target.centred,
-                        &self.groups,
-                        start,
+            if ws.peaks.is_empty() {
+                starts.push(Start {
+                    rotation: IDENTITY,
+                    inverted,
+                    source: Source::Fallback,
+                });
+            }
+            for (k, &peak) in ws.peaks.iter().enumerate() {
+                let rank = k as u32;
+                let raw = self.grid.rotation(peak);
+                starts.push(Start {
+                    rotation: raw,
+                    inverted,
+                    source: Source::GridPeak {
+                        rank,
+                        refined: false,
+                    },
+                });
+                if k < self.n_refine_peaks {
+                    starts.push(Start {
+                        rotation: refine_peak(
+                            &reference.centred,
+                            &target.centred,
+                            &self.groups,
+                            self.scale,
+                            s,
+                            raw,
+                            PI / (self.lmax + 1) as f64,
+                            &mut ws.rotated,
+                        ),
                         inverted,
-                        self.max_iter,
-                        &mut ws.refine,
-                    )?;
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| candidate.distance < b.distance)
-                    {
-                        best = Some(candidate);
-                    }
+                        source: Source::GridPeak {
+                            rank,
+                            refined: true,
+                        },
+                    });
                 }
             }
         }
-        let mut best = best.expect("at least one start orientation");
+        let mut best = best_of_starts(
+            &reference.centred,
+            &target.centred,
+            &self.groups,
+            &starts,
+            self.max_iter,
+            &mut ws.refine,
+        )?;
         best.translation = reference.centroid;
         Ok(best)
     }
@@ -598,5 +608,15 @@ mod tests {
         let mut foreign_ws = small.workspace();
         assert!(large.align_prepared(&own, &own, &mut foreign_ws).is_err());
         assert!(large.align_prepared(&own, &own, &mut ws).is_ok());
+    }
+
+    #[test]
+    fn source_reports_grid_peak() {
+        let mut rng = ChaCha8Rng::seed_from_u64(22);
+        let reference = random_cluster(&mut rng, 20);
+        let target = scrambled_copy(&mut rng, &reference, 1.0);
+        let aligner = SphericalAlign::new(groups_8_12(), 1.0, 10).unwrap();
+        let result = aligner.align(&reference, &target).unwrap();
+        assert!(matches!(result.source, Source::GridPeak { .. }));
     }
 }

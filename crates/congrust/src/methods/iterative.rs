@@ -1,18 +1,9 @@
-use nalgebra::{Matrix3, SymmetricEigen};
-
 use crate::aligner::Aligner;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
-use crate::blocks::refine::{iterate, Workspace};
+use crate::blocks::refine::{best_of_starts, Start, Workspace};
+use crate::blocks::starts::{principal_axes, Axes};
 use crate::{Alignment, Error, Point, Result};
-
-const SIGNS: [[f64; 3]; 4] = [
-    [1.0, 1.0, 1.0],
-    [1.0, -1.0, -1.0],
-    [-1.0, 1.0, -1.0],
-    [-1.0, -1.0, 1.0],
-];
-const REPEATED_EIGENVALUE_TOLERANCE: f64 = 1e-6;
 
 #[derive(Debug, Clone)]
 pub struct IterativeAlign {
@@ -35,61 +26,8 @@ impl IterativeAlign {
 pub struct IterativePrepared {
     centred: Vec<Point>,
     centroid: Point,
-    axes: [[f64; 3]; 3],
-    repeated_axes: bool,
+    axes: Axes,
 }
-
-fn principal_axes(centred: &[Point]) -> ([[f64; 3]; 3], bool) {
-    let mut cov = Matrix3::<f64>::zeros();
-    for p in centred {
-        for a in 0..3 {
-            for b in 0..3 {
-                cov[(a, b)] += p[a] * p[b];
-            }
-        }
-    }
-    let eig = SymmetricEigen::new(cov);
-    let mut order = [0usize, 1, 2];
-    order.sort_by(|&i, &j| eig.eigenvalues[j].total_cmp(&eig.eigenvalues[i]));
-    let values = order.map(|i| eig.eigenvalues[i]);
-    let scale = values[0].abs().max(f64::MIN_POSITIVE);
-    let repeated =
-        (0..2).any(|k| (values[k] - values[k + 1]).abs() <= REPEATED_EIGENVALUE_TOLERANCE * scale);
-    let mut axes = [[0.0; 3]; 3];
-    for (k, &i) in order.iter().enumerate() {
-        for c in 0..3 {
-            axes[k][c] = eig.eigenvectors[(c, i)];
-        }
-    }
-    let a = axes;
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if det < 0.0 {
-        for x in &mut axes[2] {
-            *x = -*x;
-        }
-    }
-    (axes, repeated)
-}
-
-fn axis_rotation(
-    reference: &[[f64; 3]; 3],
-    target: &[[f64; 3]; 3],
-    signs: &[f64; 3],
-) -> [[f64; 3]; 3] {
-    let mut r = [[0.0; 3]; 3];
-    for k in 0..3 {
-        for a in 0..3 {
-            for b in 0..3 {
-                r[a][b] += signs[k] * reference[k][a] * target[k][b];
-            }
-        }
-    }
-    r
-}
-
-const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 impl Aligner for IterativeAlign {
     type Prepared = IterativePrepared;
@@ -112,12 +50,11 @@ impl Aligner for IterativeAlign {
         check_finite(structure)?;
         let (centred, centroid) = centered(structure);
         check_magnitude(&centred, &centroid)?;
-        let (axes, repeated_axes) = principal_axes(&centred);
+        let axes = Axes::new(&centred);
         Ok(IterativePrepared {
             centred,
             centroid,
             axes,
-            repeated_axes,
         })
     }
 
@@ -131,40 +68,22 @@ impl Aligner for IterativeAlign {
         target: &IterativePrepared,
         ws: &mut Workspace,
     ) -> Result<Alignment> {
-        let mut starts: Vec<[[f64; 3]; 3]> = SIGNS
-            .iter()
-            .map(|signs| axis_rotation(&reference.axes, &target.axes, signs))
-            .collect();
-        if reference.repeated_axes || target.repeated_axes {
-            starts.push(IDENTITY);
+        let base = principal_axes(&reference.axes, &target.axes);
+        let mut starts = base.clone();
+        if self.invert {
+            starts.extend(base.into_iter().map(|s| Start {
+                inverted: true,
+                ..s
+            }));
         }
-        let orientations: &[bool] = if self.invert {
-            &[false, true]
-        } else {
-            &[false]
-        };
-
-        let mut best: Option<Alignment> = None;
-        for &inverted in orientations {
-            for &start in &starts {
-                let candidate = iterate(
-                    &reference.centred,
-                    &target.centred,
-                    &self.groups,
-                    start,
-                    inverted,
-                    self.max_iter,
-                    ws,
-                )?;
-                if best
-                    .as_ref()
-                    .is_none_or(|b| candidate.distance < b.distance)
-                {
-                    best = Some(candidate);
-                }
-            }
-        }
-        let mut best = best.expect("at least one start orientation");
+        let mut best = best_of_starts(
+            &reference.centred,
+            &target.centred,
+            &self.groups,
+            &starts,
+            self.max_iter,
+            ws,
+        )?;
         best.translation = reference.centroid;
         Ok(best)
     }
@@ -359,5 +278,16 @@ mod tests {
             aligner.prepare(&[[0.0; 3], [f64::NAN, 0.0, 0.0], [1.0; 3]]),
             Err(Error::NonFinite)
         ));
+    }
+
+    #[test]
+    fn source_reports_principal_axes() {
+        let mut rng = ChaCha8Rng::seed_from_u64(15);
+        let reference = random_cluster(&mut rng, 30);
+        let (target, _) = scrambled_copy(&mut rng, &reference, 1.0);
+        let result = IterativeAlign::new(two_groups(30))
+            .align(&reference, &target)
+            .unwrap();
+        assert_eq!(result.source, crate::Source::PrincipalAxes);
     }
 }
