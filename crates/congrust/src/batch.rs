@@ -1,7 +1,7 @@
 use rayon::prelude::*;
 
 use crate::geometry::centroid;
-use crate::{Aligner, Alignment, Error, Permutation, Point, Result};
+use crate::{Aligner, Alignment, Error, Point, Result};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StructureSet<'a> {
@@ -61,42 +61,137 @@ impl BatchResult {
             shape,
             n_atoms,
             distance: vec![0.0; cells],
-            rotation: if full { vec![[[0.0; 3]; 3]; cells] } else { Vec::new() },
-            translation: if full { vec![[0.0; 3]; cells] } else { Vec::new() },
+            rotation: if full {
+                vec![[[0.0; 3]; 3]; cells]
+            } else {
+                Vec::new()
+            },
+            translation: if full {
+                vec![[0.0; 3]; cells]
+            } else {
+                Vec::new()
+            },
             inverted: if full { vec![false; cells] } else { Vec::new() },
-            permutation: if full { vec![0; cells * n_atoms] } else { Vec::new() },
+            permutation: if full {
+                vec![0; cells * n_atoms]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+type FullSlot<'a> = (
+    &'a mut [[f64; 3]; 3],
+    &'a mut Point,
+    &'a mut bool,
+    &'a mut [u32],
+);
+
+struct Slot<'a> {
+    distance: &'a mut f64,
+    full: Option<FullSlot<'a>>,
+}
+
+impl Slot<'_> {
+    fn write(self, a: &Alignment) {
+        *self.distance = a.distance;
+        if let Some((rotation, translation, inverted, permutation)) = self.full {
+            *rotation = a.rotation;
+            *translation = a.translation;
+            *inverted = a.inverted;
+            permutation.copy_from_slice(&a.permutation.0);
         }
     }
 
-    fn set(&mut self, cell: usize, a: &Alignment) {
-        self.distance[cell] = a.distance;
-        if self.rotation.is_empty() {
-            return;
-        }
-        let n = self.n_atoms;
-        self.rotation[cell] = a.rotation;
-        self.translation[cell] = a.translation;
-        self.inverted[cell] = a.inverted;
-        self.permutation[cell * n..(cell + 1) * n].copy_from_slice(&a.permutation.0);
-    }
-
-    fn set_transposed(&mut self, cell: usize, a: &Alignment, centre: Point) {
-        self.distance[cell] = a.distance;
-        if self.rotation.is_empty() {
-            return;
-        }
-        let n = self.n_atoms;
-        let r = &a.rotation;
-        let mut rt = [[0.0; 3]; 3];
-        for (i, row) in rt.iter_mut().enumerate() {
-            for (j, x) in row.iter_mut().enumerate() {
-                *x = r[j][i];
+    fn write_identity(self, centre: Point) {
+        *self.distance = 0.0;
+        if let Some((rotation, translation, inverted, permutation)) = self.full {
+            *rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            *translation = centre;
+            *inverted = false;
+            for (k, p) in permutation.iter_mut().enumerate() {
+                *p = k as u32;
             }
         }
-        self.rotation[cell] = rt;
-        self.translation[cell] = centre;
-        self.inverted[cell] = a.inverted;
-        self.permutation[cell * n..(cell + 1) * n].copy_from_slice(&a.permutation.inverse().0);
+    }
+
+    fn write_copy(self, source: &BatchResult, k: usize) {
+        *self.distance = source.distance[k];
+        if let Some((rotation, translation, inverted, permutation)) = self.full {
+            *rotation = source.rotation[k];
+            *translation = source.translation[k];
+            *inverted = source.inverted[k];
+            let n = source.n_atoms;
+            permutation.copy_from_slice(&source.permutation[k * n..(k + 1) * n]);
+        }
+    }
+
+    fn write_transposed(self, source: &BatchResult, k: usize, centre: Point) {
+        *self.distance = source.distance[k];
+        if let Some((rotation, translation, inverted, permutation)) = self.full {
+            let r = &source.rotation[k];
+            for (i, row) in rotation.iter_mut().enumerate() {
+                for (j, x) in row.iter_mut().enumerate() {
+                    *x = r[j][i];
+                }
+            }
+            *translation = centre;
+            *inverted = source.inverted[k];
+            let n = source.n_atoms;
+            for (a, &p) in source.permutation[k * n..(k + 1) * n].iter().enumerate() {
+                permutation[p as usize] = a as u32;
+            }
+        }
+    }
+}
+
+fn fill<W: Send>(
+    result: &mut BatchResult,
+    init: impl Fn() -> W + Sync + Send,
+    f: impl Fn(usize, &mut W, Slot) + Sync + Send,
+) {
+    let n = result.n_atoms;
+    let BatchResult {
+        distance,
+        rotation,
+        translation,
+        inverted,
+        permutation,
+        ..
+    } = result;
+    if rotation.is_empty() {
+        distance
+            .par_iter_mut()
+            .enumerate()
+            .for_each_init(init, |w, (cell, d)| {
+                f(
+                    cell,
+                    w,
+                    Slot {
+                        distance: d,
+                        full: None,
+                    },
+                )
+            });
+    } else {
+        distance
+            .par_iter_mut()
+            .zip(rotation.par_iter_mut())
+            .zip(translation.par_iter_mut())
+            .zip(inverted.par_iter_mut())
+            .zip(permutation.par_chunks_mut(n))
+            .enumerate()
+            .for_each_init(init, |w, (cell, ((((d, r), t), i), p))| {
+                f(
+                    cell,
+                    w,
+                    Slot {
+                        distance: d,
+                        full: Some((r, t, i, p)),
+                    },
+                )
+            });
     }
 }
 
@@ -131,43 +226,22 @@ fn prepare_all<A: Aligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>
         .collect()
 }
 
-fn align_pairs<A: Aligner>(
-    m: &A,
-    references: &[A::Prepared],
-    targets: &[A::Prepared],
-    pairs: &[(usize, usize)],
-) -> Vec<Alignment> {
-    pairs
-        .par_iter()
-        .map_init(
-            || m.workspace(),
-            |ws, &(i, j)| m.align_prepared(&references[i], &targets[j], ws),
-        )
-        .collect()
-}
-
-fn grid(n_rows: usize, n_cols: usize) -> Vec<(usize, usize)> {
-    (0..n_rows)
-        .flat_map(|i| (0..n_cols).map(move |j| (i, j)))
-        .collect()
-}
-
 fn run_grid<A: Aligner>(
     m: &A,
     references: &[A::Prepared],
     targets: &[A::Prepared],
     out: Output,
 ) -> BatchResult {
-    let pairs = grid(references.len(), targets.len());
-    let alignments = align_pairs(m, references, targets, &pairs);
-    let mut result = BatchResult::new(
-        (references.len(), targets.len()),
-        m.groups().n_atoms(),
-        out,
+    let n_cols = targets.len();
+    let mut result = BatchResult::new((references.len(), n_cols), m.groups().n_atoms(), out);
+    fill(
+        &mut result,
+        || m.workspace(),
+        |cell, ws, slot| {
+            let (i, j) = (cell / n_cols, cell % n_cols);
+            slot.write(&m.align_prepared(&references[i], &targets[j], ws));
+        },
     );
-    for (cell, a) in alignments.iter().enumerate() {
-        result.set(cell, a);
-    }
     result
 }
 
@@ -212,29 +286,34 @@ pub fn all_pairs<A: Aligner>(
     in_pool(threads, || {
         let prepared = prepare_all(m, set)?;
         let n = prepared.len();
-        let pairs: Vec<(usize, usize)> = (0..n)
-            .flat_map(|i| ((i + 1)..n).map(move |j| (i, j)))
-            .collect();
-        let alignments = align_pairs(m, &prepared, &prepared, &pairs);
-        let mut result = BatchResult::new((n, n), m.groups().n_atoms(), out);
-        let identity = Alignment {
-            distance: 0.0,
-            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            translation: [0.0; 3],
-            inverted: false,
-            permutation: Permutation::identity(m.groups().n_atoms()),
-        };
-        for i in 0..n {
-            let diagonal = Alignment {
-                translation: centroid(set.get(i)),
-                ..identity.clone()
-            };
-            result.set(i * n + i, &diagonal);
-        }
-        for (&(i, j), a) in pairs.iter().zip(&alignments) {
-            result.set(i * n + j, a);
-            result.set_transposed(j * n + i, a, centroid(set.get(j)));
-        }
+        let n_atoms = m.groups().n_atoms();
+        let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
+        let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
+        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out);
+        fill(
+            &mut triangle,
+            || m.workspace(),
+            |k, ws, slot| {
+                let i = starts.partition_point(|&s| s <= k) - 1;
+                let j = i + 1 + (k - starts[i]);
+                slot.write(&m.align_prepared(&prepared[i], &prepared[j], ws));
+            },
+        );
+        let mut result = BatchResult::new((n, n), n_atoms, out);
+        fill(
+            &mut result,
+            || (),
+            |cell, _, slot| {
+                let (i, j) = (cell / n, cell % n);
+                match i.cmp(&j) {
+                    std::cmp::Ordering::Equal => slot.write_identity(centroid(set.get(i))),
+                    std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
+                    std::cmp::Ordering::Greater => {
+                        slot.write_transposed(&triangle, tri_index(j, i), centroid(set.get(i)))
+                    }
+                }
+            },
+        );
         Ok(result)
     })?
 }

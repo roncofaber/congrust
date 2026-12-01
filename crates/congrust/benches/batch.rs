@@ -7,7 +7,13 @@ use rand_chacha::ChaCha8Rng;
 
 fn random_points(rng: &mut ChaCha8Rng, n: usize) -> Vec<Point> {
     (0..n)
-        .map(|_| [rng.gen_range(-3.0..3.0), rng.gen_range(-3.0..3.0), rng.gen_range(-3.0..3.0)])
+        .map(|_| {
+            [
+                rng.gen_range(-3.0..3.0),
+                rng.gen_range(-3.0..3.0),
+                rng.gen_range(-3.0..3.0),
+            ]
+        })
         .collect()
 }
 

@@ -9,7 +9,13 @@ const N_ATOMS: usize = 12;
 fn clusters(count: usize, seed: u64) -> Vec<Point> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     (0..count * N_ATOMS)
-        .map(|_| [rng.gen_range(-3.0..3.0), rng.gen_range(-3.0..3.0), rng.gen_range(-3.0..3.0)])
+        .map(|_| {
+            [
+                rng.gen_range(-3.0..3.0),
+                rng.gen_range(-3.0..3.0),
+                rng.gen_range(-3.0..3.0),
+            ]
+        })
         .collect()
 }
 
@@ -34,7 +40,10 @@ fn many_to_many_equals_single_calls() {
             assert_eq!(res.rotation[k], a.rotation);
             assert_eq!(res.translation[k], a.translation);
             assert_eq!(res.inverted[k], a.inverted);
-            assert_eq!(&res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS], &a.permutation.0[..]);
+            assert_eq!(
+                &res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS],
+                &a.permutation.0[..]
+            );
         }
     }
 }
@@ -92,7 +101,11 @@ fn all_pairs_is_consistent() {
                 .map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>())
                 .sum::<f64>()
                 .sqrt();
-            assert!((d - res.distance[k]).abs() < 1e-9, "pair ({j},{i}): {d} vs {}", res.distance[k]);
+            assert!(
+                (d - res.distance[k]).abs() < 1e-9,
+                "pair ({j},{i}): {d} vs {}",
+                res.distance[k]
+            );
         }
     }
 }
