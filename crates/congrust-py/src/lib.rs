@@ -1,9 +1,13 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::groups::Groups;
-use congrust::{assignment, kabsch, Aligner, Alignment, Error, IterativeAlign, Point};
+use congrust::{
+    assignment, kabsch, Aligner, Alignment, Error, IterativeAlign, Point, SphericalAlign,
+};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 type Arrays<'py> = (
     f64,
@@ -92,6 +96,72 @@ fn output(distances_only: bool) -> Output {
     }
 }
 
+fn run_align<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    reference: &PyReadonlyArray2<'py, f64>,
+    target: &PyReadonlyArray2<'py, f64>,
+) -> PyResult<Arrays<'py>> {
+    let (reference, target) = (points(reference)?, points(target)?);
+    let result = py
+        .detach(|| method.align(reference, target))
+        .map_err(core_error)?;
+    alignment_arrays(py, result)
+}
+
+fn run_one_to_many<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    reference: &PyReadonlyArray2<'py, f64>,
+    targets: &PyReadonlyArray2<'py, f64>,
+    n_atoms: usize,
+    threads: Option<usize>,
+    distances_only: bool,
+) -> PyResult<BatchArrays<'py>> {
+    let (reference, targets) = (points(reference)?, points(targets)?);
+    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
+    let out = output(distances_only);
+    let result = py
+        .detach(|| batch::one_to_many(method, reference, &targets, out, threads))
+        .map_err(core_error)?;
+    Ok(batch_arrays(py, result, out))
+}
+
+fn run_many_to_many<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    references: &PyReadonlyArray2<'py, f64>,
+    targets: &PyReadonlyArray2<'py, f64>,
+    n_atoms: usize,
+    threads: Option<usize>,
+    distances_only: bool,
+) -> PyResult<BatchArrays<'py>> {
+    let (references, targets) = (points(references)?, points(targets)?);
+    let references = StructureSet::new(references, n_atoms).map_err(core_error)?;
+    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
+    let out = output(distances_only);
+    let result = py
+        .detach(|| batch::many_to_many(method, &references, &targets, out, threads))
+        .map_err(core_error)?;
+    Ok(batch_arrays(py, result, out))
+}
+
+fn run_all_pairs<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    structures: &PyReadonlyArray2<'py, f64>,
+    n_atoms: usize,
+    threads: Option<usize>,
+    distances_only: bool,
+) -> PyResult<BatchArrays<'py>> {
+    let set = StructureSet::new(points(structures)?, n_atoms).map_err(core_error)?;
+    let out = output(distances_only);
+    let result = py
+        .detach(|| batch::all_pairs(method, &set, out, threads))
+        .map_err(core_error)?;
+    Ok(batch_arrays(py, result, out))
+}
+
 #[pyfunction]
 fn align<'py>(
     py: Python<'py>,
@@ -101,12 +171,9 @@ fn align<'py>(
     invert: bool,
     max_iter: usize,
 ) -> PyResult<Arrays<'py>> {
-    let (reference, target) = (points(&reference)?, points(&target)?);
-    let method = aligner(groups, reference.len(), invert, max_iter)?;
-    let result = py
-        .detach(|| method.align(reference, target))
-        .map_err(core_error)?;
-    alignment_arrays(py, result)
+    let n_atoms = reference.shape()[0];
+    let method = aligner(groups, n_atoms, invert, max_iter)?;
+    run_align(py, &method, &reference, &target)
 }
 
 #[pyfunction]
@@ -147,14 +214,16 @@ fn one_to_many<'py>(
     threads: Option<usize>,
     distances_only: bool,
 ) -> PyResult<BatchArrays<'py>> {
-    let (reference, targets) = (points(&reference)?, points(&targets)?);
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let result = py
-        .detach(|| batch::one_to_many(&method, reference, &targets, out, threads))
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
+    run_one_to_many(
+        py,
+        &method,
+        &reference,
+        &targets,
+        n_atoms,
+        threads,
+        distances_only,
+    )
 }
 
 #[pyfunction]
@@ -171,15 +240,16 @@ fn many_to_many<'py>(
     threads: Option<usize>,
     distances_only: bool,
 ) -> PyResult<BatchArrays<'py>> {
-    let (references, targets) = (points(&references)?, points(&targets)?);
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let references = StructureSet::new(references, n_atoms).map_err(core_error)?;
-    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let result = py
-        .detach(|| batch::many_to_many(&method, &references, &targets, out, threads))
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
+    run_many_to_many(
+        py,
+        &method,
+        &references,
+        &targets,
+        n_atoms,
+        threads,
+        distances_only,
+    )
 }
 
 #[pyfunction]
@@ -195,14 +265,153 @@ fn all_pairs<'py>(
     threads: Option<usize>,
     distances_only: bool,
 ) -> PyResult<BatchArrays<'py>> {
-    let structures = points(&structures)?;
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let set = StructureSet::new(structures, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let result = py
-        .detach(|| batch::all_pairs(&method, &set, out, threads))
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
+    run_all_pairs(py, &method, &structures, n_atoms, threads, distances_only)
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Spherical {
+    #[pyo3(get)]
+    scale: f64,
+    #[pyo3(get)]
+    lmax: usize,
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    n_peaks: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    groups: Option<Vec<Vec<u32>>>,
+    fixed: Option<Arc<SphericalAlign>>,
+    cache: Mutex<HashMap<usize, Arc<SphericalAlign>>>,
+}
+
+impl Spherical {
+    fn build(&self, n_atoms: usize) -> PyResult<SphericalAlign> {
+        let groups = match &self.groups {
+            None => Groups::single(n_atoms),
+            Some(members) => Groups::new(members.clone(), n_atoms).map_err(core_error)?,
+        };
+        SphericalAlign::new(groups, self.scale, self.lmax)
+            .and_then(|m| m.with_n_peaks(self.n_peaks))
+            .and_then(|m| m.with_max_iter(self.max_iter))
+            .map(|m| m.with_invert(self.invert))
+            .map_err(core_error)
+    }
+
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalAlign>> {
+        if let Some(fixed) = &self.fixed {
+            return Ok(Arc::clone(fixed));
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache.get(&n_atoms) {
+            return Ok(Arc::clone(found));
+        }
+        let built = Arc::new(self.build(n_atoms)?);
+        cache.insert(n_atoms, Arc::clone(&built));
+        Ok(built)
+    }
+}
+
+#[pymethods]
+impl Spherical {
+    #[new]
+    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, max_iter))]
+    fn new(
+        scale: f64,
+        lmax: usize,
+        groups: Option<Vec<Vec<u32>>>,
+        invert: bool,
+        n_peaks: usize,
+        max_iter: usize,
+    ) -> PyResult<Self> {
+        let mut this = Spherical {
+            scale,
+            lmax,
+            invert,
+            n_peaks,
+            max_iter,
+            groups,
+            fixed: None,
+            cache: Mutex::new(HashMap::new()),
+        };
+        let n_atoms = this.groups.as_ref().map(|g| g.iter().map(Vec::len).sum());
+        match n_atoms {
+            Some(n) => this.fixed = Some(Arc::new(this.build(n)?)),
+            None => {
+                this.build(1)?;
+            }
+        }
+        Ok(this)
+    }
+
+    fn align<'py>(
+        &self,
+        py: Python<'py>,
+        reference: PyReadonlyArray2<'py, f64>,
+        target: PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<Arrays<'py>> {
+        let method = self.method(reference.shape()[0])?;
+        run_align(py, &*method, &reference, &target)
+    }
+
+    #[pyo3(signature = (reference, targets, n_atoms, threads, distances_only))]
+    fn one_to_many<'py>(
+        &self,
+        py: Python<'py>,
+        reference: PyReadonlyArray2<'py, f64>,
+        targets: PyReadonlyArray2<'py, f64>,
+        n_atoms: usize,
+        threads: Option<usize>,
+        distances_only: bool,
+    ) -> PyResult<BatchArrays<'py>> {
+        let method = self.method(n_atoms)?;
+        run_one_to_many(
+            py,
+            &*method,
+            &reference,
+            &targets,
+            n_atoms,
+            threads,
+            distances_only,
+        )
+    }
+
+    #[pyo3(signature = (references, targets, n_atoms, threads, distances_only))]
+    fn many_to_many<'py>(
+        &self,
+        py: Python<'py>,
+        references: PyReadonlyArray2<'py, f64>,
+        targets: PyReadonlyArray2<'py, f64>,
+        n_atoms: usize,
+        threads: Option<usize>,
+        distances_only: bool,
+    ) -> PyResult<BatchArrays<'py>> {
+        let method = self.method(n_atoms)?;
+        run_many_to_many(
+            py,
+            &*method,
+            &references,
+            &targets,
+            n_atoms,
+            threads,
+            distances_only,
+        )
+    }
+
+    #[pyo3(signature = (structures, n_atoms, threads, distances_only))]
+    fn all_pairs<'py>(
+        &self,
+        py: Python<'py>,
+        structures: PyReadonlyArray2<'py, f64>,
+        n_atoms: usize,
+        threads: Option<usize>,
+        distances_only: bool,
+    ) -> PyResult<BatchArrays<'py>> {
+        let method = self.method(n_atoms)?;
+        run_all_pairs(py, &*method, &structures, n_atoms, threads, distances_only)
+    }
 }
 
 #[pymodule]
@@ -214,5 +423,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(one_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
+    m.add_class::<Spherical>()?;
     Ok(())
 }

@@ -13,6 +13,7 @@ __all__ = [
     "Alignment",
     "BatchAlignment",
     "IterativeAlign",
+    "SphericalAlign",
     "groups_from_labels",
     "kabsch",
     "linear_assignment",
@@ -159,27 +160,11 @@ def _batch(raw, shape, n_atoms) -> BatchAlignment:
     )
 
 
-class IterativeAlign:
-    """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
+class _Method:
+    """Input checking and result wrapping shared by the alignment methods."""
 
-    ``groups`` is a list of index sequences; atoms are only matched within a group. With
-    ``None`` all atoms form one group sized to each input.
-    """
-
-    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 max_iter: int = 50):
-        try:
-            max_iter = operator.index(max_iter)
-        except TypeError:
-            raise ValueError(f"max_iter must be an integer, got {max_iter!r}") from None
-        if max_iter < 1:
-            raise ValueError(f"max_iter must be at least 1, got {max_iter}")
-        self.groups = _groups(groups)
-        self.invert = bool(invert)
-        self.max_iter = max_iter
-
-    def _settings(self):
-        return self.groups, self.invert, self.max_iter
+    def _call(self, name, arrays, n_atoms, threads, distances_only):
+        raise NotImplementedError
 
     def align(self, reference, target) -> Alignment:
         """Align ``target`` onto ``reference``.
@@ -193,7 +178,7 @@ class IterativeAlign:
             raise ValueError(
                 f"reference has shape {reference.shape} but target has shape {target.shape}"
             )
-        return _alignment(_core.align(reference, target, *self._settings()))
+        return _alignment(self._call("align", (reference, target), None, None, None))
 
     def one_to_many(self, reference, targets, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``targets`` (shape ``(B, n, 3)``) onto ``reference``.
@@ -206,8 +191,8 @@ class IterativeAlign:
         n_atoms = len(reference)
         if targets.shape[1] != n_atoms:
             raise ValueError(f"targets have {targets.shape[1]} atoms, reference has {n_atoms}")
-        raw = _core.one_to_many(
-            reference, targets.reshape(-1, 3), n_atoms, *self._settings(),
+        raw = self._call(
+            "one_to_many", (reference, targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
         return _batch(raw, (len(targets),), n_atoms)
@@ -223,8 +208,8 @@ class IterativeAlign:
         n_atoms = references.shape[1]
         if targets.shape[1] != n_atoms:
             raise ValueError(f"targets have {targets.shape[1]} atoms, references have {n_atoms}")
-        raw = _core.many_to_many(
-            references.reshape(-1, 3), targets.reshape(-1, 3), n_atoms, *self._settings(),
+        raw = self._call(
+            "many_to_many", (references.reshape(-1, 3), targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
         return _batch(raw, (len(references), len(targets)), n_atoms)
@@ -237,11 +222,76 @@ class IterativeAlign:
         """
         structures = _points(structures, "structures", ndim=3)
         n = len(structures)
-        raw = _core.all_pairs(
-            structures.reshape(-1, 3), structures.shape[1], *self._settings(),
+        raw = self._call(
+            "all_pairs", (structures.reshape(-1, 3),), structures.shape[1],
             _threads(threads), bool(distances_only),
         )
         return _batch(raw, (n, n), structures.shape[1])
+
+
+def _count(value, name, minimum):
+    try:
+        n = operator.index(value)
+    except TypeError:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from None
+    if n < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, got {n}")
+    return n
+
+
+class IterativeAlign(_Method):
+    """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
+
+    ``groups`` is a list of index sequences; atoms are only matched within a group. With
+    ``None`` all atoms form one group sized to each input.
+    """
+
+    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
+                 max_iter: int = 50):
+        self.groups = _groups(groups)
+        self.invert = bool(invert)
+        self.max_iter = _count(max_iter, "max_iter", 1)
+
+    def _call(self, name, arrays, n_atoms, threads, distances_only):
+        extra = () if n_atoms is None else (n_atoms,)
+        tail = () if threads is None and distances_only is None else (threads, distances_only)
+        return getattr(_core, name)(
+            *arrays, *extra, self.groups, self.invert, self.max_iter, *tail
+        )
+
+
+class SphericalAlign(_Method):
+    """Global alignment by Gaussian overlap over a grid of rotations, with every peak refined.
+
+    ``scale`` is the Gaussian width as a fraction of the structure's size (positive),
+    ``lmax`` the harmonic cutoff (0 to 64, which sets the rotation grid), ``n_peaks`` the
+    number of grid peaks refined. ``groups`` restricts matching as in ``IterativeAlign``;
+    with ``None`` all atoms form one group and the grid is built on first use for each atom
+    count. Settings are fixed at construction.
+    """
+
+    def __init__(self, scale: float = 0.8, lmax: int = 10,
+                 groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
+                 n_peaks: int = 10, max_iter: int = 50):
+        try:
+            scale = float(scale)
+        except (TypeError, ValueError):
+            raise ValueError(f"scale must be a number, got {scale!r}") from None
+        self._core = _core.Spherical(
+            scale, _count(lmax, "lmax", 0), _groups(groups), bool(invert),
+            _count(n_peaks, "n_peaks", 0), _count(max_iter, "max_iter", 0),
+        )
+
+    scale = property(lambda self: self._core.scale)
+    lmax = property(lambda self: self._core.lmax)
+    groups = property(lambda self: self._core.groups)
+    invert = property(lambda self: self._core.invert)
+    n_peaks = property(lambda self: self._core.n_peaks)
+    max_iter = property(lambda self: self._core.max_iter)
+
+    def _call(self, name, arrays, n_atoms, threads, distances_only):
+        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
+        return getattr(self._core, name)(*arrays, *extra)
 
 
 def kabsch(reference, target, inverted: bool = False) -> Alignment:

@@ -27,4 +27,6 @@ print(result.distance)        # ~0 for a rotated, shuffled copy
 aligned = result.apply(target)  # target moved onto reference
 ```
 
+`congrust.SphericalAlign(scale=0.8, lmax=10)` has the same interface and finds the rotation by an FFT over the rotation group instead of principal-axis starts.
+
 `distance` is the square root of the summed squared coordinate differences; the RMSD is `distance / sqrt(n_atoms)`. Batch calls (`one_to_many`, `many_to_many`, `all_pairs`) take a `threads` argument and give the same results for any thread count.

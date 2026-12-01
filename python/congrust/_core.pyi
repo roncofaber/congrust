@@ -13,6 +13,30 @@ _Batch = tuple[
 ]
 _Groups = list[list[int]] | None
 
+class Spherical:
+    scale: float
+    lmax: int
+    invert: bool
+    n_peaks: int
+    max_iter: int
+    groups: _Groups
+    def __init__(
+        self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int, max_iter: int
+    ) -> None: ...
+    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
+    def one_to_many(
+        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def many_to_many(
+        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def all_pairs(
+        self, structures: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+
 def align(
     reference: NDArray[np.float64], target: NDArray[np.float64],
     groups: _Groups, invert: bool, max_iter: int,

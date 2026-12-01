@@ -1,0 +1,71 @@
+import numpy as np
+import pytest
+
+import congrust
+
+from conftest import random_cluster, random_rotation
+
+N = 12
+
+
+def make(**kw):
+    return congrust.SphericalAlign(lmax=8, n_peaks=4, **kw)
+
+
+def test_recovers_rotated_inverted_permuted_copy(rng):
+    reference = random_cluster(rng, N)
+    q = rng.permutation(N)
+    moved = (-(reference @ random_rotation(rng).T) + np.array([1.0, -2.0, 3.0]))[q]
+    result = make().align(reference, moved)
+    assert result.distance < 1e-8
+    assert result.inverted
+    np.testing.assert_allclose(result.apply(moved), reference, atol=1e-8)
+
+
+def test_batch_shapes_and_distances_only(rng):
+    references = np.stack([random_cluster(rng, N) for _ in range(2)])
+    targets = np.stack([random_cluster(rng, N) for _ in range(3)])
+    method = make()
+    full = method.many_to_many(references, targets)
+    assert full.distance.shape == (2, 3)
+    assert full.rotation.shape == (2, 3, 3, 3)
+    assert full.permutation.shape == (2, 3, N)
+    only = method.many_to_many(references, targets, distances_only=True)
+    assert only.rotation is None
+    np.testing.assert_array_equal(only.distance, full.distance)
+    assert method.one_to_many(references[0], targets).distance.shape == (3,)
+    assert method.all_pairs(targets).distance.shape == (3, 3)
+
+
+def test_thread_count_does_not_change_results(rng):
+    structures = np.stack([random_cluster(rng, N) for _ in range(5)])
+    method = make()
+    one = method.all_pairs(structures, threads=1)
+    four = method.all_pairs(structures, threads=4)
+    for name in ("distance", "rotation", "translation", "inverted", "permutation"):
+        np.testing.assert_array_equal(getattr(one, name), getattr(four, name))
+
+
+def test_explicit_groups_and_atom_counts(rng):
+    reference = random_cluster(rng, N)
+    groups = [list(range(6)), list(range(6, N))]
+    method = make(groups=groups)
+    assert method.align(reference, reference).distance < 1e-8
+    with pytest.raises(ValueError):
+        method.align(reference[:8], reference[:8])
+    free = make()
+    assert free.align(reference[:8], reference[:8]).distance < 1e-8
+    assert free.align(reference, reference).distance < 1e-8
+
+
+@pytest.mark.parametrize("kw", [{"scale": 0}, {"lmax": 65}, {"n_peaks": 0}])
+def test_invalid_settings(kw):
+    with pytest.raises(ValueError):
+        congrust.SphericalAlign(**kw)
+
+
+def test_settings_are_read_only():
+    method = make()
+    assert method.scale == 0.8 and method.lmax == 8 and method.n_peaks == 4
+    with pytest.raises(AttributeError):
+        method.scale = 1.0
