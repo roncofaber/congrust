@@ -121,6 +121,7 @@ dependencies = [
  "approx",
  "criterion",
  "nalgebra",
+ "num-complex",
  "rand",
  "rand_chacha",
  "rayon",

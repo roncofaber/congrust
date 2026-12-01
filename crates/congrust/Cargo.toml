@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 nalgebra = "0.33"
+num-complex = "0.4"
 rayon = "1"
 thiserror = "1"
 
