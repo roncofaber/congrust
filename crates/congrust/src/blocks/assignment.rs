@@ -14,14 +14,25 @@ pub struct Workspace {
     row_done: Vec<bool>,
     visited_cols: Vec<usize>,
     pub(crate) cost: Vec<f64>,
+    group_v: Vec<Vec<f64>>,
 }
 
 impl Workspace {
-    fn reset(&mut self, n_rows: usize, n_cols: usize) {
+    pub(crate) fn swap_duals(&mut self, group: usize) {
+        std::mem::swap(&mut self.v, &mut self.group_v[group]);
+    }
+
+    pub(crate) fn ensure_groups(&mut self, n: usize) {
+        self.group_v.resize_with(n, Vec::new);
+    }
+
+    fn reset(&mut self, n_rows: usize, n_cols: usize, keep_v: bool) {
         self.u.clear();
         self.u.resize(n_rows, 0.0);
-        self.v.clear();
-        self.v.resize(n_cols, 0.0);
+        if !keep_v {
+            self.v.clear();
+            self.v.resize(n_cols, 0.0);
+        }
         self.shortest.clear();
         self.shortest.resize(n_cols, f64::INFINITY);
         self.path.clear();
@@ -48,6 +59,17 @@ pub fn solve_with(
     n_rows: usize,
     n_cols: usize,
 ) -> Result<(Vec<u32>, f64)> {
+    solve_warm(ws, cost, n_rows, n_cols, false)
+}
+
+/// With `warm`, square problems reuse the column duals left in `ws.v` by the previous solve of the same size; rectangular ones always start cold because stale duals on free columns break optimality.
+pub fn solve_warm(
+    ws: &mut Workspace,
+    cost: &[f64],
+    n_rows: usize,
+    n_cols: usize,
+    warm: bool,
+) -> Result<(Vec<u32>, f64)> {
     if n_rows > n_cols {
         return Err(Error::InvalidCost(format!(
             "{n_rows} rows exceed {n_cols} columns"
@@ -66,7 +88,18 @@ pub fn solve_with(
         return Err(Error::InvalidCost("cost contains NaN or infinity".into()));
     }
 
-    ws.reset(n_rows, n_cols);
+    let keep_v = warm && n_rows == n_cols && ws.v.len() == n_cols;
+    ws.reset(n_rows, n_cols, keep_v);
+    if keep_v {
+        for (i, u) in ws.u.iter_mut().enumerate() {
+            let row = &cost[i * n_cols..(i + 1) * n_cols];
+            *u = row
+                .iter()
+                .zip(&ws.v)
+                .map(|(c, v)| c - v)
+                .fold(f64::INFINITY, f64::min);
+        }
+    }
     for start in 0..n_rows {
         let sink = shortest_augmenting_path(ws, cost, n_cols, start)?;
         augment(ws, sink, start);
@@ -207,6 +240,44 @@ mod tests {
                 let cost = random_cost(&mut rng, nr * nc);
                 check(&cost, nr, nc);
             }
+        }
+    }
+
+    #[test]
+    fn warm_solve_is_optimal() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(3);
+        let mut ws = Workspace::default();
+        let mut cold_ws = Workspace::default();
+        for n in 1..=7usize {
+            let mut cost = random_cost(&mut rng, n * n);
+            for step in 0..300 {
+                let scale = if step % 25 == 0 { 10.0 } else { 0.3 };
+                for c in cost.iter_mut() {
+                    *c += rng.gen_range(-scale..scale);
+                }
+                let (cols, total) = solve_warm(&mut ws, &cost, n, n, step > 0).unwrap();
+                let (_, cold) = solve_with(&mut cold_ws, &cost, n, n).unwrap();
+                let mut seen = vec![false; n];
+                for &c in &cols {
+                    assert!(!seen[c as usize]);
+                    seen[c as usize] = true;
+                }
+                assert!((total - cold).abs() < 1e-9, "{total} vs {cold}");
+                let expected = brute(&cost, n, n, 0, &mut vec![false; n]);
+                assert!((total - expected).abs() < 1e-9, "{total} vs {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn warm_flag_is_ignored_for_rectangular_costs() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(4);
+        let mut ws = Workspace::default();
+        for _ in 0..200 {
+            let cost = random_cost(&mut rng, 3 * 5);
+            let (_, total) = solve_warm(&mut ws, &cost, 3, 5, true).unwrap();
+            let expected = brute(&cost, 3, 5, 0, &mut vec![false; 5]);
+            assert!((total - expected).abs() < 1e-9, "{total} vs {expected}");
         }
     }
 

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::blocks::assignment::{solve_with, Workspace};
+use crate::blocks::assignment::{solve_warm, Workspace};
 use crate::{Error, Permutation, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub fn assign(
     ws: &mut Workspace,
 ) -> Result<(Permutation, f64)> {
     let mut perm = Vec::new();
-    let total = assign_into(reference, target, groups, ws, &mut perm)?;
+    let total = assign_into(reference, target, groups, ws, &mut perm, false)?;
     Ok((Permutation(perm), total))
 }
 
@@ -88,6 +88,7 @@ pub fn assign_into(
     groups: &Groups,
     ws: &mut Workspace,
     perm: &mut Vec<u32>,
+    warm: bool,
 ) -> Result<f64> {
     for len in [reference.len(), target.len()] {
         if len != groups.n_atoms() {
@@ -101,7 +102,8 @@ pub fn assign_into(
     perm.resize(groups.n_atoms(), 0);
     let mut total = 0.0;
     let mut cost = std::mem::take(&mut ws.cost);
-    for members in groups.iter() {
+    ws.ensure_groups(groups.iter().count());
+    for (g, members) in groups.iter().enumerate() {
         let k = members.len();
         cost.clear();
         for &i in members {
@@ -111,7 +113,10 @@ pub fn assign_into(
                 cost.push((0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>());
             }
         }
-        let (cols, group_total) = solve_with(ws, &cost, k, k)?;
+        ws.swap_duals(g);
+        let solved = solve_warm(ws, &cost, k, k, warm);
+        ws.swap_duals(g);
+        let (cols, group_total) = solved?;
         for (a, &c) in cols.iter().enumerate() {
             perm[members[a] as usize] = members[c as usize];
         }

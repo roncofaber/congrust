@@ -89,7 +89,7 @@ pub fn iterate(
     } = ws;
 
     rotate_into(rotated, &start, s, target);
-    assign_into(reference, rotated, groups, assignment, perm)?;
+    assign_into(reference, rotated, groups, assignment, perm, false)?;
     let mut iteration = 0;
     loop {
         matched.clear();
@@ -97,7 +97,7 @@ pub fn iterate(
         let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
         rotate_into(rotated, &rotation, s, target);
-        assign_into(reference, rotated, groups, assignment, next)?;
+        assign_into(reference, rotated, groups, assignment, next, true)?;
         if next == perm || iteration >= max_iter {
             return Ok(Alignment::new(
                 distance,
