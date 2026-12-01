@@ -3,13 +3,13 @@ from numpy.typing import NDArray
 
 __version__: str
 
-_Alignment = tuple[float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.int64]]
+_Alignment = tuple[float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32]]
 _Batch = tuple[
     NDArray[np.float64],
     NDArray[np.float64] | None,
     NDArray[np.float64] | None,
     NDArray[np.bool_] | None,
-    NDArray[np.int64] | None,
+    NDArray[np.uint32] | None,
 ]
 _Groups = list[list[int]] | None
 

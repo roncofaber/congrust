@@ -1,8 +1,8 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::groups::Groups;
-use congrust::{assignment, kabsch, Aligner, Alignment, IterativeAlign, Point};
+use congrust::{assignment, kabsch, Aligner, Alignment, Error, IterativeAlign, Point};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 
 type Arrays<'py> = (
@@ -10,7 +10,7 @@ type Arrays<'py> = (
     Bound<'py, PyArray2<f64>>,
     Bound<'py, PyArray1<f64>>,
     bool,
-    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<u32>>,
 );
 
 type BatchArrays<'py> = (
@@ -18,11 +18,18 @@ type BatchArrays<'py> = (
     Option<Bound<'py, PyArray1<f64>>>,
     Option<Bound<'py, PyArray1<f64>>>,
     Option<Bound<'py, PyArray1<bool>>>,
-    Option<Bound<'py, PyArray1<i64>>>,
+    Option<Bound<'py, PyArray1<u32>>>,
 );
 
 fn value_error(e: impl ToString) -> PyErr {
     PyValueError::new_err(e.to_string())
+}
+
+fn core_error(e: Error) -> PyErr {
+    match e {
+        Error::OutOfMemory { .. } => PyMemoryError::new_err(e.to_string()),
+        _ => PyValueError::new_err(e.to_string()),
+    }
 }
 
 fn points<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<&'a [Point]> {
@@ -42,7 +49,7 @@ fn aligner(
 ) -> PyResult<IterativeAlign> {
     let groups = match groups {
         None => Groups::single(n_atoms),
-        Some(members) => Groups::new(members, n_atoms).map_err(value_error)?,
+        Some(members) => Groups::new(members, n_atoms).map_err(core_error)?,
     };
     let mut aligner = IterativeAlign::new(groups);
     aligner.invert = invert;
@@ -57,7 +64,7 @@ fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>>
         PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
         PyArray1::from_slice(py, &a.translation),
         a.inverted,
-        PyArray1::from_iter(py, a.permutation.0.iter().map(|&p| i64::from(p))),
+        PyArray1::from_vec(py, a.permutation.0),
     ))
 }
 
@@ -73,10 +80,7 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
         Some(PyArray1::from_vec(py, rotation)),
         Some(PyArray1::from_vec(py, translation)),
         Some(PyArray1::from_vec(py, r.inverted)),
-        Some(PyArray1::from_iter(
-            py,
-            r.permutation.iter().map(|&p| i64::from(p)),
-        )),
+        Some(PyArray1::from_vec(py, r.permutation)),
     )
 }
 
@@ -101,7 +105,7 @@ fn align<'py>(
     let method = aligner(groups, reference.len(), invert, max_iter)?;
     let result = py
         .detach(|| method.align(reference, target))
-        .map_err(value_error)?;
+        .map_err(core_error)?;
     alignment_arrays(py, result)
 }
 
@@ -113,7 +117,7 @@ fn kabsch_fit<'py>(
     inverted: bool,
 ) -> PyResult<Arrays<'py>> {
     let (reference, target) = (points(&reference)?, points(&target)?);
-    let result = kabsch::fit(reference, target, inverted).map_err(value_error)?;
+    let result = kabsch::fit(reference, target, inverted).map_err(core_error)?;
     alignment_arrays(py, result)
 }
 
@@ -125,7 +129,7 @@ fn assign<'py>(
     let shape = cost.shape();
     let (n_rows, n_cols) = (shape[0], shape[1]);
     let flat = cost.as_slice().map_err(value_error)?;
-    let (cols, _) = assignment::solve(flat, n_rows, n_cols).map_err(value_error)?;
+    let (cols, _) = assignment::solve(flat, n_rows, n_cols).map_err(core_error)?;
     Ok(PyArray1::from_iter(py, cols.iter().map(|&c| i64::from(c))))
 }
 
@@ -145,11 +149,11 @@ fn one_to_many<'py>(
 ) -> PyResult<BatchArrays<'py>> {
     let (reference, targets) = (points(&reference)?, points(&targets)?);
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let targets = StructureSet::new(targets, n_atoms).map_err(value_error)?;
+    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
     let result = py
         .detach(|| batch::one_to_many(&method, reference, &targets, out, threads))
-        .map_err(value_error)?;
+        .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }
 
@@ -169,12 +173,12 @@ fn many_to_many<'py>(
 ) -> PyResult<BatchArrays<'py>> {
     let (references, targets) = (points(&references)?, points(&targets)?);
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let references = StructureSet::new(references, n_atoms).map_err(value_error)?;
-    let targets = StructureSet::new(targets, n_atoms).map_err(value_error)?;
+    let references = StructureSet::new(references, n_atoms).map_err(core_error)?;
+    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
     let result = py
         .detach(|| batch::many_to_many(&method, &references, &targets, out, threads))
-        .map_err(value_error)?;
+        .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }
 
@@ -193,11 +197,11 @@ fn all_pairs<'py>(
 ) -> PyResult<BatchArrays<'py>> {
     let structures = points(&structures)?;
     let method = aligner(groups, n_atoms, invert, max_iter)?;
-    let set = StructureSet::new(structures, n_atoms).map_err(value_error)?;
+    let set = StructureSet::new(structures, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
     let result = py
         .detach(|| batch::all_pairs(&method, &set, out, threads))
-        .map_err(value_error)?;
+        .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }
 

@@ -17,7 +17,7 @@ def test_recovers_rotated_permuted_copy(scrambled_pair):
     np.testing.assert_allclose(result.apply(target), reference, atol=1e-8)
     assert result.rotation.shape == (3, 3)
     assert result.translation.shape == (3,)
-    assert result.permutation.dtype == np.int64
+    assert result.permutation.dtype == np.int32
 
 
 def test_apply_reproduces_distance(rng):
@@ -88,3 +88,9 @@ def test_input_layouts_give_identical_results(rng):
     for r in results[1:]:
         assert r.distance == results[0].distance
         np.testing.assert_array_equal(r.permutation, results[0].permutation)
+
+
+def test_out_of_range_coordinates_raise_value_error(rng):
+    points = random_cluster(rng, 6) * 1e160
+    with pytest.raises(ValueError, match="too large"):
+        congrust.kabsch(points, points)

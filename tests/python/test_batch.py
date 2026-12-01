@@ -28,7 +28,7 @@ def test_shapes(structures):
     assert b.rotation.shape == (3, 5, 3, 3)
     assert b.translation.shape == (3, 5, 3)
     assert b.inverted.shape == (3, 5) and b.inverted.dtype == bool
-    assert b.permutation.shape == (3, 5, N) and b.permutation.dtype == np.int64
+    assert b.permutation.shape == (3, 5, N) and b.permutation.dtype == np.int32
     assert b.apply(targets).shape == (3, 5, N, 3)
 
     o = aligner.one_to_many(references[0], targets)
@@ -62,6 +62,25 @@ def test_all_pairs_apply_matches_distance(structures):
     for i in range(5):
         for j in range(5):
             assert abs(np.linalg.norm(aligned[i, j] - targets[i]) - batch.distance[i, j]) < 1e-9
+
+
+@pytest.mark.parametrize("distances_only", [False, True])
+def test_zero_structures_give_empty_results(structures, distances_only):
+    references, targets = structures
+    aligner = congrust.IterativeAlign()
+    none = np.empty((0, N, 3))
+    kwargs = {"distances_only": distances_only}
+    results = {
+        (0,): aligner.one_to_many(references[0], none, **kwargs),
+        (0, 5): aligner.many_to_many(none, targets, **kwargs),
+        (3, 0): aligner.many_to_many(references, none, **kwargs),
+        (0, 0): aligner.all_pairs(none, **kwargs),
+    }
+    for shape, batch in results.items():
+        assert batch.distance.shape == shape
+        if not distances_only:
+            assert batch.rotation.shape == (*shape, 3, 3)
+            assert batch.permutation.shape == (*shape, N)
 
 
 def test_distances_only(structures):

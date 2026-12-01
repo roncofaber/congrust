@@ -31,7 +31,8 @@ def _points(x, name, *, ndim=2):
     if a.ndim != ndim or a.shape[-1] != 3:
         shape = "(n, 3)" if ndim == 2 else "(m, n, 3)"
         raise ValueError(f"{name} must have shape {shape}, got {a.shape}")
-    if a.size == 0:
+    no_structures = ndim == 3 and a.shape[0] == 0 and a.shape[1] > 0
+    if a.size == 0 and not no_structures:
         raise ValueError(f"{name} is empty")
     if not np.isfinite(a).all():
         raise ValueError(f"{name} contains NaN or infinity")
@@ -142,7 +143,7 @@ class BatchAlignment:
 
 def _alignment(raw) -> Alignment:
     distance, rotation, translation, inverted, permutation = raw
-    return Alignment(distance, rotation, translation, inverted, permutation)
+    return Alignment(distance, rotation, translation, inverted, permutation.view(np.int32))
 
 
 def _batch(raw, shape, n_atoms) -> BatchAlignment:
@@ -154,7 +155,7 @@ def _batch(raw, shape, n_atoms) -> BatchAlignment:
         rotation.reshape(*shape, 3, 3),
         translation.reshape(*shape, 3),
         inverted.reshape(shape),
-        permutation.reshape(*shape, n_atoms),
+        permutation.view(np.int32).reshape(*shape, n_atoms),
     )
 
 
@@ -181,6 +182,11 @@ class IterativeAlign:
         return self.groups, self.invert, self.max_iter
 
     def align(self, reference, target) -> Alignment:
+        """Align ``target`` onto ``reference``.
+
+        Arrays are read without holding the GIL, so they must not be modified from another
+        thread while the call runs.
+        """
         reference = _points(reference, "reference")
         target = _points(target, "target")
         if reference.shape != target.shape:
@@ -190,6 +196,11 @@ class IterativeAlign:
         return _alignment(_core.align(reference, target, *self._settings()))
 
     def one_to_many(self, reference, targets, threads=None, distances_only=False) -> BatchAlignment:
+        """Align every structure in ``targets`` (shape ``(B, n, 3)``) onto ``reference``.
+
+        Arrays are read without holding the GIL, so they must not be modified from another
+        thread while the call runs. Zero targets give empty results.
+        """
         reference = _points(reference, "reference")
         targets = _points(targets, "targets", ndim=3)
         n_atoms = len(reference)
@@ -202,6 +213,11 @@ class IterativeAlign:
         return _batch(raw, (len(targets),), n_atoms)
 
     def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
+        """Align every structure in ``targets`` onto every structure in ``references``.
+
+        Arrays are read without holding the GIL, so they must not be modified from another
+        thread while the call runs. Zero references or targets give empty results.
+        """
         references = _points(references, "references", ndim=3)
         targets = _points(targets, "targets", ndim=3)
         n_atoms = references.shape[1]
@@ -214,6 +230,11 @@ class IterativeAlign:
         return _batch(raw, (len(references), len(targets)), n_atoms)
 
     def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
+        """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
+
+        Arrays are read without holding the GIL, so they must not be modified from another
+        thread while the call runs. Zero structures give empty results.
+        """
         structures = _points(structures, "structures", ndim=3)
         n = len(structures)
         raw = _core.all_pairs(
