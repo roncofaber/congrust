@@ -1,0 +1,222 @@
+use crate::blocks::groups::Groups;
+use crate::{Error, Permutation, Point, Result};
+
+#[derive(Debug, Default, Clone)]
+pub struct Workspace {
+    pairs: Vec<(f64, u32, u32)>,
+    taken_reference: Vec<bool>,
+    taken_target: Vec<bool>,
+}
+
+pub fn assign(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+) -> Result<(Permutation, f64)> {
+    for (len, groups) in [
+        (reference.len(), reference_groups),
+        (target.len(), target_groups),
+    ] {
+        if len != groups.n_atoms() {
+            return Err(Error::ShapeMismatch {
+                expected: groups.n_atoms(),
+                found: len,
+            });
+        }
+    }
+    if reference_groups.iter().count() != target_groups.iter().count() {
+        return Err(Error::InvalidGroups(
+            "reference and target have different numbers of groups".into(),
+        ));
+    }
+    for (g, (rm, tm)) in reference_groups
+        .iter()
+        .zip(target_groups.iter())
+        .enumerate()
+    {
+        if tm.len() < rm.len() {
+            return Err(Error::InvalidGroups(format!(
+                "target group {g} has {} atoms, fewer than the {} of the reference group",
+                tm.len(),
+                rm.len()
+            )));
+        }
+    }
+
+    ws.taken_reference.clear();
+    ws.taken_reference.resize(reference.len(), false);
+    ws.taken_target.clear();
+    ws.taken_target.resize(target.len(), false);
+    let mut perm = vec![Permutation::UNMATCHED; reference.len()];
+    let mut worst = 0.0_f64;
+    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
+        ws.pairs.clear();
+        for &i in rm {
+            let r = reference[i as usize];
+            for &j in tm {
+                let t = target[j as usize];
+                let d2 = (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>();
+                ws.pairs.push((d2, i, j));
+            }
+        }
+        ws.pairs
+            .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let mut left = rm.len();
+        for &(d2, i, j) in &ws.pairs {
+            if left == 0 {
+                break;
+            }
+            if ws.taken_reference[i as usize] || ws.taken_target[j as usize] {
+                continue;
+            }
+            ws.taken_reference[i as usize] = true;
+            ws.taken_target[j as usize] = true;
+            perm[i as usize] = j;
+            worst = worst.max(d2);
+            left -= 1;
+        }
+    }
+    Ok((Permutation(perm), worst.sqrt()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{Rng, SeedableRng};
+
+    fn d2(a: Point, b: Point) -> f64 {
+        (0..3).map(|c| (a[c] - b[c]).powi(2)).sum()
+    }
+
+    fn brute(reference: &[Point], target: &[Point], rg: &Groups, tg: &Groups) -> (Vec<u32>, f64) {
+        let mut perm = vec![u32::MAX; reference.len()];
+        let mut taken = vec![false; target.len()];
+        for (rm, tm) in rg.iter().zip(tg.iter()) {
+            for _ in 0..rm.len() {
+                let mut best: Option<(f64, u32, u32)> = None;
+                for &i in rm {
+                    if perm[i as usize] != u32::MAX {
+                        continue;
+                    }
+                    for &j in tm {
+                        if taken[j as usize] {
+                            continue;
+                        }
+                        let c = (d2(reference[i as usize], target[j as usize]), i, j);
+                        if best.is_none_or(|b| c.partial_cmp(&b).unwrap().is_lt()) {
+                            best = Some(c);
+                        }
+                    }
+                }
+                let (_, i, j) = best.unwrap();
+                perm[i as usize] = j;
+                taken[j as usize] = true;
+            }
+        }
+        let h = perm
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| d2(reference[i], target[j as usize]).sqrt())
+            .fold(0.0, f64::max);
+        (perm, h)
+    }
+
+    #[test]
+    fn cshda_matches_greedy_definition() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
+        let mut ws = Workspace::default();
+        for case in 0..500 {
+            let n = rng.gen_range(1..=12);
+            let extra = if case % 2 == 0 {
+                0
+            } else {
+                rng.gen_range(1..=4)
+            };
+            let labels_r: Vec<u8> = (0..n).map(|_| rng.gen_range(0..3)).collect();
+            let rg = Groups::from_labels(&labels_r);
+            let mut labels_t = labels_r.clone();
+            for _ in 0..extra {
+                labels_t.push(labels_r[rng.gen_range(0..n)]);
+            }
+            let tg = Groups::from_labels(&labels_t);
+            let grid = |rng: &mut rand_chacha::ChaCha8Rng| -> Point {
+                [
+                    rng.gen_range(0..3) as f64,
+                    rng.gen_range(0..3) as f64,
+                    rng.gen_range(0..2) as f64,
+                ]
+            };
+            let reference: Vec<Point> = (0..n).map(|_| grid(&mut rng)).collect();
+            let target: Vec<Point> = (0..labels_t.len()).map(|_| grid(&mut rng)).collect();
+            let (perm, h) = assign(&reference, &target, &rg, &tg, &mut ws).unwrap();
+            let (want, want_h) = brute(&reference, &target, &rg, &tg);
+            assert_eq!(perm.0, want, "case {case}");
+            assert_eq!(h, want_h, "case {case}");
+        }
+    }
+
+    #[test]
+    fn cshda_exact_copy_has_zero_distance() {
+        let pts: Vec<Point> = (0..9)
+            .map(|i| [i as f64, (i * i % 7) as f64, 0.5 * i as f64])
+            .collect();
+        let g = Groups::single(9);
+        let (perm, h) = assign(&pts, &pts, &g, &g, &mut Workspace::default()).unwrap();
+        assert_eq!(perm.0, (0..9).collect::<Vec<u32>>());
+        assert_eq!(h, 0.0);
+    }
+
+    #[test]
+    fn cshda_allows_larger_target() {
+        let reference: Vec<Point> = (0..5).map(|i| [i as f64, 0.0, 0.0]).collect();
+        let target: Vec<Point> = (0..8).map(|i| [i as f64 + 0.1, 0.0, 0.0]).collect();
+        let (perm, h) = assign(
+            &reference,
+            &target,
+            &Groups::single(5),
+            &Groups::single(8),
+            &mut Workspace::default(),
+        )
+        .unwrap();
+        let mut seen = perm.0.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 5);
+        assert!(perm.0.iter().all(|&j| j < 8));
+        assert!(h <= 1.1 + 1e-12);
+    }
+
+    #[test]
+    fn cshda_rejects_small_target_group() {
+        let reference = vec![[0.0; 3]; 4];
+        let target = vec![[0.0; 3]; 4];
+        let rg = Groups::from_labels(&[0, 0, 0, 1]);
+        let tg = Groups::from_labels(&[0, 0, 1, 1]);
+        let r = assign(&reference, &target, &rg, &tg, &mut Workspace::default());
+        assert!(matches!(r, Err(Error::InvalidGroups(_))));
+    }
+
+    #[test]
+    fn cshda_ties_are_deterministic() {
+        let cube: Vec<Point> = (0..8)
+            .map(|i| {
+                [
+                    (i & 1) as f64 * 2.0 - 1.0,
+                    (i >> 1 & 1) as f64 * 2.0 - 1.0,
+                    (i >> 2 & 1) as f64 * 2.0 - 1.0,
+                ]
+            })
+            .collect();
+        let g = Groups::single(8);
+        let mut ws = Workspace::default();
+        let (a, _) = assign(&[[0.0; 3]], &cube, &Groups::single(1), &g, &mut ws).unwrap();
+        assert_eq!(a.0, vec![0]);
+        let origin = vec![[0.0; 3]; 3];
+        let (b, _) = assign(&origin, &cube, &Groups::single(3), &g, &mut ws).unwrap();
+        assert_eq!(b.0, vec![0, 1, 2]);
+        let (c, _) = assign(&cube, &cube, &g, &g, &mut ws).unwrap();
+        assert_eq!(c.0, (0..8).collect::<Vec<u32>>());
+    }
+}

@@ -1,4 +1,6 @@
 pub mod assignment;
+pub mod cshda;
+pub mod frames;
 pub mod geometry;
 pub mod groups;
 pub mod kabsch;
