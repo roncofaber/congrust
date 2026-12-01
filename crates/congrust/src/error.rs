@@ -10,6 +10,8 @@ pub enum Error {
     NonFinite,
     #[error("invalid cost: {0}")]
     InvalidCost(String),
+    #[error("could not build thread pool: {0}")]
+    ThreadPool(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

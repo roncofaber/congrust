@@ -1,6 +1,7 @@
 pub mod aligner;
 pub mod alignment;
 pub mod assignment;
+pub mod batch;
 pub mod error;
 pub mod geometry;
 pub mod groups;
