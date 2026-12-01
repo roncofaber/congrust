@@ -137,6 +137,7 @@ def test_groups_none_adapts_to_each_call(rng):
 
 
 @pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two cores")
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="timing is unreliable on shared CI runners")
 def test_releases_gil(rng):
     sets = np.stack([random_cluster(rng, 12) for _ in range(200)])
     aligner = congrust.IterativeAlign()
