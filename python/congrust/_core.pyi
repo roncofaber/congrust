@@ -18,10 +18,12 @@ class Spherical:
     lmax: int
     invert: bool
     n_peaks: int
+    n_polish: int
     max_iter: int
     groups: _Groups
     def __init__(
-        self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int, max_iter: int
+        self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int,
+        n_polish: int, max_iter: int,
     ) -> None: ...
     def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
     def one_to_many(

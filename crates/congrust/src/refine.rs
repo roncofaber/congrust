@@ -5,7 +5,12 @@ use crate::groups::{assign_into, Groups};
 use crate::kabsch::fit_centered;
 use crate::{Point, Result};
 
-fn rotate_into(out: &mut Vec<Point>, rotation: &[[f64; 3]; 3], s: f64, points: &[Point]) {
+pub(crate) fn rotate_into(
+    out: &mut Vec<Point>,
+    rotation: &[[f64; 3]; 3],
+    s: f64,
+    points: &[Point],
+) {
     out.clear();
     out.extend(points.iter().map(|p| {
         let mut v = [0.0; 3];

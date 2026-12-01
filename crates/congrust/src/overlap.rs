@@ -257,10 +257,80 @@ pub fn coefficients(
     }
 }
 
+/// Permutation-invariant overlap of `a` with the already rotated target `b_rotated`, summed within groups, and its gradient with respect to a small left rotation of `b_rotated`.
+pub fn direct_overlap(
+    a: &[Point],
+    b_rotated: &[Point],
+    groups: &Groups,
+    scale: f64,
+) -> (f64, [f64; 3]) {
+    let inv = 1.0 / (4.0 * scale * scale);
+    let mut value = 0.0;
+    let mut grad = [0.0; 3];
+    for group in groups.iter() {
+        for &i in group {
+            let p = a[i as usize];
+            for &j in group {
+                let c = b_rotated[j as usize];
+                let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+                let e = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * inv;
+                if e > PAIR_CUTOFF {
+                    continue;
+                }
+                let w = (-e).exp();
+                value += w;
+                let h = 2.0 * w * inv;
+                grad[0] += h * (c[1] * p[2] - c[2] * p[1]);
+                grad[1] += h * (c[2] * p[0] - c[0] * p[2]);
+                grad[2] += h * (c[0] * p[1] - c[1] * p[0]);
+            }
+        }
+    }
+    (value, grad)
+}
+
 #[cfg(test)]
 #[allow(clippy::excessive_precision)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_overlap_gradient_matches_finite_difference() {
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let mut cloud = |n: usize| -> Vec<Point> {
+            (0..n)
+                .map(|_| std::array::from_fn(|_| rng.gen_range(-2.0..2.0)))
+                .collect()
+        };
+        let a = cloud(12);
+        let b = cloud(12);
+        let groups = Groups::new(vec![(0..5).collect(), (5..12).collect()], 12).unwrap();
+        let scale = 1.3;
+        let (value, grad) = direct_overlap(&a, &b, &groups, scale);
+        assert!(value > 0.0);
+        let h = 1e-6;
+        for (axis, &analytic) in grad.iter().enumerate() {
+            let moved = |sign: f64| -> f64 {
+                let w = h * sign;
+                let (c, s) = (w.cos(), w.sin());
+                let (i, j) = ((axis + 1) % 3, (axis + 2) % 3);
+                let rotated: Vec<Point> = b
+                    .iter()
+                    .map(|p| {
+                        let mut q = *p;
+                        q[i] = c * p[i] - s * p[j];
+                        q[j] = s * p[i] + c * p[j];
+                        q
+                    })
+                    .collect();
+                direct_overlap(&a, &rotated, &groups, scale).0
+            };
+            let numeric = (moved(1.0) - moved(-1.0)) / (2.0 * h);
+            let err = (numeric - analytic).abs() / analytic.abs().max(1e-3);
+            assert!(err < 1e-6, "axis {axis}: {numeric} vs {analytic}");
+        }
+    }
+
     use crate::rotation::from_euler_zyz;
     use crate::wigner::big_d;
     use rand::{Rng, SeedableRng};

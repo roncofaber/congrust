@@ -69,3 +69,14 @@ def test_settings_are_read_only():
     assert method.scale == 0.8 and method.lmax == 8 and method.n_peaks == 4
     with pytest.raises(AttributeError):
         method.scale = 1.0
+
+
+def test_n_polish_setting(rng):
+    reference = random_cluster(rng, N)
+    moved = reference @ random_rotation(rng).T
+    off = make(n_polish=0).align(reference, moved).distance
+    on = make().align(reference, moved).distance
+    assert off < 1e-8 and abs(on - off) < 1e-8
+    assert make().n_polish == 1
+    with pytest.raises(ValueError):
+        congrust.SphericalAlign(n_peaks=10, n_polish=11)

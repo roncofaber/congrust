@@ -265,21 +265,23 @@ class SphericalAlign(_Method):
 
     ``scale`` is the Gaussian width as a fraction of the structure's size (positive),
     ``lmax`` the harmonic cutoff (0 to 64, which sets the rotation grid), ``n_peaks`` the
-    number of grid peaks refined. ``groups`` restricts matching as in ``IterativeAlign``;
+    number of grid peaks refined, ``n_polish`` how many of the best peaks are first improved by
+    local maximization of the overlap (0 to ``n_peaks``). ``groups`` restricts matching as in ``IterativeAlign``;
     with ``None`` all atoms form one group and the grid is built on first use for each atom
     count. Settings are fixed at construction.
     """
 
     def __init__(self, scale: float = 0.8, lmax: int = 10,
                  groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 n_peaks: int = 10, max_iter: int = 50):
+                 n_peaks: int = 10, n_polish: int = 1, max_iter: int = 50):
         try:
             scale = float(scale)
         except (TypeError, ValueError):
             raise ValueError(f"scale must be a number, got {scale!r}") from None
         self._core = _core.Spherical(
             scale, _count(lmax, "lmax", 0), _groups(groups), bool(invert),
-            _count(n_peaks, "n_peaks", 0), _count(max_iter, "max_iter", 0),
+            _count(n_peaks, "n_peaks", 0),
+            _count(n_polish, "n_polish", 0), _count(max_iter, "max_iter", 0),
         )
 
     scale = property(lambda self: self._core.scale)
@@ -287,6 +289,7 @@ class SphericalAlign(_Method):
     groups = property(lambda self: self._core.groups)
     invert = property(lambda self: self._core.invert)
     n_peaks = property(lambda self: self._core.n_peaks)
+    n_polish = property(lambda self: self._core.n_polish)
     max_iter = property(lambda self: self._core.max_iter)
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):

@@ -280,6 +280,8 @@ struct Spherical {
     #[pyo3(get)]
     n_peaks: usize,
     #[pyo3(get)]
+    n_polish: usize,
+    #[pyo3(get)]
     max_iter: usize,
     #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
@@ -295,6 +297,7 @@ impl Spherical {
         };
         SphericalAlign::new(groups, self.scale, self.lmax)
             .and_then(|m| m.with_n_peaks(self.n_peaks))
+            .and_then(|m| m.with_n_polish(self.n_polish))
             .and_then(|m| m.with_max_iter(self.max_iter))
             .map(|m| m.with_invert(self.invert))
             .map_err(core_error)
@@ -317,13 +320,14 @@ impl Spherical {
 #[pymethods]
 impl Spherical {
     #[new]
-    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, max_iter))]
+    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_polish, max_iter))]
     fn new(
         scale: f64,
         lmax: usize,
         groups: Option<Vec<Vec<u32>>>,
         invert: bool,
         n_peaks: usize,
+        n_polish: usize,
         max_iter: usize,
     ) -> PyResult<Self> {
         let mut this = Spherical {
@@ -331,6 +335,7 @@ impl Spherical {
             lmax,
             invert,
             n_peaks,
+            n_polish,
             max_iter,
             groups,
             fixed: None,
