@@ -1,5 +1,6 @@
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
+use congrust::methods::BestOf;
 use congrust::{
     Aligner, Alignment, Error, FrameAlign, IterativeAlign, Permutation, Point, SphericalAlign,
 };
@@ -323,5 +324,93 @@ fn frame_batch_is_thread_independent() {
     let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();
     let four = many_to_many(&m, &rs, &ts, Output::Full, Some(4)).unwrap();
     assert_eq!(one.shape, (6, 5));
+    assert_eq!(one, four);
+}
+
+fn best_of_members(n: usize) -> Vec<congrust::methods::AnyAligner> {
+    let groups = Groups::new(vec![(0..4).collect(), (4..n as u32).collect()], n).unwrap();
+    vec![
+        IterativeAlign::new(groups.clone()).into(),
+        SphericalAlign::new(groups.clone(), 1.0, 6).unwrap().into(),
+        FrameAlign::new(groups).into(),
+    ]
+}
+
+fn random_cloud(n: usize, seed: u64) -> Vec<Point> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    (0..n)
+        .map(|_| {
+            [
+                rng.gen_range(-2.0..2.0),
+                rng.gen_range(-2.0..2.0),
+                rng.gen_range(-2.0..2.0),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn best_of_never_worse_than_members() {
+    let members = best_of_members(9);
+    let best = BestOf::new(members.clone()).unwrap();
+    for seed in 0..30u64 {
+        let a = random_cloud(9, 100 + seed);
+        let b = random_cloud(9, 200 + seed);
+        let got = best.align(&a, &b).unwrap();
+        let mut lowest = f64::INFINITY;
+        for m in &members {
+            lowest = lowest.min(m.align(&a, &b).unwrap().distance);
+        }
+        assert_eq!(got.distance, lowest);
+    }
+}
+
+#[test]
+fn best_of_ties_keep_first() {
+    let members = best_of_members(9);
+    let a = random_cloud(9, 7);
+    let b = random_cloud(9, 8);
+    let first = members[0].align(&a, &b).unwrap();
+    let best = BestOf::new(vec![members[0].clone(), members[0].clone()]).unwrap();
+    assert_eq!(best.align(&a, &b).unwrap(), first);
+    let swapped = BestOf::new(vec![members[2].clone(), members[2].clone()]).unwrap();
+    assert_eq!(
+        swapped.align(&a, &b).unwrap(),
+        members[2].align(&a, &b).unwrap()
+    );
+}
+
+#[test]
+fn best_of_rejects_empty_and_mismatched() {
+    assert!(BestOf::new(vec![]).is_err());
+    let nine = best_of_members(9);
+    let ten = best_of_members(10);
+    assert!(BestOf::new(vec![nine[0].clone(), ten[1].clone()]).is_err());
+}
+
+#[test]
+fn best_of_rejects_mismatched_prepared_and_workspace() {
+    let members = best_of_members(9);
+    let a = BestOf::new(members.clone()).unwrap();
+    let b = BestOf::new(vec![members[2].clone(), members[0].clone()]).unwrap();
+    let x = random_cloud(9, 1);
+    let pa = a.prepare(&x).unwrap();
+    let mut wsb = b.workspace();
+    assert!(a.align_prepared(&pa, &pa, &mut wsb).is_err());
+    let pb = b.prepare(&x).unwrap();
+    let mut wsa = a.workspace();
+    assert!(a.align_prepared(&pb, &pb, &mut wsa).is_err());
+}
+
+#[test]
+fn best_of_batch_is_thread_independent() {
+    let refs: Vec<Point> = (0..5).flat_map(|s| random_cloud(9, 40 + s)).collect();
+    let tgts: Vec<Point> = (0..4).flat_map(|s| random_cloud(9, 50 + s)).collect();
+    let m = BestOf::new(best_of_members(9)).unwrap();
+    let rs = StructureSet::new(&refs, 9).unwrap();
+    let ts = StructureSet::new(&tgts, 9).unwrap();
+    let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();
+    let four = many_to_many(&m, &rs, &ts, Output::Full, Some(4)).unwrap();
+    assert_eq!(one.shape, (5, 4));
     assert_eq!(one, four);
 }

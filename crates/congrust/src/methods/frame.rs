@@ -12,6 +12,7 @@ use crate::{Alignment, Error, Point, Result};
 const MIN_RADIUS: f64 = 1e-8;
 
 /// Alignment from local atomic frames: frames built from pairs of atoms near the centroid of the reference are matched to frames of same-group atom pairs in the target, each candidate rotation is scored by the Hausdorff distance of the group-wise greedy assignment, and the best `n_frames` are refined by alternating assignment and Kabsch fits.
+#[derive(Debug, Clone)]
 pub struct FrameAlign {
     groups: Groups,
     labels: Vec<u32>,

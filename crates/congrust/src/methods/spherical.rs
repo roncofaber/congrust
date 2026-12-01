@@ -18,6 +18,7 @@ const PEAK_REFINE_TOL: f64 = 1e-6;
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (gradient ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
+#[derive(Clone)]
 pub struct SphericalAlign {
     groups: Groups,
     scale: f64,
