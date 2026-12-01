@@ -1,0 +1,16 @@
+[package]
+name = "congrust-py"
+description = "Python bindings for congrust"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+congrust = { path = "../congrust" }
+numpy = "0.30.0"
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }

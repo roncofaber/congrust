@@ -1,0 +1,38 @@
+import numpy as np
+from numpy.typing import NDArray
+
+__version__: str
+
+_Alignment = tuple[float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.int64]]
+_Batch = tuple[
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+    NDArray[np.float64] | None,
+    NDArray[np.bool_] | None,
+    NDArray[np.int64] | None,
+]
+_Groups = list[list[int]] | None
+
+def align(
+    reference: NDArray[np.float64], target: NDArray[np.float64],
+    groups: _Groups, invert: bool, max_iter: int,
+) -> _Alignment: ...
+def kabsch_fit(
+    reference: NDArray[np.float64], target: NDArray[np.float64], inverted: bool
+) -> _Alignment: ...
+def assign(cost: NDArray[np.float64]) -> NDArray[np.int64]: ...
+def one_to_many(
+    reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+    groups: _Groups, invert: bool, max_iter: int,
+    threads: int | None, distances_only: bool,
+) -> _Batch: ...
+def many_to_many(
+    references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+    groups: _Groups, invert: bool, max_iter: int,
+    threads: int | None, distances_only: bool,
+) -> _Batch: ...
+def all_pairs(
+    structures: NDArray[np.float64], n_atoms: int,
+    groups: _Groups, invert: bool, max_iter: int,
+    threads: int | None, distances_only: bool,
+) -> _Batch: ...

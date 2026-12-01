@@ -1,0 +1,90 @@
+import numpy as np
+import pytest
+
+import congrust
+
+from conftest import random_cluster
+
+HALVES = [list(range(15)), list(range(15, 30))]
+
+
+def test_recovers_rotated_permuted_copy(scrambled_pair):
+    reference, target, q = scrambled_pair
+    result = congrust.IterativeAlign(groups=HALVES).align(reference, target)
+    assert result.distance < 1e-8
+    assert not result.inverted
+    np.testing.assert_array_equal(result.permutation, np.argsort(q))
+    np.testing.assert_allclose(result.apply(target), reference, atol=1e-8)
+    assert result.rotation.shape == (3, 3)
+    assert result.translation.shape == (3,)
+    assert result.permutation.dtype == np.int64
+
+
+def test_apply_reproduces_distance(rng):
+    aligner = congrust.IterativeAlign(groups=[list(range(10)), list(range(10, 20))])
+    reference, target = random_cluster(rng, 20), random_cluster(rng, 20)
+    result = aligner.align(reference, target)
+    direct = np.linalg.norm(result.apply(target) - reference)
+    assert abs(direct - result.distance) < 1e-9
+    assert result.rmsd == pytest.approx(result.distance / np.sqrt(20))
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [[[0, 1], [1, 2]], [[0, 1]], [[0, 1, 2], []], [[0, 1, 5]], [[0, 1, -1]], [[0.5, 1, 2]]],
+)
+def test_invalid_groups_raise_value_error(groups, rng):
+    structure = random_cluster(rng, 3)
+    with pytest.raises(ValueError):
+        congrust.IterativeAlign(groups=groups).align(structure, structure)
+
+
+def test_groups_smaller_than_structure_raise(rng):
+    structure = random_cluster(rng, 4)
+    with pytest.raises(ValueError):
+        congrust.IterativeAlign(groups=[[0, 1, 2]]).align(structure, structure)
+
+
+def test_nan_raises_value_error(rng):
+    good = random_cluster(rng, 5)
+    bad = good.copy()
+    bad[2, 1] = np.nan
+    aligner = congrust.IterativeAlign()
+    with pytest.raises(ValueError):
+        aligner.align(good, bad)
+    with pytest.raises(ValueError):
+        aligner.align(bad, good)
+
+
+def test_wrong_shape_raises_value_error(rng):
+    aligner = congrust.IterativeAlign()
+    good = random_cluster(rng, 5)
+    for bad in (rng.normal(size=(5, 2)), rng.normal(size=(2, 5, 3)), np.zeros((0, 3)), good[:4]):
+        with pytest.raises(ValueError):
+            aligner.align(good, bad)
+
+
+def test_invalid_settings_raise_value_error():
+    with pytest.raises(ValueError):
+        congrust.IterativeAlign(max_iter=0)
+
+
+def test_input_layouts_give_identical_results(rng):
+    n = 12
+    base32 = random_cluster(rng, n).astype(np.float32)
+    reference = random_cluster(rng, n).astype(np.float32).astype(np.float64)
+    target = base32.astype(np.float64)
+    big = rng.normal(size=(2 * n, 3))
+    big[::2] = target
+    layouts = [
+        target,
+        base32,
+        np.asfortranarray(target),
+        big[::2],
+        target.tolist(),
+    ]
+    aligner = congrust.IterativeAlign()
+    results = [aligner.align(reference, layout) for layout in layouts]
+    for r in results[1:]:
+        assert r.distance == results[0].distance
+        np.testing.assert_array_equal(r.permutation, results[0].permutation)

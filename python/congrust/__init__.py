@@ -1,0 +1,261 @@
+"""Alignment of atomic structures."""
+
+from __future__ import annotations
+
+import operator
+from collections.abc import Sequence
+
+import numpy as np
+
+from . import _core
+
+__all__ = [
+    "Alignment",
+    "BatchAlignment",
+    "IterativeAlign",
+    "groups_from_labels",
+    "kabsch",
+    "linear_assignment",
+]
+
+__version__ = _core.__version__
+
+_MAX_COST = 1e150
+
+
+def _points(x, name, *, ndim=2):
+    try:
+        a = np.ascontiguousarray(x, dtype=np.float64)
+    except TypeError as e:
+        raise ValueError(f"{name} must be a numeric array: {e}") from None
+    if a.ndim != ndim or a.shape[-1] != 3:
+        shape = "(n, 3)" if ndim == 2 else "(m, n, 3)"
+        raise ValueError(f"{name} must have shape {shape}, got {a.shape}")
+    if a.size == 0:
+        raise ValueError(f"{name} is empty")
+    if not np.isfinite(a).all():
+        raise ValueError(f"{name} contains NaN or infinity")
+    return a
+
+
+def _threads(threads):
+    if threads is None:
+        return None
+    try:
+        n = operator.index(threads)
+    except TypeError:
+        raise ValueError(f"threads must be an integer or None, got {threads!r}") from None
+    if n < 1:
+        raise ValueError(f"threads must be at least 1, got {n}")
+    return n
+
+
+def _groups(groups):
+    if groups is None:
+        return None
+    out = []
+    for g, members in enumerate(groups):
+        a = np.asarray(members)
+        if a.ndim != 1 or (a.size and a.dtype.kind not in "iu"):
+            raise ValueError(f"group {g} must be a 1-D sequence of integer indices")
+        if a.size and (a.min() < 0 or a.max() > np.iinfo(np.uint32).max):
+            raise ValueError(f"group {g} contains an index out of range")
+        out.append(a.astype(np.int64).tolist())
+    return out
+
+
+def _apply(rotation, translation, inverted, permutation, target):
+    centred = target - target.mean(axis=-2, keepdims=True)
+    picked = np.take_along_axis(centred, permutation[..., None], axis=-2)
+    sign = np.where(inverted, -1.0, 1.0)[..., None, None]
+    return sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
+
+
+class Alignment:
+    """Result of aligning one target onto one reference.
+
+    ``aligned[i] = s * rotation @ (target[permutation[i]] - centroid(target)) + translation``,
+    with ``s = -1`` if ``inverted`` else ``1``.
+    """
+
+    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation")
+
+    def __init__(self, distance, rotation, translation, inverted, permutation):
+        self.distance = distance
+        self.rotation = rotation
+        self.translation = translation
+        self.inverted = inverted
+        self.permutation = permutation
+
+    @property
+    def rmsd(self) -> float:
+        return self.distance / np.sqrt(len(self.permutation))
+
+    def apply(self, target) -> np.ndarray:
+        target = _points(target, "target")
+        if len(target) != len(self.permutation):
+            raise ValueError(
+                f"target has {len(target)} atoms, expected {len(self.permutation)}"
+            )
+        return _apply(self.rotation, self.translation, self.inverted, self.permutation, target)
+
+    def __repr__(self):
+        return f"Alignment(distance={self.distance:.6g}, inverted={self.inverted})"
+
+
+class BatchAlignment:
+    """Results of aligning many targets onto many references.
+
+    Arrays have leading shape ``(A, B)`` (references by targets), or ``(B,)`` for
+    ``one_to_many``. Everything but ``distance`` is ``None`` for distance-only runs.
+    """
+
+    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation")
+
+    def __init__(self, distance, rotation, translation, inverted, permutation):
+        self.distance = distance
+        self.rotation = rotation
+        self.translation = translation
+        self.inverted = inverted
+        self.permutation = permutation
+
+    def apply(self, targets) -> np.ndarray:
+        if self.permutation is None:
+            raise ValueError("apply needs a full result, not distances_only")
+        targets = _points(targets, "targets", ndim=3)
+        n_targets = self.distance.shape[-1]
+        if targets.shape[0] != n_targets or targets.shape[1] != self.permutation.shape[-1]:
+            raise ValueError(
+                f"targets must have shape ({n_targets}, {self.permutation.shape[-1]}, 3), "
+                f"got {targets.shape}"
+            )
+        squeezed = self.distance.ndim == 1
+        parts = (self.rotation, self.translation, self.inverted, self.permutation)
+        if squeezed:
+            parts = tuple(p[None] for p in parts)
+        out = _apply(*parts, targets[None])
+        return out[0] if squeezed else out
+
+    def __repr__(self):
+        return f"BatchAlignment(shape={self.distance.shape})"
+
+
+def _alignment(raw) -> Alignment:
+    distance, rotation, translation, inverted, permutation = raw
+    return Alignment(distance, rotation, translation, inverted, permutation)
+
+
+def _batch(raw, shape, n_atoms) -> BatchAlignment:
+    distance, rotation, translation, inverted, permutation = raw
+    if rotation is None:
+        return BatchAlignment(distance.reshape(shape), None, None, None, None)
+    return BatchAlignment(
+        distance.reshape(shape),
+        rotation.reshape(*shape, 3, 3),
+        translation.reshape(*shape, 3),
+        inverted.reshape(shape),
+        permutation.reshape(*shape, n_atoms),
+    )
+
+
+class IterativeAlign:
+    """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
+
+    ``groups`` is a list of index sequences; atoms are only matched within a group. With
+    ``None`` all atoms form one group sized to each input.
+    """
+
+    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
+                 max_iter: int = 50):
+        try:
+            max_iter = operator.index(max_iter)
+        except TypeError:
+            raise ValueError(f"max_iter must be an integer, got {max_iter!r}") from None
+        if max_iter < 1:
+            raise ValueError(f"max_iter must be at least 1, got {max_iter}")
+        self.groups = _groups(groups)
+        self.invert = bool(invert)
+        self.max_iter = max_iter
+
+    def _settings(self):
+        return self.groups, self.invert, self.max_iter
+
+    def align(self, reference, target) -> Alignment:
+        reference = _points(reference, "reference")
+        target = _points(target, "target")
+        if reference.shape != target.shape:
+            raise ValueError(
+                f"reference has shape {reference.shape} but target has shape {target.shape}"
+            )
+        return _alignment(_core.align(reference, target, *self._settings()))
+
+    def one_to_many(self, reference, targets, threads=None, distances_only=False) -> BatchAlignment:
+        reference = _points(reference, "reference")
+        targets = _points(targets, "targets", ndim=3)
+        n_atoms = len(reference)
+        if targets.shape[1] != n_atoms:
+            raise ValueError(f"targets have {targets.shape[1]} atoms, reference has {n_atoms}")
+        raw = _core.one_to_many(
+            reference, targets.reshape(-1, 3), n_atoms, *self._settings(),
+            _threads(threads), bool(distances_only),
+        )
+        return _batch(raw, (len(targets),), n_atoms)
+
+    def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
+        references = _points(references, "references", ndim=3)
+        targets = _points(targets, "targets", ndim=3)
+        n_atoms = references.shape[1]
+        if targets.shape[1] != n_atoms:
+            raise ValueError(f"targets have {targets.shape[1]} atoms, references have {n_atoms}")
+        raw = _core.many_to_many(
+            references.reshape(-1, 3), targets.reshape(-1, 3), n_atoms, *self._settings(),
+            _threads(threads), bool(distances_only),
+        )
+        return _batch(raw, (len(references), len(targets)), n_atoms)
+
+    def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
+        structures = _points(structures, "structures", ndim=3)
+        n = len(structures)
+        raw = _core.all_pairs(
+            structures.reshape(-1, 3), structures.shape[1], *self._settings(),
+            _threads(threads), bool(distances_only),
+        )
+        return _batch(raw, (n, n), structures.shape[1])
+
+
+def kabsch(reference, target, inverted: bool = False) -> Alignment:
+    """Best rotation, optionally with inversion, for atoms already in matching order."""
+    reference = _points(reference, "reference")
+    target = _points(target, "target")
+    if reference.shape != target.shape:
+        raise ValueError(
+            f"reference has shape {reference.shape} but target has shape {target.shape}"
+        )
+    return _alignment(_core.kabsch_fit(reference, target, bool(inverted)))
+
+
+def linear_assignment(cost):
+    """Minimum-cost assignment, returning ``(rows, cols)`` like scipy's ``linear_sum_assignment``."""
+    cost = np.ascontiguousarray(cost, dtype=np.float64)
+    if cost.ndim != 2:
+        raise ValueError(f"cost must be 2-D, got shape {cost.shape}")
+    if not np.isfinite(cost).all():
+        raise ValueError("cost contains NaN or infinity")
+    if cost.size and np.abs(cost).max() > _MAX_COST:
+        raise ValueError(f"cost entries must not exceed {_MAX_COST:g} in magnitude")
+    n_rows, n_cols = cost.shape
+    if cost.size == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    if n_rows <= n_cols:
+        return np.arange(n_rows, dtype=np.int64), _core.assign(cost)
+    rows_of_cols = _core.assign(np.ascontiguousarray(cost.T))
+    order = np.argsort(rows_of_cols)
+    return rows_of_cols[order], order.astype(np.int64)
+
+
+def groups_from_labels(labels) -> list[np.ndarray]:
+    """Index groups of equal labels, ordered by first appearance."""
+    slots: dict = {}
+    for i, label in enumerate(labels):
+        slots.setdefault(label, []).append(i)
+    return [np.asarray(members, dtype=np.int64) for members in slots.values()]
