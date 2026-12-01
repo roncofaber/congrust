@@ -16,6 +16,6 @@ pub mod wigner;
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation};
 pub use error::{Error, Result};
-pub use methods::IterativeAlign;
+pub use methods::{IterativeAlign, SphericalAlign};
 
 pub type Point = [f64; 3];

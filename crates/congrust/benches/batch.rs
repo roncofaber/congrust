@@ -1,6 +1,6 @@
 use congrust::batch::{one_to_many, Output, StructureSet};
 use congrust::groups::Groups;
-use congrust::{assignment, kabsch, IterativeAlign, Point};
+use congrust::{assignment, kabsch, IterativeAlign, Point, SphericalAlign};
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -35,6 +35,16 @@ fn bench(c: &mut Criterion) {
     let set = StructureSet::new(&targets, 28).unwrap();
     c.bench_function("iterative_one_to_many_1000x28", |bench| {
         bench.iter(|| one_to_many(&m, &a, &set, Output::DistancesOnly, None).unwrap())
+    });
+
+    let groups = Groups::new(
+        vec![(0..1).collect(), (1..13).collect(), (13..28).collect()],
+        28,
+    )
+    .unwrap();
+    let spherical = SphericalAlign::new(groups, 1.0, 10).unwrap();
+    c.bench_function("spherical_one_to_many", |bench| {
+        bench.iter(|| one_to_many(&spherical, &a, &set, Output::DistancesOnly, None).unwrap())
     });
 }
 
