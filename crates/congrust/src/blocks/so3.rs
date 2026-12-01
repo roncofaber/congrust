@@ -16,10 +16,20 @@ pub struct Grid {
     fft: Arc<dyn Fft<f64>>,
 }
 
+#[derive(Debug)]
 pub struct GridWorkspace {
     spectrum: Vec<Complex64>,
     transposed: Vec<Complex64>,
     scratch: Vec<Complex64>,
+}
+
+impl std::fmt::Debug for Grid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grid")
+            .field("lmax", &self.lmax)
+            .field("n", &self.n)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Grid {

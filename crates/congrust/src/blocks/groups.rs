@@ -62,6 +62,24 @@ impl Groups {
         }
     }
 
+    /// Whether both partition the same atoms into the same sets, irrespective of the order of groups and of atoms within them.
+    pub fn same_partition(&self, other: &Groups) -> bool {
+        let canonical = |g: &Groups| {
+            let mut sets: Vec<Vec<u32>> = g
+                .members
+                .iter()
+                .map(|m| {
+                    let mut m = m.clone();
+                    m.sort_unstable();
+                    m
+                })
+                .collect();
+            sets.sort();
+            sets
+        };
+        self.n_atoms == other.n_atoms && canonical(self) == canonical(other)
+    }
+
     pub fn n_atoms(&self) -> usize {
         self.n_atoms
     }

@@ -29,6 +29,7 @@ _MAX_COST = 1e150
 
 SOURCES = (
     "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
+    "direct",
 )
 _FALLBACK = SOURCES.index("fallback")
 
@@ -246,6 +247,12 @@ class _Method:
     def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
 
+        The result is symmetric: each pair is aligned once and the other triangle is its
+        transpose. For methods that are not symmetric (`FrameAlign`, and `BestOf` containing
+        one) both directions of every pair are aligned and the lower distance is kept, so
+        `all_pairs` can be lower than the corresponding `many_to_many` cells and costs twice
+        as much.
+
         Arrays are read without holding the GIL, so they must not be modified from another
         thread while the call runs. Zero structures give empty results.
         """
@@ -354,8 +361,24 @@ class FrameAlign(_Method):
     group-wise assignment are refined. `groups` restricts matching as in `IterativeAlign`.
     Settings are fixed at construction.
 
-    A reference with no usable frame falls back to principal-axis starts, reported as source
-    `fallback`; with `strict=True` it raises `ValueError` instead.
+    For each ordered reference pair only the 64 target pairs whose two distances to the
+    centroid and mutual distance deviate least from the reference pair are scored (an exact
+    copy has zero deviation, so it is always among them), each by one group-wise assignment.
+    The cost is therefore about `k_ref * (k_ref - 1) * 64` assignments, twice that with
+    `invert`, however many atoms there are, and each assignment grows quadratically with the
+    number of atoms; only `n_frames` candidates are refined. If the cutoff leaves too few
+    target atoms to form any pair, the `k_ref` target atoms nearest the centroid in each group
+    of the reference basis are used instead.
+
+    `FrameAlign` on its own is weaker than `SphericalAlign` on thermally distorted
+    structures, because its candidates come from a few atoms; it is meant as a complement
+    inside `BestOf`, where it recovers exact or nearly exact copies cheaply. It is not
+    symmetric, see `all_pairs`.
+
+    The method falls back to principal-axis starts, reported as source `fallback`, only when
+    no frame can be built: the reference has fewer than two atoms away from its centroid, or
+    all its frame pairs are collinear with it. With `strict=True` that raises `ValueError`
+    instead.
     """
 
     def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
@@ -395,8 +418,12 @@ class BestOf(_Method):
 
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign` or `FrameAlign`
     objects. Exact ties go to the earlier method. `source` is that of the winning method.
-    Members with explicit groups must all have the same size; members without groups adapt to
-    each input. Members are read when the object is built.
+    All members must partition the atoms the same way, otherwise a match of one member could
+    cross the groups of another. Members with explicit groups must all have the same
+    partition (the order of groups and of atoms within them does not matter), or
+    `ValueError` is raised; members without groups adopt that partition, and with no explicit
+    partition at all every member treats the atoms as one group sized to each input. Members
+    are read when the object is built.
     """
 
     def __init__(self, methods: Sequence[IterativeAlign | SphericalAlign | FrameAlign]):

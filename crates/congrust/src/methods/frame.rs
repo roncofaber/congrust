@@ -133,9 +133,18 @@ pub struct FramePrepared {
 #[derive(Debug, Default)]
 pub struct FrameWorkspace {
     refine: refine::Workspace,
+    scratch: Scratch,
+    near: Vec<u32>,
+    taken: Vec<usize>,
+    starts: Vec<Start>,
+}
+
+#[derive(Debug, Default)]
+struct Scratch {
     cshda: cshda::Workspace,
     rotated: Vec<Point>,
-    candidates: Vec<Candidate>,
+    pairs: Vec<(f64, u32, u32)>,
+    top: Vec<Candidate>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -144,8 +153,17 @@ struct Candidate {
     start: Start,
 }
 
+/// Target atom pairs scored per ordered reference basis pair; the pairs whose distances to the centroid and to each other deviate least from the reference basis are kept.
+const MAX_PAIRS_PER_BASIS: usize = 64;
+/// Relative slack on the near-atom cutoff, so that exact copies survive rounding at `cutoff_factor = 1`.
+const CUTOFF_SLACK: f64 = 1e-9;
+
 fn norm(p: Point) -> f64 {
     (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
+}
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 fn transposed(f: &Rotation) -> Rotation {
@@ -168,6 +186,10 @@ impl Aligner for FrameAlign {
 
     fn groups(&self) -> &Groups {
         &self.groups
+    }
+
+    fn symmetric(&self) -> bool {
+        false
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<FramePrepared> {
@@ -221,127 +243,185 @@ impl Aligner for FrameAlign {
         }
         let FrameWorkspace {
             refine,
-            cshda: cshda_ws,
-            rotated,
-            candidates,
+            scratch,
+            near,
+            taken,
+            starts,
         } = ws;
 
-        candidates.clear();
+        scratch.top.clear();
+        starts.clear();
         let basis = &reference.by_radius[..reference.by_radius.len().min(self.k_ref)];
         let r_max = basis
             .iter()
             .map(|&i| norm(reference.centred[i as usize]))
             .fold(0.0, f64::max);
-        let cutoff = self.cutoff_factor * r_max;
-        let near: Vec<u32> = (0..n_atoms as u32)
-            .filter(|&p| {
-                let r = norm(target.centred[p as usize]);
-                r > MIN_RADIUS && r <= cutoff
-            })
-            .collect();
-        for &i in basis {
-            for &j in basis {
-                if i == j {
-                    continue;
-                }
-                let Some(fa) = frame(reference.centred[i as usize], reference.centred[j as usize])
-                else {
-                    continue;
-                };
-                for &p in &near {
-                    if self.labels[p as usize] != self.labels[i as usize] {
-                        continue;
-                    }
-                    for &q in &near {
-                        if p == q || self.labels[q as usize] != self.labels[j as usize] {
-                            continue;
-                        }
-                        let Some(fb) =
-                            frame(target.centred[p as usize], target.centred[q as usize])
-                        else {
-                            continue;
-                        };
-                        candidates.push(Candidate {
-                            score: 0.0,
-                            start: Start {
-                                rotation: proper_rotation(&fa, &fb),
-                                inverted: false,
-                                source: Source::Fallback,
-                            },
-                        });
-                        if self.invert {
-                            candidates.push(Candidate {
-                                score: 0.0,
-                                start: Start {
-                                    rotation: mirror_rotation(&fa, &fb),
-                                    inverted: true,
-                                    source: Source::Fallback,
-                                },
-                            });
-                        }
-                    }
-                }
-            }
+        let cutoff = (self.cutoff_factor + CUTOFF_SLACK) * r_max;
+        near.clear();
+        near.extend((0..n_atoms as u32).filter(|&p| {
+            let r = norm(target.centred[p as usize]);
+            r > MIN_RADIUS && r <= cutoff
+        }));
+        self.score_candidates(reference, target, basis, near, scratch)?;
+
+        if scratch.top.is_empty() {
+            self.widen(target, basis, near, taken);
+            self.score_candidates(reference, target, basis, near, scratch)?;
         }
 
-        let starts: Vec<Start> = if candidates.is_empty() {
+        if scratch.top.is_empty() {
             if self.strict {
                 return Err(Error::Degenerate(
-                    "no frame candidates: the reference or target has no usable atom pairs".into(),
+                    "no frame candidates: the reference has fewer than two atoms away from its centroid or all its frame pairs are collinear with it, or the target has no usable atom pair in the matching groups".into(),
                 ));
             }
             let base = principal_axes(&reference.axes, &target.axes);
-            let mut starts = base.clone();
+            starts.extend(base.iter().copied());
             if self.invert {
                 starts.extend(base.into_iter().map(|s| Start {
                     inverted: true,
                     ..s
                 }));
             }
-            for s in &mut starts {
+            for s in starts.iter_mut() {
                 s.source = Source::Fallback;
             }
-            starts
         } else {
-            for candidate in candidates.iter_mut() {
-                let s = if candidate.start.inverted { -1.0 } else { 1.0 };
-                rotate_into(rotated, &candidate.start.rotation, s, &target.centred);
-                candidate.score = cshda::distance(
-                    &reference.centred,
-                    rotated,
-                    &self.groups,
-                    &self.groups,
-                    cshda_ws,
-                )?;
-            }
-            let mut order: Vec<usize> = (0..candidates.len()).collect();
-            order.sort_by(|&a, &b| {
-                candidates[a]
-                    .score
-                    .total_cmp(&candidates[b].score)
-                    .then(a.cmp(&b))
-            });
-            order
-                .iter()
-                .take(self.n_frames)
-                .enumerate()
-                .map(|(rank, &k)| Start {
-                    source: Source::Frame { rank: rank as u32 },
-                    ..candidates[k].start
-                })
-                .collect()
-        };
+            starts.extend(scratch.top.iter().enumerate().map(|(rank, c)| Start {
+                source: Source::Frame { rank: rank as u32 },
+                ..c.start
+            }));
+        }
 
         let mut best = best_of_starts(
             &reference.centred,
             &target.centred,
             &self.groups,
-            &starts,
+            starts,
             self.max_iter,
             refine,
         )?;
         best.translation = reference.centroid;
         Ok(best)
+    }
+}
+
+impl FrameAlign {
+    /// Replaces `near` by the `k_ref` target atoms closest to the centroid in each group of the reference basis, for references whose cutoff leaves too few atoms.
+    fn widen(
+        &self,
+        target: &FramePrepared,
+        basis: &[u32],
+        near: &mut Vec<u32>,
+        taken: &mut Vec<usize>,
+    ) {
+        taken.clear();
+        taken.resize(self.groups.iter().count(), 0);
+        near.clear();
+        for &p in &target.by_radius {
+            let g = self.labels[p as usize] as usize;
+            let needed = basis.iter().any(|&i| self.labels[i as usize] as usize == g);
+            if needed && taken[g] < self.k_ref {
+                taken[g] += 1;
+                near.push(p);
+            }
+        }
+        near.sort_unstable();
+    }
+
+    /// Scores candidate rotations from the `near` target pairs and keeps the best `n_frames` in `scratch.top`, ordered by score and then by generation order. For each ordered reference basis pair only the `MAX_PAIRS_PER_BASIS` target pairs whose two distances to the centroid and mutual distance deviate least from the reference pair are scored; a rotation that maps an exact copy onto the reference has zero deviation and always ranks first.
+    fn score_candidates(
+        &self,
+        reference: &FramePrepared,
+        target: &FramePrepared,
+        basis: &[u32],
+        near: &[u32],
+        scratch: &mut Scratch,
+    ) -> Result<()> {
+        let Scratch {
+            cshda: cshda_ws,
+            rotated,
+            pairs,
+            top,
+        } = scratch;
+        let orientations: &[bool] = if self.invert {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &i in basis {
+            for &j in basis {
+                if i == j {
+                    continue;
+                }
+                let (ai, aj) = (reference.centred[i as usize], reference.centred[j as usize]);
+                let Some(fa) = frame(ai, aj) else {
+                    continue;
+                };
+                let (ri, rj, dij) = (norm(ai), norm(aj), norm(sub(ai, aj)));
+                pairs.clear();
+                for &p in near {
+                    if self.labels[p as usize] != self.labels[i as usize] {
+                        continue;
+                    }
+                    let bp = target.centred[p as usize];
+                    let dp = (norm(bp) - ri).abs();
+                    for &q in near {
+                        if p == q || self.labels[q as usize] != self.labels[j as usize] {
+                            continue;
+                        }
+                        let bq = target.centred[q as usize];
+                        let dq = (norm(bq) - rj).abs();
+                        let dd = (norm(sub(bp, bq)) - dij).abs();
+                        pairs.push((dp + dq + dd, p, q));
+                    }
+                }
+                if pairs.len() > MAX_PAIRS_PER_BASIS {
+                    pairs.sort_by(|a, b| {
+                        a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+                    });
+                    pairs.truncate(MAX_PAIRS_PER_BASIS);
+                }
+                for &(_, p, q) in pairs.iter() {
+                    let Some(fb) = frame(target.centred[p as usize], target.centred[q as usize])
+                    else {
+                        continue;
+                    };
+                    for &inverted in orientations {
+                        let rotation = if inverted {
+                            mirror_rotation(&fa, &fb)
+                        } else {
+                            proper_rotation(&fa, &fb)
+                        };
+                        let s = if inverted { -1.0 } else { 1.0 };
+                        rotate_into(rotated, &rotation, s, &target.centred);
+                        let score = cshda::distance(
+                            &reference.centred,
+                            rotated,
+                            &self.groups,
+                            &self.groups,
+                            cshda_ws,
+                        )?;
+                        let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
+                        if at < self.n_frames {
+                            top.insert(
+                                at,
+                                Candidate {
+                                    score,
+                                    start: Start {
+                                        rotation,
+                                        inverted,
+                                        source: Source::Fallback,
+                                    },
+                                },
+                            );
+                            top.truncate(self.n_frames);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -492,6 +572,44 @@ mod tests {
                 strict.align(&reference, &target),
                 Err(Error::Degenerate(_))
             ));
+        }
+    }
+
+    #[test]
+    fn shell_structure_is_bounded_and_exact_copy_recovered() {
+        let mut rng = ChaCha8Rng::seed_from_u64(43);
+        let shell: Vec<Point> = (0..100)
+            .map(|_| loop {
+                let v: [f64; 3] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+                let n = norm(v);
+                if (0.1..=1.0).contains(&n) {
+                    break v.map(|x| 5.0 * x / n);
+                }
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..100).collect();
+        order.shuffle(&mut rng);
+        let moved = transform(&shell, &random_rotation(&mut rng), 1.0, [1.0, 2.0, 3.0]);
+        let target: Vec<Point> = order.iter().map(|&i| moved[i]).collect();
+        let aligner = FrameAlign::new(Groups::single(100));
+        let start = std::time::Instant::now();
+        let result = aligner.align(&shell, &target).unwrap();
+        assert!(result.distance < 1e-8, "{}", result.distance);
+        assert!(matches!(result.source, Source::Frame { .. }));
+        if !cfg!(debug_assertions) {
+            assert!(start.elapsed().as_secs_f64() < 2.0, "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn strict_does_not_reject_ordinary_clusters() {
+        let mut rng = ChaCha8Rng::seed_from_u64(44);
+        let strict = FrameAlign::new(groups_12_12()).with_strict(true);
+        for _ in 0..60 {
+            let a = random_cluster(&mut rng, 24);
+            let b = random_cluster(&mut rng, 24);
+            let result = strict.align(&a, &b).unwrap();
+            assert!(matches!(result.source, Source::Frame { .. }));
         }
     }
 

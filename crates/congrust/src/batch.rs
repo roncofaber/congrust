@@ -334,6 +334,7 @@ pub fn all_pairs<A: Aligner>(
         let prepared = prepare_all(m, set)?;
         let n = prepared.len();
         let n_atoms = m.groups().n_atoms();
+        let symmetric = m.symmetric();
         let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
         let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
         let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out)?;
@@ -343,7 +344,16 @@ pub fn all_pairs<A: Aligner>(
             |k, ws, slot| {
                 let i = starts.partition_point(|&s| s <= k) - 1;
                 let j = i + 1 + (k - starts[i]);
-                slot.write(&m.align_prepared(&prepared[i], &prepared[j], ws)?);
+                let forward = m.align_prepared(&prepared[i], &prepared[j], ws)?;
+                if !symmetric {
+                    let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
+                    if reverse.distance < forward.distance {
+                        let back = m.transposed(&reverse, set.get(i));
+                        slot.write(&back);
+                        return Ok(());
+                    }
+                }
+                slot.write(&forward);
                 Ok(())
             },
         )?;

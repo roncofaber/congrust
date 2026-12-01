@@ -1,4 +1,4 @@
-use crate::alignment::{Alignment, Permutation};
+use crate::alignment::{Alignment, Permutation, Source};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::{Error, Point, Result};
 use nalgebra::{Matrix4, SymmetricEigen};
@@ -8,7 +8,6 @@ type Key = [[f64; 4]; 4];
 
 const NEWTON_MAX_ITER: usize = 50;
 const NEWTON_TOL: f64 = 1e-14;
-const NEWTON_FLOOR: f64 = 1e-12;
 const GAP_MIN: f64 = 1e-2;
 const ADJUGATE_MIN: f64 = 1e-6;
 
@@ -108,9 +107,10 @@ pub(crate) fn fit_centered_eigen(
     (rotation, direct_distance(reference, target, &rotation, s))
 }
 
-/// The adjugate loses accuracy as 1/gap^2, so a top eigenvalue closer than GAP_MIN (relative
-/// to itself, the spectral radius of the traceless key matrix) to the second one is left to the eigen solver. Newton on the deflated cubic from the right
-/// decreases monotonically towards the second root.
+/// The error of the adjugate eigenvector grows roughly as 1/gap, so a top eigenvalue closer than
+/// GAP_MIN (relative to itself, the spectral radius of the traceless key matrix) to the second
+/// one is left to the eigen solver. Newton on the deflated cubic from the right decreases
+/// monotonically towards the second root.
 fn has_gap(lambda: f64, c2: f64, c1: f64) -> bool {
     let q1 = lambda;
     let q0 = lambda * lambda + c2;
@@ -178,7 +178,7 @@ pub(crate) fn fit_centered_qcp(
         let dp = 4.0 * l2 * lambda + 2.0 * c2 * lambda + c1;
         let step = p / dp;
         lambda -= step;
-        if step.abs() < NEWTON_TOL * lambda.abs().max(NEWTON_FLOOR) {
+        if step.abs() < NEWTON_TOL * lambda.abs() {
             converged = true;
             break;
         }
@@ -237,7 +237,8 @@ pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alig
         ref_centroid,
         inverted,
         Permutation::identity(reference.len()),
-    ))
+    )
+    .with_source(Source::Direct))
 }
 
 #[cfg(test)]

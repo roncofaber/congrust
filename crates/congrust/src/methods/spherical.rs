@@ -18,7 +18,7 @@ const PEAK_REFINE_TOL: f64 = 1e-6;
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (gradient ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SphericalAlign {
     groups: Groups,
     scale: f64,
@@ -237,6 +237,7 @@ pub struct SphericalPrepared {
     harmonics: Harmonics,
 }
 
+#[derive(Debug)]
 pub struct SphericalWorkspace {
     grid_size: usize,
     lmax: usize,
@@ -247,6 +248,7 @@ pub struct SphericalWorkspace {
     peaks: Vec<usize>,
     rotated: Vec<Point>,
     refine: refine::Workspace,
+    starts: Vec<Start>,
 }
 
 impl Aligner for SphericalAlign {
@@ -290,6 +292,7 @@ impl Aligner for SphericalAlign {
             peaks: Vec::new(),
             rotated: Vec::new(),
             refine: refine::Workspace::default(),
+            starts: Vec::new(),
         }
     }
 
@@ -336,7 +339,7 @@ impl Aligner for SphericalAlign {
             &[false]
         };
         let n = self.grid.size();
-        let mut starts: Vec<Start> = Vec::new();
+        ws.starts.clear();
         for &inverted in orientations {
             self.grid
                 .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
@@ -352,7 +355,7 @@ impl Aligner for SphericalAlign {
                         "the rotation grid has no overlap peak".into(),
                     ));
                 }
-                starts.push(Start {
+                ws.starts.push(Start {
                     rotation: IDENTITY,
                     inverted,
                     source: Source::Fallback,
@@ -361,7 +364,7 @@ impl Aligner for SphericalAlign {
             for (k, &peak) in ws.peaks.iter().enumerate() {
                 let rank = k as u32;
                 let raw = self.grid.rotation(peak);
-                starts.push(Start {
+                ws.starts.push(Start {
                     rotation: raw,
                     inverted,
                     source: Source::GridPeak {
@@ -370,17 +373,18 @@ impl Aligner for SphericalAlign {
                     },
                 });
                 if k < self.n_refine_peaks {
-                    starts.push(Start {
-                        rotation: refine_peak(
-                            &reference.centred,
-                            &target.centred,
-                            &self.groups,
-                            self.scale,
-                            s,
-                            raw,
-                            PI / (self.lmax + 1) as f64,
-                            &mut ws.rotated,
-                        ),
+                    let refined = refine_peak(
+                        &reference.centred,
+                        &target.centred,
+                        &self.groups,
+                        self.scale,
+                        s,
+                        raw,
+                        PI / (self.lmax + 1) as f64,
+                        &mut ws.rotated,
+                    );
+                    ws.starts.push(Start {
+                        rotation: refined,
                         inverted,
                         source: Source::GridPeak {
                             rank,
@@ -394,7 +398,7 @@ impl Aligner for SphericalAlign {
             &reference.centred,
             &target.centred,
             &self.groups,
-            &starts,
+            &ws.starts,
             self.max_iter,
             &mut ws.refine,
         )?;

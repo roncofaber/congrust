@@ -29,10 +29,11 @@ pub enum Source {
     GridPeak { rank: u32, refined: bool },
     Frame { rank: u32 },
     Fallback,
+    Direct,
 }
 
 impl Source {
-    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback.
+    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order.
     pub fn code(&self) -> u8 {
         match self {
             Source::PrincipalAxes => 0,
@@ -41,6 +42,7 @@ impl Source {
             Source::GridPeak { refined: true, .. } => 3,
             Source::Frame { .. } => 4,
             Source::Fallback => 5,
+            Source::Direct => 6,
         }
     }
 
@@ -189,6 +191,7 @@ mod tests {
             ),
             (Source::Frame { rank: 2 }, 4, Some(2)),
             (Source::Fallback, 5, None),
+            (Source::Direct, 6, None),
         ];
         for (source, code, rank) in sources {
             assert_eq!(source.code(), code);

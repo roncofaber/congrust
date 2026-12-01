@@ -13,7 +13,14 @@ N = 12
 def test_source_names_in_code_order():
     assert congrust.SOURCES == (
         "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
+        "direct",
     )
+
+
+def test_kabsch_reports_direct(rng):
+    reference = random_cluster(rng, N)
+    result = congrust.kabsch(reference, reference @ random_rotation(rng).T)
+    assert result.source == "direct"
 
 
 def test_spherical_reports_grid_peak(rng):

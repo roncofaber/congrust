@@ -7,6 +7,11 @@ pub trait Aligner: Sync {
     type Workspace: Send;
 
     fn groups(&self) -> &Groups;
+
+    /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `all_pairs` aligns each pair once only for symmetric methods and takes the better direction otherwise.
+    fn symmetric(&self) -> bool {
+        true
+    }
     fn prepare(&self, structure: &[Point]) -> Result<Self::Prepared>;
     fn workspace(&self) -> Self::Workspace;
     fn align_prepared(

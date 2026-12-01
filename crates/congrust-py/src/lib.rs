@@ -573,28 +573,43 @@ enum Member {
 }
 
 impl Member {
-    fn explicit_size(&self) -> Option<usize> {
-        let groups = match self {
-            Member::Iterative { groups, .. } => groups.as_ref(),
-            Member::Spherical(base, true) => return Some(base.groups().n_atoms()),
+    fn explicit_groups(&self) -> Option<Vec<Vec<u32>>> {
+        match self {
+            Member::Iterative { groups, .. } => groups.clone(),
+            Member::Spherical(base, true) => {
+                Some(base.groups().iter().map(<[u32]>::to_vec).collect())
+            }
             Member::Spherical(..) => None,
-            Member::Frame(s) => s.groups.as_ref(),
-        };
-        groups.map(|g| g.iter().map(Vec::len).sum())
+            Member::Frame(s) => s.groups.clone(),
+        }
     }
 
-    fn build(&self, n_atoms: usize) -> PyResult<AnyAligner> {
+    /// Members without groups of their own adopt `partition`, the explicit groups of another member.
+    fn build(&self, n_atoms: usize, partition: Option<&[Vec<u32>]>) -> PyResult<AnyAligner> {
+        let adopted = || partition.map(<[Vec<u32>]>::to_vec);
         Ok(match self {
             Member::Iterative {
                 groups,
                 invert,
                 max_iter,
-            } => AnyAligner::Iterative(aligner(groups.clone(), n_atoms, *invert, *max_iter)?),
+            } => AnyAligner::Iterative(aligner(
+                groups.clone().or_else(adopted),
+                n_atoms,
+                *invert,
+                *max_iter,
+            )?),
             Member::Spherical(base, true) => AnyAligner::Spherical((**base).clone()),
             Member::Spherical(base, false) => {
-                AnyAligner::Spherical(base.with_groups(Groups::single(n_atoms)))
+                AnyAligner::Spherical(base.with_groups(match partition {
+                    Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error)?,
+                    None => Groups::single(n_atoms),
+                }))
             }
-            Member::Frame(s) => AnyAligner::Frame(build_frame(s, n_atoms).map_err(core_error)?),
+            Member::Frame(s) => {
+                let mut s = s.clone();
+                s.groups = s.groups.or_else(adopted);
+                AnyAligner::Frame(build_frame(&s, n_atoms).map_err(core_error)?)
+            }
         })
     }
 }
@@ -620,15 +635,20 @@ fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
 #[pyclass(frozen, module = "congrust._core")]
 struct Best {
     members: Vec<Member>,
+    partition: Option<Vec<Vec<u32>>>,
     fixed: Option<usize>,
     cache: Mutex<HashMap<usize, Arc<BestOf>>>,
 }
 
 impl Best {
-    fn build(members: &[Member], n_atoms: usize) -> PyResult<BestOf> {
+    fn build(
+        members: &[Member],
+        n_atoms: usize,
+        partition: Option<&[Vec<u32>]>,
+    ) -> PyResult<BestOf> {
         let built = members
             .iter()
-            .map(|m| m.build(n_atoms))
+            .map(|m| m.build(n_atoms, partition))
             .collect::<PyResult<Vec<_>>>()?;
         BestOf::new(built).map_err(core_error)
     }
@@ -639,7 +659,11 @@ impl Best {
         if let Some(found) = cache.get(&n_atoms) {
             return Ok(Arc::clone(found));
         }
-        let built = Arc::new(Self::build(&self.members, n_atoms)?);
+        let built = Arc::new(Self::build(
+            &self.members,
+            n_atoms,
+            self.partition.as_deref(),
+        )?);
         cache.insert(n_atoms, Arc::clone(&built));
         Ok(built)
     }
@@ -652,10 +676,12 @@ method_api!(Best, {
             .iter()
             .map(member)
             .collect::<PyResult<Vec<Member>>>()?;
-        let fixed = members.iter().find_map(Member::explicit_size);
-        Self::build(&members, fixed.unwrap_or(1))?;
+        let partition = members.iter().find_map(Member::explicit_groups);
+        let fixed = partition.as_ref().map(|p| p.iter().map(Vec::len).sum());
+        Self::build(&members, fixed.unwrap_or(1), partition.as_deref())?;
         Ok(Best {
             members,
+            partition,
             fixed,
             cache: Mutex::new(HashMap::new()),
         })

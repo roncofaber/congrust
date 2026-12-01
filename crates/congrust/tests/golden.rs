@@ -173,7 +173,7 @@ fn generate_golden() {
 }
 
 #[test]
-fn refactor_is_bit_identical() {
+fn golden_snapshot_is_stable() {
     let expected = std::fs::read_to_string(FIXTURE).unwrap();
     let actual = snapshot();
     assert_eq!(expected.lines().count(), actual.lines().count());

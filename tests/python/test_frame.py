@@ -140,3 +140,64 @@ def test_best_of_rejects_wrong_atom_count_for_explicit_groups(rng):
     best = congrust.BestOf([congrust.FrameAlign(groups=[[0, 1, 2, 3]])])
     with pytest.raises(ValueError):
         best.align(random_cluster(rng, 5), random_cluster(rng, 5))
+
+
+def test_best_of_members_adopt_the_explicit_partition(rng):
+    labels = [0] * 7 + [1] * 7
+    groups = congrust.groups_from_labels(labels)
+    members = [congrust.SphericalAlign(lmax=6, n_peaks=3, groups=groups), congrust.FrameAlign()]
+    best = congrust.BestOf(members)
+    crossed = 0
+    for _ in range(10):
+        reference = random_cluster(rng, N)
+        target = random_cluster(rng, N)
+        result = best.align(reference, target)
+        crossed += any((i < 7) != (p < 7) for i, p in enumerate(result.permutation))
+        assert best.one_to_many(reference, target[None]).distance[0] == result.distance
+    assert crossed == 0
+
+
+def test_best_of_rejects_different_partitions():
+    halves = [list(range(7)), list(range(7, 14))]
+    other = [list(range(6)), list(range(6, 14))]
+    with pytest.raises(ValueError):
+        congrust.BestOf([congrust.SphericalAlign(lmax=6, groups=halves), congrust.FrameAlign(groups=other)])
+    best = congrust.BestOf(
+        [congrust.FrameAlign(groups=halves[::-1]), congrust.IterativeAlign(groups=halves)]
+    )
+    assert best.align(np.zeros((14, 3)) + np.arange(14)[:, None], np.arange(14)[:, None] * [1.0, 2, 3]).distance >= 0
+
+
+def test_all_pairs_is_symmetric_and_takes_the_better_direction(rng):
+    structures = np.stack([random_cluster(rng, N) for _ in range(8)])
+    for method in (
+        congrust.FrameAlign(),
+        congrust.BestOf([congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]),
+    ):
+        pairs = method.all_pairs(structures)
+        grid = method.many_to_many(structures, structures)
+        np.testing.assert_array_equal(pairs.distance, pairs.distance.T)
+        assert (pairs.distance <= np.minimum(grid.distance, grid.distance.T) + 1e-12).all()
+        applied = pairs.apply(structures)
+        for i, j in [(0, 3), (5, 2)]:
+            rmsd = np.linalg.norm(applied[i, j] - structures[i])
+            assert abs(rmsd - pairs.distance[i, j]) < 1e-9
+
+
+def test_shell_structure_is_fast_and_recovered(rng):
+    import time
+
+    shell = rng.normal(size=(100, 3))
+    shell *= 5.0 / np.linalg.norm(shell, axis=1)[:, None]
+    target = (shell @ random_rotation(rng).T)[rng.permutation(100)]
+    start = time.perf_counter()
+    result = congrust.FrameAlign().align(shell, target)
+    assert time.perf_counter() - start < 5.0
+    assert result.distance < 1e-8
+
+
+def test_strict_frame_does_not_reject_ordinary_clusters(rng):
+    method = congrust.FrameAlign(strict=True)
+    for _ in range(40):
+        result = method.align(random_cluster(rng, N), random_cluster(rng, N))
+        assert result.source == "frame"

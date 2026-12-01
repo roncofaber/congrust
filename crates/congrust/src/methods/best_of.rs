@@ -7,7 +7,7 @@ use crate::methods::{
 };
 use crate::{Alignment, Error, Point, Result};
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AnyAligner {
     Iterative(IterativeAlign),
@@ -41,6 +41,7 @@ pub enum AnyPrepared {
     Frame(FramePrepared),
 }
 
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum AnyWorkspace {
     Iterative(Box<refine::Workspace>),
@@ -54,6 +55,14 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => m.groups(),
             AnyAligner::Spherical(m) => m.groups(),
             AnyAligner::Frame(m) => m.groups(),
+        }
+    }
+
+    fn symmetric(&self) -> bool {
+        match self {
+            AnyAligner::Iterative(m) => m.symmetric(),
+            AnyAligner::Spherical(m) => m.symmetric(),
+            AnyAligner::Frame(m) => m.symmetric(),
         }
     }
 
@@ -113,8 +122,8 @@ impl AnyAligner {
     }
 }
 
-/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties.
-#[derive(Clone)]
+/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. All members must partition the atoms into the same groups.
+#[derive(Debug, Clone)]
 pub struct BestOf {
     members: Vec<AnyAligner>,
 }
@@ -124,14 +133,19 @@ impl BestOf {
         let first = members
             .first()
             .ok_or_else(|| Error::InvalidParameter("best-of needs at least one member".into()))?;
-        let n_atoms = first.groups().n_atoms();
+        let expected = first.groups();
         for m in &members {
-            let found = m.groups().n_atoms();
-            if found != n_atoms {
+            let found = m.groups();
+            if found.n_atoms() != expected.n_atoms() {
                 return Err(Error::ShapeMismatch {
-                    expected: n_atoms,
-                    found,
+                    expected: expected.n_atoms(),
+                    found: found.n_atoms(),
                 });
+            }
+            if !found.same_partition(expected) {
+                return Err(Error::InvalidGroups(
+                    "best-of members must use the same groups".into(),
+                ));
             }
         }
         Ok(BestOf { members })
@@ -148,6 +162,10 @@ impl Aligner for BestOf {
 
     fn groups(&self) -> &Groups {
         self.members[0].groups()
+    }
+
+    fn symmetric(&self) -> bool {
+        self.members.iter().all(AnyAligner::symmetric)
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<Vec<AnyPrepared>> {
@@ -172,13 +190,13 @@ impl Aligner for BestOf {
                 "prepared structure or workspace does not belong to this combinator".into(),
             ));
         }
-        let mut best: Option<Alignment> = None;
-        for (i, m) in self.members.iter().enumerate() {
+        let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
+        for (i, m) in self.members.iter().enumerate().skip(1) {
             let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
-            if best.as_ref().is_none_or(|b| a.distance < b.distance) {
-                best = Some(a);
+            if a.distance < best.distance {
+                best = a;
             }
         }
-        best.ok_or(Error::Empty)
+        Ok(best)
     }
 }

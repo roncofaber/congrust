@@ -389,10 +389,82 @@ fn best_of_rejects_empty_and_mismatched() {
 }
 
 #[test]
+fn best_of_rejects_members_with_different_groups() {
+    let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
+    let reordered = Groups::new(vec![(4..9).rev().collect(), (0..4).collect()], 9).unwrap();
+    let other = Groups::new(vec![(0..5).collect(), (5..9).collect()], 9).unwrap();
+    let spherical = SphericalAlign::new(groups.clone(), 1.0, 6).unwrap();
+    assert!(BestOf::new(vec![
+        spherical.clone().into(),
+        FrameAlign::new(reordered).into()
+    ])
+    .is_ok());
+    for member in [
+        FrameAlign::new(Groups::single(9)).into(),
+        FrameAlign::new(other.clone()).into(),
+        IterativeAlign::new(other).into(),
+    ] {
+        assert!(matches!(
+            BestOf::new(vec![spherical.clone().into(), member]),
+            Err(Error::InvalidGroups(_))
+        ));
+    }
+}
+
+#[test]
+fn all_pairs_takes_the_better_direction_of_asymmetric_methods() {
+    let coords: Vec<Point> = (0..7).flat_map(|s| random_cloud(9, 300 + s)).collect();
+    let set = StructureSet::new(&coords, 9).unwrap();
+    let methods: Vec<congrust::methods::AnyAligner> = vec![
+        FrameAlign::new(Groups::single(9)).into(),
+        SphericalAlign::new(Groups::single(9), 1.0, 6)
+            .unwrap()
+            .into(),
+    ];
+    let best = BestOf::new(methods.clone()).unwrap();
+    assert!(!FrameAlign::new(Groups::single(9)).symmetric());
+    assert!(!best.symmetric());
+    let full = all_pairs(&best, &set, Output::Full, Some(2)).unwrap();
+    let grid = many_to_many(&best, &set, &set, Output::Full, Some(2)).unwrap();
+    let only = all_pairs(&best, &set, Output::DistancesOnly, Some(1)).unwrap();
+    assert_eq!(full.distance, only.distance);
+    let n = 7;
+    for i in 0..n {
+        for j in 0..n {
+            let d = full.distance[i * n + j];
+            assert_eq!(d, full.distance[j * n + i]);
+            if i != j {
+                let lowest = grid.distance[i * n + j].min(grid.distance[j * n + i]);
+                assert!(d <= lowest + 1e-12, "{d} {lowest}");
+                let cell = Alignment::new(
+                    d,
+                    full.rotation[i * n + j],
+                    full.translation[i * n + j],
+                    full.inverted[i * n + j],
+                    Permutation(full.permutation[(i * n + j) * 9..(i * n + j + 1) * 9].to_vec()),
+                );
+                let applied = cell.apply(set.get(j));
+                let sq: f64 = applied
+                    .iter()
+                    .zip(set.get(i))
+                    .flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).powi(2)))
+                    .sum();
+                assert!((sq.sqrt() - d).abs() < 1e-9, "{} {d}", sq.sqrt());
+            }
+        }
+    }
+}
+
+#[test]
 fn best_of_rejects_mismatched_prepared_and_workspace() {
     let members = best_of_members(9);
     let a = BestOf::new(members.clone()).unwrap();
-    let b = BestOf::new(vec![members[2].clone(), members[0].clone()]).unwrap();
+    let b = BestOf::new(vec![
+        members[2].clone(),
+        members[1].clone(),
+        members[0].clone(),
+    ])
+    .unwrap();
     let x = random_cloud(9, 1);
     let pa = a.prepare(&x).unwrap();
     let mut wsb = b.workspace();
