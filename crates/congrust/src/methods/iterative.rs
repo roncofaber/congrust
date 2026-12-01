@@ -1,9 +1,9 @@
 use nalgebra::{Matrix3, SymmetricEigen};
 
 use crate::aligner::Aligner;
-use crate::geometry::{centered, check_finite, check_magnitude};
-use crate::groups::Groups;
-use crate::refine::{iterate, Workspace};
+use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::groups::Groups;
+use crate::blocks::refine::{iterate, Workspace};
 use crate::{Alignment, Error, Point, Result};
 
 const SIGNS: [[f64; 3]; 4] = [
@@ -173,7 +173,7 @@ impl Aligner for IterativeAlign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::centroid;
+    use crate::blocks::geometry::centroid;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;

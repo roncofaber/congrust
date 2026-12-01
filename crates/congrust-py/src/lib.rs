@@ -1,8 +1,7 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
-use congrust::groups::Groups;
-use congrust::{
-    assignment, kabsch, Aligner, Alignment, Error, IterativeAlign, Point, SphericalAlign,
-};
+use congrust::blocks::groups::Groups;
+use congrust::blocks::{assignment, kabsch};
+use congrust::{Aligner, Alignment, Error, IterativeAlign, Point, SphericalAlign};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;

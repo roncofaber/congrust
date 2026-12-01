@@ -1,6 +1,9 @@
 use congrust::batch::{one_to_many, Output, StructureSet};
-use congrust::groups::Groups;
-use congrust::{assignment, kabsch, IterativeAlign, Point, SphericalAlign};
+use congrust::blocks::groups::Groups;
+use congrust::{
+    blocks::{assignment, kabsch},
+    IterativeAlign, Point, SphericalAlign,
+};
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;

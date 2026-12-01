@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
-use crate::geometry::centroid;
+use crate::blocks::geometry::centroid;
 use crate::{Aligner, Alignment, Error, Permutation, Point, Result};
 
 #[derive(Debug, Clone, Copy)]

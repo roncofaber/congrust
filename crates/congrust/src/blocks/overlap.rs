@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use num_complex::Complex64;
 
-use crate::groups::Groups;
+use crate::blocks::groups::Groups;
 use crate::Point;
 
 const PAIR_CUTOFF: f64 = 40.0;
@@ -293,8 +293,8 @@ pub fn direct_overlap(
 #[allow(clippy::excessive_precision)]
 mod tests {
     use super::*;
-    use crate::rotation::from_euler_zyz;
-    use crate::wigner::big_d;
+    use crate::blocks::rotation::from_euler_zyz;
+    use crate::blocks::wigner::big_d;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
     use std::f64::consts::PI;

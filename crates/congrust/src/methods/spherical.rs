@@ -1,10 +1,12 @@
 use crate::aligner::Aligner;
-use crate::geometry::{centered, check_finite, check_magnitude};
-use crate::groups::Groups;
-use crate::overlap::{coefficients, direct_overlap, Coefficients, Harmonics, OverlapScratch};
-use crate::refine::{self, iterate, rotate_into};
-use crate::rotation::matmul;
-use crate::so3::{peaks, Grid, GridWorkspace};
+use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::groups::Groups;
+use crate::blocks::overlap::{
+    coefficients, direct_overlap, Coefficients, Harmonics, OverlapScratch,
+};
+use crate::blocks::refine::{self, iterate, rotate_into};
+use crate::blocks::rotation::matmul;
+use crate::blocks::so3::{peaks, Grid, GridWorkspace};
 use crate::{Alignment, Error, Point, Result};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -359,7 +361,7 @@ impl Aligner for SphericalAlign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::centered;
+    use crate::blocks::geometry::centered;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;

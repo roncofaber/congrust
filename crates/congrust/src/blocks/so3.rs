@@ -4,9 +4,9 @@ use std::sync::Arc;
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
 
-use crate::overlap::Coefficients;
-use crate::rotation::{from_euler_zyz, Rotation};
-use crate::wigner::SmallD;
+use crate::blocks::overlap::Coefficients;
+use crate::blocks::rotation::{from_euler_zyz, Rotation};
+use crate::blocks::wigner::SmallD;
 
 /// Rotation-group grid of the overlap, sampled at `a_j = 2 pi j / N`, `b_k = pi (2k + 1) / (4B)`, `g_j' = 2 pi j' / N` with `B = lmax + 1` and `N = 2B`.
 pub struct Grid {
@@ -140,8 +140,8 @@ pub fn peaks(values: &[f64], n: usize, max_peaks: usize, out: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::groups::Groups;
-    use crate::overlap::{coefficients, Harmonics, OverlapScratch};
+    use crate::blocks::groups::Groups;
+    use crate::blocks::overlap::{coefficients, Harmonics, OverlapScratch};
     use crate::Point;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;

@@ -1,4 +1,4 @@
-use crate::rotation::{to_euler_zyz, Rotation};
+use crate::blocks::rotation::{to_euler_zyz, Rotation};
 use num_complex::Complex64;
 
 /// Wigner small-d matrices `d^l_{m m'}(beta)` for `l <= lmax`, in the Condon-Shortley convention.
@@ -107,7 +107,7 @@ pub fn big_d(lmax: usize, r: &Rotation) -> Vec<Vec<Complex64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rotation::{from_euler_zyz, matmul};
+    use crate::blocks::rotation::{from_euler_zyz, matmul};
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
     use std::f64::consts::PI;

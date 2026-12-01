@@ -1,5 +1,5 @@
-use crate::geometry::centroid;
-use crate::groups::Groups;
+use crate::blocks::geometry::centroid;
+use crate::blocks::groups::Groups;
 use crate::{Alignment, Point, Result};
 
 pub trait Aligner: Sync {

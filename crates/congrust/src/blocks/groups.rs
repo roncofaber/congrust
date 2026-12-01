@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::assignment::{solve_with, Workspace};
+use crate::blocks::assignment::{solve_with, Workspace};
 use crate::{Error, Permutation, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

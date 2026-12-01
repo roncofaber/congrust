@@ -1,5 +1,5 @@
 use crate::alignment::{Alignment, Permutation};
-use crate::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::{Error, Point, Result};
 use nalgebra::{Matrix4, SymmetricEigen};
 

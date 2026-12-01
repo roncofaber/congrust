@@ -1,8 +1,8 @@
 use crate::alignment::Alignment;
 use crate::alignment::Permutation;
-use crate::assignment;
-use crate::groups::{assign_into, Groups};
-use crate::kabsch::fit_centered;
+use crate::blocks::assignment;
+use crate::blocks::groups::{assign_into, Groups};
+use crate::blocks::kabsch::fit_centered;
 use crate::{Point, Result};
 
 pub(crate) fn rotate_into(
@@ -76,7 +76,7 @@ pub fn iterate(
 mod tests {
     use super::*;
     use crate::alignment::Permutation;
-    use crate::geometry::centered;
+    use crate::blocks::geometry::centered;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
 

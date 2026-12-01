@@ -1,4 +1,4 @@
-use crate::geometry::centered;
+use crate::blocks::geometry::centered;
 use crate::Point;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ impl Alignment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::centroid;
+    use crate::blocks::geometry::centroid;
     use approx::assert_abs_diff_eq;
     use rand::seq::SliceRandom;
     use rand::SeedableRng;

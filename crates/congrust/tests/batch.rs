@@ -1,5 +1,5 @@
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
-use congrust::groups::Groups;
+use congrust::blocks::groups::Groups;
 use congrust::{Aligner, Alignment, Error, IterativeAlign, Permutation, Point, SphericalAlign};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
