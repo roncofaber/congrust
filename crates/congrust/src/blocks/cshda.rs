@@ -15,6 +15,37 @@ pub fn assign(
     target_groups: &Groups,
     ws: &mut Workspace,
 ) -> Result<(Permutation, f64)> {
+    let mut perm = vec![Permutation::UNMATCHED; reference.len()];
+    let h = run(
+        reference,
+        target,
+        reference_groups,
+        target_groups,
+        ws,
+        Some(&mut perm),
+    )?;
+    Ok((Permutation(perm), h))
+}
+
+/// The Hausdorff distance of `assign` without building the permutation, for scoring many candidates without allocating.
+pub fn distance(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+) -> Result<f64> {
+    run(reference, target, reference_groups, target_groups, ws, None)
+}
+
+fn run(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    mut perm: Option<&mut [u32]>,
+) -> Result<f64> {
     for (len, groups) in [
         (reference.len(), reference_groups),
         (target.len(), target_groups),
@@ -49,7 +80,6 @@ pub fn assign(
     ws.taken_reference.resize(reference.len(), false);
     ws.taken_target.clear();
     ws.taken_target.resize(target.len(), false);
-    let mut perm = vec![Permutation::UNMATCHED; reference.len()];
     let mut worst = 0.0_f64;
     for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
         ws.pairs.clear();
@@ -73,12 +103,14 @@ pub fn assign(
             }
             ws.taken_reference[i as usize] = true;
             ws.taken_target[j as usize] = true;
-            perm[i as usize] = j;
+            if let Some(perm) = perm.as_deref_mut() {
+                perm[i as usize] = j;
+            }
             worst = worst.max(d2);
             left -= 1;
         }
     }
-    Ok((Permutation(perm), worst.sqrt()))
+    Ok(worst.sqrt())
 }
 
 #[cfg(test)]
@@ -155,6 +187,20 @@ mod tests {
             assert_eq!(perm.0, want, "case {case}");
             assert_eq!(h, want_h, "case {case}");
         }
+    }
+
+    #[test]
+    fn distance_equals_assign_distance() {
+        let reference: Vec<Point> = (0..6)
+            .map(|i| [i as f64, (i * i % 5) as f64, 0.0])
+            .collect();
+        let target: Vec<Point> = (0..6)
+            .map(|i| [(5 - i) as f64 + 0.3, 1.0, (i % 2) as f64])
+            .collect();
+        let g = Groups::single(6);
+        let mut ws = Workspace::default();
+        let (_, h) = assign(&reference, &target, &g, &g, &mut ws).unwrap();
+        assert_eq!(distance(&reference, &target, &g, &g, &mut ws).unwrap(), h);
     }
 
     #[test]

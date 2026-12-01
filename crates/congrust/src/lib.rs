@@ -9,6 +9,6 @@ pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use blocks::groups::Groups;
 pub use error::{Error, Result};
-pub use methods::{IterativeAlign, SphericalAlign};
+pub use methods::{FrameAlign, IterativeAlign, SphericalAlign};
 
 pub type Point = [f64; 3];

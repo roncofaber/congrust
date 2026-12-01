@@ -1,6 +1,8 @@
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
-use congrust::{Aligner, Alignment, Error, IterativeAlign, Permutation, Point, SphericalAlign};
+use congrust::{
+    Aligner, Alignment, Error, FrameAlign, IterativeAlign, Permutation, Point, SphericalAlign,
+};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -275,6 +277,47 @@ fn spherical_batch_is_thread_independent() {
     tgts.extend(&cube_and_centre);
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
     let m = SphericalAlign::new(groups, 1.0, 6).unwrap();
+    let rs = StructureSet::new(&refs, 9).unwrap();
+    let ts = StructureSet::new(&tgts, 9).unwrap();
+    let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();
+    let four = many_to_many(&m, &rs, &ts, Output::Full, Some(4)).unwrap();
+    assert_eq!(one.shape, (6, 5));
+    assert_eq!(one, four);
+}
+
+#[test]
+fn frame_batch_is_thread_independent() {
+    let cube_and_centre: Vec<Point> = (0..9)
+        .map(|i| {
+            if i == 8 {
+                [0.0; 3]
+            } else {
+                [
+                    if i & 1 == 0 { 1.0 } else { -1.0 },
+                    if i & 2 == 0 { 1.0 } else { -1.0 },
+                    if i & 4 == 0 { 1.0 } else { -1.0 },
+                ]
+            }
+        })
+        .collect();
+    let random = |count: usize, seed: u64| -> Vec<Point> {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        (0..count * 9)
+            .map(|_| {
+                [
+                    rng.gen_range(-2.0..2.0),
+                    rng.gen_range(-2.0..2.0),
+                    rng.gen_range(-2.0..2.0),
+                ]
+            })
+            .collect()
+    };
+    let mut refs = random(5, 30);
+    refs.extend(&cube_and_centre);
+    let mut tgts = random(4, 31);
+    tgts.extend(&cube_and_centre);
+    let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
+    let m = FrameAlign::new(groups);
     let rs = StructureSet::new(&refs, 9).unwrap();
     let ts = StructureSet::new(&tgts, 9).unwrap();
     let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();

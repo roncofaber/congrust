@@ -2,7 +2,7 @@ use congrust::batch::{one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
 use congrust::{
     blocks::{assignment, kabsch},
-    IterativeAlign, Point, SphericalAlign,
+    FrameAlign, IterativeAlign, Point, SphericalAlign,
 };
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::{Rng, SeedableRng};
@@ -45,9 +45,13 @@ fn bench(c: &mut Criterion) {
         28,
     )
     .unwrap();
+    let frame = FrameAlign::new(groups.clone());
     let spherical = SphericalAlign::new(groups, 1.0, 10).unwrap();
     c.bench_function("spherical_one_to_many", |bench| {
         bench.iter(|| one_to_many(&spherical, &a, &set, Output::DistancesOnly, None).unwrap())
+    });
+    c.bench_function("frame_one_to_many", |bench| {
+        bench.iter(|| one_to_many(&frame, &a, &set, Output::DistancesOnly, None).unwrap())
     });
 }
 
