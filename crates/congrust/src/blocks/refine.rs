@@ -214,6 +214,21 @@ mod tests {
     }
 
     #[test]
+    fn best_of_starts_reports_fallback_start() {
+        let pts = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
+        let result = best_of_starts(
+            &pts,
+            &pts,
+            &Groups::single(2),
+            &[start(Source::Fallback)],
+            5,
+            &mut Workspace::default(),
+        )
+        .unwrap();
+        assert_eq!(result.source, Source::Fallback);
+    }
+
+    #[test]
     fn best_of_starts_rejects_empty() {
         let pts = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
         let result = best_of_starts(

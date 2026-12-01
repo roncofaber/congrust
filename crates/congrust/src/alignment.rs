@@ -31,6 +31,27 @@ pub enum Source {
     Fallback,
 }
 
+impl Source {
+    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback.
+    pub fn code(&self) -> u8 {
+        match self {
+            Source::PrincipalAxes => 0,
+            Source::Identity => 1,
+            Source::GridPeak { refined: false, .. } => 2,
+            Source::GridPeak { refined: true, .. } => 3,
+            Source::Frame { .. } => 4,
+            Source::Fallback => 5,
+        }
+    }
+
+    pub fn rank(&self) -> Option<u32> {
+        match self {
+            Source::GridPeak { rank, .. } | Source::Frame { rank } => Some(*rank),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Alignment {
@@ -143,6 +164,36 @@ mod tests {
     #[test]
     fn apply_with_inversion_negates_before_rotation() {
         check_roundtrip(true);
+    }
+
+    #[test]
+    fn source_codes_and_ranks() {
+        let sources = [
+            (Source::PrincipalAxes, 0, None),
+            (Source::Identity, 1, None),
+            (
+                Source::GridPeak {
+                    rank: 4,
+                    refined: false,
+                },
+                2,
+                Some(4),
+            ),
+            (
+                Source::GridPeak {
+                    rank: 0,
+                    refined: true,
+                },
+                3,
+                Some(0),
+            ),
+            (Source::Frame { rank: 2 }, 4, Some(2)),
+            (Source::Fallback, 5, None),
+        ];
+        for (source, code, rank) in sources {
+            assert_eq!(source.code(), code);
+            assert_eq!(source.rank(), rank);
+        }
     }
 
     #[test]

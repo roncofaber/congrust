@@ -3,13 +3,16 @@ from numpy.typing import NDArray
 
 __version__: str
 
-_Alignment = tuple[float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32]]
+_Alignment = tuple[
+    float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32], int, int
+]
 _Batch = tuple[
     NDArray[np.float64],
     NDArray[np.float64] | None,
     NDArray[np.float64] | None,
     NDArray[np.bool_] | None,
     NDArray[np.uint32] | None,
+    NDArray[np.uint8],
 ]
 _Groups = list[list[int]] | None
 
@@ -20,10 +23,11 @@ class Spherical:
     n_peaks: int
     n_refine_peaks: int
     max_iter: int
+    strict: bool
     groups: _Groups
     def __init__(
         self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int,
-        n_refine_peaks: int, max_iter: int,
+        n_refine_peaks: int, max_iter: int, strict: bool,
     ) -> None: ...
     def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
     def one_to_many(

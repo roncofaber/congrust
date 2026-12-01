@@ -14,6 +14,7 @@ __all__ = [
     "Alignment",
     "BatchAlignment",
     "IterativeAlign",
+    "SOURCES",
     "SphericalAlign",
     "groups_from_labels",
     "kabsch",
@@ -23,6 +24,11 @@ __all__ = [
 __version__ = _core.__version__
 
 _MAX_COST = 1e150
+
+SOURCES = (
+    "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
+)
+_FALLBACK = SOURCES.index("fallback")
 
 
 def _points(x, name, *, ndim=2):
@@ -79,16 +85,24 @@ class Alignment:
 
     ``aligned[i] = s * rotation @ (target[permutation[i]] - centroid(target)) + translation``,
     with ``s = -1`` if ``inverted`` else ``1``.
+
+    ``source`` names where the winning start came from (one of ``SOURCES``) and
+    ``source_rank`` is its rank among the candidates of that kind, or -1 when not applicable.
     """
 
-    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation")
+    __slots__ = (
+        "distance", "rotation", "translation", "inverted", "permutation", "source", "source_rank",
+    )
 
-    def __init__(self, distance, rotation, translation, inverted, permutation):
+    def __init__(self, distance, rotation, translation, inverted, permutation,
+                 source="identity", source_rank=-1):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
         self.inverted = inverted
         self.permutation = permutation
+        self.source = source
+        self.source_rank = source_rank
 
     @property
     def rmsd(self) -> float:
@@ -110,17 +124,24 @@ class BatchAlignment:
     """Results of aligning many targets onto many references.
 
     Arrays have leading shape ``(A, B)`` (references by targets), or ``(B,)`` for
-    ``one_to_many``. Everything but ``distance`` is ``None`` for distance-only runs.
+    ``one_to_many``. Everything but ``distance`` and ``source`` is ``None`` for distance-only
+    runs. ``source`` is a uint8 array of the winning start's code (indices into ``SOURCES``).
     """
 
-    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation")
+    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation", "source")
 
-    def __init__(self, distance, rotation, translation, inverted, permutation):
+    def __init__(self, distance, rotation, translation, inverted, permutation, source):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
         self.inverted = inverted
         self.permutation = permutation
+        self.source = source
+
+    @property
+    def fallbacks(self) -> int:
+        """Number of pairs whose winning start was a fallback."""
+        return int(np.count_nonzero(self.source == _FALLBACK))
 
     def apply(self, targets) -> np.ndarray:
         if self.permutation is None:
@@ -144,20 +165,25 @@ class BatchAlignment:
 
 
 def _alignment(raw) -> Alignment:
-    distance, rotation, translation, inverted, permutation = raw
-    return Alignment(distance, rotation, translation, inverted, permutation.view(np.int32))
+    distance, rotation, translation, inverted, permutation, source, source_rank = raw
+    return Alignment(
+        distance, rotation, translation, inverted, permutation.view(np.int32),
+        SOURCES[source], source_rank,
+    )
 
 
 def _batch(raw, shape, n_atoms) -> BatchAlignment:
-    distance, rotation, translation, inverted, permutation = raw
+    distance, rotation, translation, inverted, permutation, source = raw
+    source = source.reshape(shape)
     if rotation is None:
-        return BatchAlignment(distance.reshape(shape), None, None, None, None)
+        return BatchAlignment(distance.reshape(shape), None, None, None, None, source)
     return BatchAlignment(
         distance.reshape(shape),
         rotation.reshape(*shape, 3, 3),
         translation.reshape(*shape, 3),
         inverted.reshape(shape),
         permutation.view(np.int32).reshape(*shape, n_atoms),
+        source,
     )
 
 
@@ -276,11 +302,15 @@ class SphericalAlign(_Method):
     restricts matching as in `IterativeAlign`; with `None` all atoms form one group sized
     to each input. The rotation grid is built once at construction and shared by all atom
     counts. Settings are fixed at construction.
+
+    If the grid has no peak the method falls back to an identity start, reported as source
+    `fallback`; with `strict=True` it raises `ValueError` instead.
     """
 
     def __init__(self, scale: float = 0.8, lmax: int = 10,
                  groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50):
+                 n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
+                 strict: bool = False):
         try:
             scale = float(scale)
         except (TypeError, ValueError):
@@ -289,12 +319,13 @@ class SphericalAlign(_Method):
             scale, _count(lmax, "lmax", 0), _groups(groups), bool(invert),
             _count(n_peaks, "n_peaks", 0),
             _count(n_refine_peaks, "n_refine_peaks", 0), _count(max_iter, "max_iter", 0),
+            bool(strict),
         )
 
     def __reduce__(self):
         return (SphericalAlign, (
             self.scale, self.lmax, self.groups, self.invert,
-            self.n_peaks, self.n_refine_peaks, self.max_iter,
+            self.n_peaks, self.n_refine_peaks, self.max_iter, self.strict,
         ))
 
     scale = property(lambda self: self._core.scale)
@@ -304,6 +335,7 @@ class SphericalAlign(_Method):
     n_peaks = property(lambda self: self._core.n_peaks)
     n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
     max_iter = property(lambda self: self._core.max_iter)
+    strict = property(lambda self: self._core.strict)
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)

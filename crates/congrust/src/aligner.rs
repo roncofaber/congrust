@@ -35,5 +35,6 @@ pub trait Aligner: Sync {
             forward.inverted,
             forward.permutation.inverse(),
         )
+        .with_source(forward.source)
     }
 }

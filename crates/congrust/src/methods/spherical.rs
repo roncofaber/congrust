@@ -26,6 +26,9 @@ pub struct SphericalAlign {
     n_peaks: usize,
     n_refine_peaks: usize,
     max_iter: usize,
+    strict: bool,
+    #[cfg(test)]
+    no_peaks: bool,
     grid: Arc<Grid>,
 }
 
@@ -50,6 +53,9 @@ impl SphericalAlign {
             n_peaks: 10,
             n_refine_peaks: 1,
             max_iter: 50,
+            strict: false,
+            #[cfg(test)]
+            no_peaks: false,
             grid: Arc::new(Grid::new(lmax)),
         })
     }
@@ -64,6 +70,9 @@ impl SphericalAlign {
             n_peaks: self.n_peaks,
             n_refine_peaks: self.n_refine_peaks,
             max_iter: self.max_iter,
+            strict: self.strict,
+            #[cfg(test)]
+            no_peaks: self.no_peaks,
             grid: Arc::clone(&self.grid),
         }
     }
@@ -77,6 +86,18 @@ impl SphericalAlign {
             )));
         }
         Ok(())
+    }
+
+    /// With `strict`, a grid with no peaks is an `Error::Degenerate` instead of an identity start tagged `Source::Fallback`.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    #[cfg(test)]
+    fn without_peaks(mut self) -> Self {
+        self.no_peaks = true;
+        self
     }
 
     pub fn with_invert(mut self, invert: bool) -> Self {
@@ -129,6 +150,10 @@ impl SphericalAlign {
 
     pub fn max_iter(&self) -> usize {
         self.max_iter
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
     }
 }
 
@@ -315,8 +340,17 @@ impl Aligner for SphericalAlign {
             self.grid
                 .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
             peaks(&ws.values, n, self.n_peaks, &mut ws.peaks);
+            #[cfg(test)]
+            if self.no_peaks {
+                ws.peaks.clear();
+            }
             let s = if inverted { -1.0 } else { 1.0 };
             if ws.peaks.is_empty() {
+                if self.strict {
+                    return Err(Error::Degenerate(
+                        "the rotation grid has no overlap peak".into(),
+                    ));
+                }
                 starts.push(Start {
                     rotation: IDENTITY,
                     inverted,
@@ -608,6 +642,30 @@ mod tests {
         let mut foreign_ws = small.workspace();
         assert!(large.align_prepared(&own, &own, &mut foreign_ws).is_err());
         assert!(large.align_prepared(&own, &own, &mut ws).is_ok());
+    }
+
+    #[test]
+    fn no_peaks_fall_back_visibly_or_fail_when_strict() {
+        let mut rng = ChaCha8Rng::seed_from_u64(23);
+        let reference = random_cluster(&mut rng, 20);
+        let target = scrambled_copy(&mut rng, &reference, 1.0);
+        let lax = SphericalAlign::new(groups_8_12(), 1.0, 10)
+            .unwrap()
+            .without_peaks();
+        assert!(!lax.strict());
+        let result = lax.align(&reference, &target).unwrap();
+        assert_eq!(result.source, Source::Fallback);
+        let strict = lax.with_groups(groups_8_12()).with_strict(true);
+        assert!(strict.strict());
+        match strict.align(&reference, &target) {
+            Err(Error::Degenerate(message)) => assert!(message.contains("grid"), "{message}"),
+            other => panic!("expected a degenerate error, got {other:?}"),
+        }
+        let normal = SphericalAlign::new(groups_8_12(), 1.0, 10)
+            .unwrap()
+            .with_strict(true);
+        let result = normal.align(&reference, &target).unwrap();
+        assert!(matches!(result.source, Source::GridPeak { .. }));
     }
 
     #[test]

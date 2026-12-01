@@ -17,6 +17,8 @@ pub enum Error {
     InvalidCost(String),
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
+    #[error("degenerate input: {0}")]
+    Degenerate(String),
     #[error("could not build thread pool: {0}")]
     ThreadPool(String),
 }

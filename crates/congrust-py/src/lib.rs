@@ -14,6 +14,8 @@ type Arrays<'py> = (
     Bound<'py, PyArray1<f64>>,
     bool,
     Bound<'py, PyArray1<u32>>,
+    u8,
+    i64,
 );
 
 type BatchArrays<'py> = (
@@ -22,6 +24,7 @@ type BatchArrays<'py> = (
     Option<Bound<'py, PyArray1<f64>>>,
     Option<Bound<'py, PyArray1<bool>>>,
     Option<Bound<'py, PyArray1<u32>>>,
+    Bound<'py, PyArray1<u8>>,
 );
 
 fn value_error(e: impl ToString) -> PyErr {
@@ -68,13 +71,16 @@ fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>>
         PyArray1::from_slice(py, &a.translation),
         a.inverted,
         PyArray1::from_vec(py, a.permutation.0),
+        a.source.code(),
+        a.source.rank().map_or(-1, i64::from),
     ))
 }
 
 fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArrays<'py> {
     let distance = PyArray1::from_vec(py, r.distance);
+    let source = PyArray1::from_vec(py, r.sources);
     if out == Output::DistancesOnly {
-        return (distance, None, None, None, None);
+        return (distance, None, None, None, None, source);
     }
     let rotation: Vec<f64> = r.rotation.iter().flatten().flatten().copied().collect();
     let translation: Vec<f64> = r.translation.iter().flatten().copied().collect();
@@ -84,6 +90,7 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
         Some(PyArray1::from_vec(py, translation)),
         Some(PyArray1::from_vec(py, r.inverted)),
         Some(PyArray1::from_vec(py, r.permutation)),
+        source,
     )
 }
 
@@ -283,15 +290,26 @@ struct Spherical {
     #[pyo3(get)]
     max_iter: usize,
     #[pyo3(get)]
+    strict: bool,
+    #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
     base: Arc<SphericalAlign>,
     cache: Mutex<HashMap<usize, Arc<SphericalAlign>>>,
 }
 
-type SphericalSettings = (f64, usize, Option<Vec<Vec<u32>>>, bool, usize, usize, usize);
+type SphericalSettings = (
+    f64,
+    usize,
+    Option<Vec<Vec<u32>>>,
+    bool,
+    usize,
+    usize,
+    usize,
+    bool,
+);
 
 fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error> {
-    let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter) = settings;
+    let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict) = settings;
     let groups = match groups {
         None => Groups::single(1),
         Some(members) => {
@@ -303,7 +321,8 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
         .with_n_peaks(n_peaks)?
         .with_n_refine_peaks(n_refine_peaks)
         .with_max_iter(max_iter)?
-        .with_invert(invert);
+        .with_invert(invert)
+        .with_strict(strict);
     method.validate()?;
     Ok(method)
 }
@@ -324,7 +343,7 @@ impl Spherical {
 #[pymethods]
 impl Spherical {
     #[new]
-    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter))]
+    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -335,6 +354,7 @@ impl Spherical {
         n_peaks: usize,
         n_refine_peaks: usize,
         max_iter: usize,
+        strict: bool,
     ) -> PyResult<Self> {
         let settings = (
             scale,
@@ -344,6 +364,7 @@ impl Spherical {
             n_peaks,
             n_refine_peaks,
             max_iter,
+            strict,
         );
         let base = py
             .detach(|| build_spherical(settings))
@@ -355,6 +376,7 @@ impl Spherical {
             n_peaks,
             n_refine_peaks,
             max_iter,
+            strict,
             groups,
             base: Arc::new(base),
             cache: Mutex::new(HashMap::new()),

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use rayon::prelude::*;
 
 use crate::blocks::geometry::centroid;
-use crate::{Aligner, Alignment, Error, Permutation, Point, Result};
+use crate::{Aligner, Alignment, Error, Permutation, Point, Result, Source};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StructureSet<'a> {
@@ -54,6 +54,8 @@ pub struct BatchResult {
     pub translation: Vec<Point>,
     pub inverted: Vec<bool>,
     pub permutation: Vec<u32>,
+    /// One `Source::code` per cell, filled in every output mode.
+    pub sources: Vec<u8>,
 }
 
 fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -70,6 +72,7 @@ impl BatchResult {
         let too_large = Error::OutOfMemory { bytes: usize::MAX };
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
+        let sources = zeroed(cells, 0u8)?;
         if out == Output::DistancesOnly {
             return Ok(BatchResult {
                 shape,
@@ -79,6 +82,7 @@ impl BatchResult {
                 translation: Vec::new(),
                 inverted: Vec::new(),
                 permutation: Vec::new(),
+                sources,
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
@@ -90,6 +94,7 @@ impl BatchResult {
             translation: zeroed(cells, [0.0; 3])?,
             inverted: zeroed(cells, false)?,
             permutation: zeroed(permutation_len, 0)?,
+            sources,
         })
     }
 
@@ -114,6 +119,7 @@ type FullSlot<'a> = (
 
 struct Slot<'a> {
     distance: &'a mut f64,
+    source: &'a mut u8,
     full: Option<FullSlot<'a>>,
 }
 
@@ -123,7 +129,12 @@ impl Slot<'_> {
     }
 
     fn write(self, a: &Alignment) {
+        self.write_with_code(a, a.source.code());
+    }
+
+    fn write_with_code(self, a: &Alignment, code: u8) {
         *self.distance = a.distance;
+        *self.source = code;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = a.rotation;
             *translation = a.translation;
@@ -134,6 +145,7 @@ impl Slot<'_> {
 
     fn write_identity(self, centre: Point) {
         *self.distance = 0.0;
+        *self.source = Source::Identity.code();
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             *translation = centre;
@@ -146,6 +158,7 @@ impl Slot<'_> {
 
     fn write_copy(self, source: &BatchResult, k: usize) {
         *self.distance = source.distance[k];
+        *self.source = source.sources[k];
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = source.rotation[k];
             *translation = source.translation[k];
@@ -168,6 +181,7 @@ fn fill<W: Send>(
         translation,
         inverted,
         permutation,
+        sources,
         ..
     } = result;
     let lowest = AtomicUsize::new(usize::MAX);
@@ -187,13 +201,15 @@ fn fill<W: Send>(
     if rotation.is_empty() {
         distance
             .par_iter_mut()
+            .zip(sources.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, d)| {
+            .for_each_init(init, |w, (cell, (d, src))| {
                 run(
                     cell,
                     w,
                     Slot {
                         distance: d,
+                        source: src,
                         full: None,
                     },
                 )
@@ -205,13 +221,15 @@ fn fill<W: Send>(
             .zip(translation.par_iter_mut())
             .zip(inverted.par_iter_mut())
             .zip(permutation.par_chunks_mut(n))
+            .zip(sources.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, ((((d, r), t), i), p))| {
+            .for_each_init(init, |w, (cell, (((((d, r), t), i), p), src))| {
                 run(
                     cell,
                     w,
                     Slot {
                         distance: d,
+                        source: src,
                         full: Some((r, t, i, p)),
                     },
                 )
@@ -341,7 +359,8 @@ pub fn all_pairs<A: Aligner>(
                     std::cmp::Ordering::Greater => {
                         let k = tri_index(j, i);
                         if slot.is_full() {
-                            slot.write(&m.transposed(&triangle.alignment(k), set.get(i)));
+                            let transposed = m.transposed(&triangle.alignment(k), set.get(i));
+                            slot.write_with_code(&transposed, triangle.sources[k]);
                         } else {
                             slot.write_copy(&triangle, k);
                         }
@@ -357,6 +376,31 @@ pub fn all_pairs<A: Aligner>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::groups::Groups;
+    use crate::IterativeAlign;
+    use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn sources_are_filled_in_every_output_mode() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(31);
+        let coords: Vec<Point> = (0..5 * 8)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-2.0..2.0)))
+            .collect();
+        let set = StructureSet::new(&coords, 8).unwrap();
+        let m = IterativeAlign::new(Groups::single(8));
+        let full = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
+        let only = all_pairs(&m, &set, Output::DistancesOnly, Some(1)).unwrap();
+        assert_eq!(full.sources.len(), 25);
+        assert_eq!(full.sources, only.sources);
+        let principal = [Source::PrincipalAxes.code(), Source::Identity.code()];
+        for i in 0..5 {
+            assert_eq!(full.sources[i * 5 + i], Source::Identity.code());
+            for j in 0..5 {
+                assert!(principal.contains(&full.sources[i * 5 + j]));
+                assert_eq!(full.sources[i * 5 + j], full.sources[j * 5 + i]);
+            }
+        }
+    }
 
     #[test]
     fn oversized_results_report_out_of_memory() {
