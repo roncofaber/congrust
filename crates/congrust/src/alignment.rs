@@ -63,16 +63,16 @@ mod tests {
     use rand::SeedableRng;
 
     const REFERENCE: [Point; 4] = [
-        [1.0, 0.0, 0.0],
-        [0.0, 2.0, 0.0],
-        [0.0, 0.0, 3.0],
-        [-1.0, -2.0, -3.0],
+        [2.0, 1.0, -1.0],
+        [1.0, 3.0, -1.0],
+        [1.0, 1.0, 2.0],
+        [0.0, -1.0, -4.0],
     ];
     const RZ: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 
     fn check_roundtrip(inverted: bool) {
         let s = if inverted { -1.0 } else { 1.0 };
-        let perm = Permutation(vec![1, 0, 2, 3]);
+        let perm = Permutation(vec![1, 2, 0, 3]);
         let c_ref = centroid(&REFERENCE);
         let offset = [5.0, 5.0, 5.0];
         let mut target = vec![[0.0; 3]; 4];
@@ -115,6 +115,11 @@ mod tests {
         let mut v: Vec<u32> = (0..10).collect();
         v.shuffle(&mut rng);
         let p = Permutation(v);
-        assert_eq!(p.inverse().inverse(), p);
+        let inv = p.inverse();
+        assert_eq!(inv.inverse(), p);
+        assert_ne!(inv, p);
+        for i in 0..10 {
+            assert_eq!(p.0[inv.0[i] as usize], i as u32);
+        }
     }
 }
