@@ -15,6 +15,8 @@ pub enum Error {
     OutOfMemory { bytes: usize },
     #[error("invalid cost: {0}")]
     InvalidCost(String),
+    #[error("invalid parameter: {0}")]
+    InvalidParameter(String),
     #[error("could not build thread pool: {0}")]
     ThreadPool(String),
 }

@@ -7,6 +7,7 @@ pub mod geometry;
 pub mod groups;
 pub mod kabsch;
 pub mod methods;
+pub mod overlap;
 pub mod refine;
 pub mod rotation;
 pub mod wigner;
