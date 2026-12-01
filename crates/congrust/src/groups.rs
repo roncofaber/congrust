@@ -87,7 +87,7 @@ pub fn assign(
     }
     let mut perm = vec![0u32; groups.n_atoms()];
     let mut total = 0.0;
-    let mut cost = Vec::new();
+    let mut cost = std::mem::take(&mut ws.cost);
     for members in groups.iter() {
         let k = members.len();
         cost.clear();
@@ -104,6 +104,7 @@ pub fn assign(
         }
         total += group_total;
     }
+    ws.cost = cost;
     Ok((Permutation(perm), total))
 }
 

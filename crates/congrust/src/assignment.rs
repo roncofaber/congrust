@@ -13,6 +13,7 @@ pub struct Workspace {
     col_done: Vec<bool>,
     row_done: Vec<bool>,
     visited_cols: Vec<usize>,
+    pub(crate) cost: Vec<f64>,
 }
 
 impl Workspace {
