@@ -1,0 +1,6 @@
+/target/
+/.venv/
+.superpowers/
+__pycache__/
+*.so
+*.pyd

@@ -1,0 +1,120 @@
+use crate::geometry::centered;
+use crate::Point;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permutation(pub Vec<u32>);
+
+impl Permutation {
+    pub const UNMATCHED: u32 = u32::MAX;
+
+    pub fn identity(n: usize) -> Self {
+        Permutation((0..n as u32).collect())
+    }
+
+    pub fn inverse(&self) -> Permutation {
+        let mut inv = vec![0u32; self.0.len()];
+        for (i, &p) in self.0.iter().enumerate() {
+            inv[p as usize] = i as u32;
+        }
+        Permutation(inv)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alignment {
+    pub distance: f64,
+    pub rotation: [[f64; 3]; 3],
+    pub translation: Point,
+    pub inverted: bool,
+    pub permutation: Permutation,
+}
+
+impl Alignment {
+    pub fn apply(&self, target: &[Point]) -> Vec<Point> {
+        let (centred, _) = centered(target);
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let r = &self.rotation;
+        self.permutation
+            .0
+            .iter()
+            .map(|&j| {
+                let p = centred[j as usize];
+                let mut out = [0.0; 3];
+                for (k, o) in out.iter_mut().enumerate() {
+                    *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
+                        + self.translation[k];
+                }
+                out
+            })
+            .collect()
+    }
+
+    pub fn rmsd(&self, n_atoms: usize) -> f64 {
+        self.distance / (n_atoms as f64).sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::centroid;
+    use approx::assert_abs_diff_eq;
+    use rand::seq::SliceRandom;
+    use rand::SeedableRng;
+
+    const REFERENCE: [Point; 4] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [0.0, 0.0, 3.0],
+        [-1.0, -2.0, -3.0],
+    ];
+    const RZ: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+
+    fn check_roundtrip(inverted: bool) {
+        let s = if inverted { -1.0 } else { 1.0 };
+        let perm = Permutation(vec![1, 0, 2, 3]);
+        let c_ref = centroid(&REFERENCE);
+        let offset = [5.0, 5.0, 5.0];
+        let mut target = vec![[0.0; 3]; 4];
+        for (i, p) in REFERENCE.iter().enumerate() {
+            let d = [p[0] - c_ref[0], p[1] - c_ref[1], p[2] - c_ref[2]];
+            let mut t = [0.0; 3];
+            for (k, tk) in t.iter_mut().enumerate() {
+                *tk = s * (RZ[0][k] * d[0] + RZ[1][k] * d[1] + RZ[2][k] * d[2]) + offset[k];
+            }
+            target[perm.0[i] as usize] = t;
+        }
+        let alignment = Alignment {
+            distance: 0.0,
+            rotation: RZ,
+            translation: c_ref,
+            inverted,
+            permutation: perm,
+        };
+        let aligned = alignment.apply(&target);
+        for (a, r) in aligned.iter().zip(REFERENCE.iter()) {
+            for k in 0..3 {
+                assert_abs_diff_eq!(a[k], r[k], epsilon = 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn apply_follows_convention() {
+        check_roundtrip(false);
+    }
+
+    #[test]
+    fn apply_with_inversion_negates_before_rotation() {
+        check_roundtrip(true);
+    }
+
+    #[test]
+    fn permutation_inverse_roundtrip() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
+        let mut v: Vec<u32> = (0..10).collect();
+        v.shuffle(&mut rng);
+        let p = Permutation(v);
+        assert_eq!(p.inverse().inverse(), p);
+    }
+}

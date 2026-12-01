@@ -1,0 +1,16 @@
+[package]
+name = "congrust"
+description = "Alignment of atomic structures"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+nalgebra = "0.33"
+rayon = "1"
+thiserror = "1"
+
+[dev-dependencies]
+approx = "0.5"
+rand = "0.8"
+rand_chacha = "0.3"
