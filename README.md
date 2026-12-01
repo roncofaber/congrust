@@ -4,11 +4,13 @@ congrust is a Rust library, with Python bindings, for aligning atomic structures
 
 ## Install
 
+No release has been published yet, so install from a checkout; this needs a Rust toolchain of 1.88 or newer and Python 3.10 or later.
+
 ```
-pip install congrust
+pip install .
 ```
 
-Wheels are abi3 (Python 3.10 and later) for Linux x86_64 and aarch64, macOS arm64 and Windows x86_64. From a checkout, `pip install .` needs a Rust toolchain of 1.88 or newer.
+Add the `ase` extra (`pip install ".[ase]"`) for ASE integration. For development, `maturin develop --release` builds the extension in place.
 
 ## Usage
 

@@ -23,3 +23,17 @@ jobs:
       - run: maturin build --release
       - run: pip install "congrust[ase] @ file://$(ls $PWD/target/wheels/*.whl)"
       - run: pytest tests/python -q -rs
+
+  python-minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install maturin pytest "numpy<2"
+      - run: maturin build --release
+      - run: pip install "congrust @ file://$(ls $PWD/target/wheels/*.whl)" "numpy<2"
+      - run: pytest tests/python -q -rs
