@@ -20,6 +20,19 @@ pub fn centered(points: &[Point]) -> (Vec<Point>, Point) {
     (shifted, c)
 }
 
+pub(crate) const MAX_SQUARED_NORM: f64 = 1e300;
+
+pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()> {
+    let squared_norm: f64 = centred.iter().flatten().map(|x| x * x).sum();
+    if !squared_norm.is_finite()
+        || squared_norm >= MAX_SQUARED_NORM
+        || !centroid.iter().all(|x| x.is_finite())
+    {
+        return Err(Error::OutOfRange);
+    }
+    Ok(())
+}
+
 pub fn check_finite(points: &[Point]) -> Result<()> {
     if points.iter().all(|p| p.iter().all(|x| x.is_finite())) {
         Ok(())

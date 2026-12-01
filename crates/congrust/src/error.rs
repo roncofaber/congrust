@@ -1,4 +1,5 @@
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("shape mismatch: expected {expected} atoms, found {found}")]
     ShapeMismatch { expected: usize, found: usize },
@@ -8,6 +9,10 @@ pub enum Error {
     Empty,
     #[error("coordinates contain NaN or infinity")]
     NonFinite,
+    #[error("coordinates are too large in magnitude")]
+    OutOfRange,
+    #[error("cannot allocate {bytes} bytes for the batch result")]
+    OutOfMemory { bytes: usize },
     #[error("invalid cost: {0}")]
     InvalidCost(String),
     #[error("could not build thread pool: {0}")]

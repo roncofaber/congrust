@@ -53,10 +53,12 @@ pub fn solve_with(
             "{n_rows} rows exceed {n_cols} columns"
         )));
     }
-    if cost.len() != n_rows * n_cols {
+    let expected = n_rows
+        .checked_mul(n_cols)
+        .ok_or_else(|| Error::InvalidCost(format!("{n_rows} x {n_cols} matrix is too large")))?;
+    if cost.len() != expected {
         return Err(Error::InvalidCost(format!(
-            "expected {} entries, found {}",
-            n_rows * n_cols,
+            "expected {expected} entries, found {}",
             cost.len()
         )));
     }
@@ -66,7 +68,7 @@ pub fn solve_with(
 
     ws.reset(n_rows, n_cols);
     for start in 0..n_rows {
-        let sink = shortest_augmenting_path(ws, cost, n_cols, start);
+        let sink = shortest_augmenting_path(ws, cost, n_cols, start)?;
         augment(ws, sink, start);
     }
 
@@ -88,7 +90,7 @@ fn shortest_augmenting_path(
     cost: &[f64],
     n_cols: usize,
     start: usize,
-) -> usize {
+) -> Result<usize> {
     ws.shortest.fill(f64::INFINITY);
     ws.col_done.fill(false);
     ws.row_done.fill(false);
@@ -116,6 +118,9 @@ fn shortest_augmenting_path(
                 best_col = j;
             }
         }
+        if best_col == UNASSIGNED {
+            return Err(Error::InvalidCost("no free column is reachable".into()));
+        }
         min_val = best_val;
         ws.col_done[best_col] = true;
         ws.visited_cols.push(best_col);
@@ -128,7 +133,7 @@ fn shortest_augmenting_path(
                 }
                 ws.v[j] -= delta;
             }
-            return best_col;
+            return Ok(best_col);
         }
         row = ws.row_of_col[best_col];
     }

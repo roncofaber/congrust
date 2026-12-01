@@ -21,6 +21,7 @@ impl Permutation {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Alignment {
     pub distance: f64,
     pub rotation: [[f64; 3]; 3],
@@ -30,6 +31,22 @@ pub struct Alignment {
 }
 
 impl Alignment {
+    pub fn new(
+        distance: f64,
+        rotation: [[f64; 3]; 3],
+        translation: Point,
+        inverted: bool,
+        permutation: Permutation,
+    ) -> Self {
+        Alignment {
+            distance,
+            rotation,
+            translation,
+            inverted,
+            permutation,
+        }
+    }
+
     pub fn apply(&self, target: &[Point]) -> Vec<Point> {
         let (centred, _) = centered(target);
         let s = if self.inverted { -1.0 } else { 1.0 };

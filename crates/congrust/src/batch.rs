@@ -1,7 +1,10 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
 use rayon::prelude::*;
 
 use crate::geometry::centroid;
-use crate::{Aligner, Alignment, Error, Point, Result};
+use crate::{Aligner, Alignment, Error, Permutation, Point, Result};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StructureSet<'a> {
@@ -53,31 +56,52 @@ pub struct BatchResult {
     pub permutation: Vec<u32>,
 }
 
+fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
+    let bytes = len.saturating_mul(std::mem::size_of::<T>());
+    let mut v = Vec::new();
+    v.try_reserve_exact(len)
+        .map_err(|_| Error::OutOfMemory { bytes })?;
+    v.resize(len, value);
+    Ok(v)
+}
+
 impl BatchResult {
-    fn new(shape: (usize, usize), n_atoms: usize, out: Output) -> Self {
-        let cells = shape.0 * shape.1;
-        let full = out == Output::Full;
-        BatchResult {
+    fn new(shape: (usize, usize), n_atoms: usize, out: Output) -> Result<Self> {
+        let too_large = Error::OutOfMemory { bytes: usize::MAX };
+        let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
+        let distance = zeroed(cells, 0.0)?;
+        if out == Output::DistancesOnly {
+            return Ok(BatchResult {
+                shape,
+                n_atoms,
+                distance,
+                rotation: Vec::new(),
+                translation: Vec::new(),
+                inverted: Vec::new(),
+                permutation: Vec::new(),
+            });
+        }
+        let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
+        Ok(BatchResult {
             shape,
             n_atoms,
-            distance: vec![0.0; cells],
-            rotation: if full {
-                vec![[[0.0; 3]; 3]; cells]
-            } else {
-                Vec::new()
-            },
-            translation: if full {
-                vec![[0.0; 3]; cells]
-            } else {
-                Vec::new()
-            },
-            inverted: if full { vec![false; cells] } else { Vec::new() },
-            permutation: if full {
-                vec![0; cells * n_atoms]
-            } else {
-                Vec::new()
-            },
-        }
+            distance,
+            rotation: zeroed(cells, [[0.0; 3]; 3])?,
+            translation: zeroed(cells, [0.0; 3])?,
+            inverted: zeroed(cells, false)?,
+            permutation: zeroed(permutation_len, 0)?,
+        })
+    }
+
+    fn alignment(&self, k: usize) -> Alignment {
+        let n = self.n_atoms;
+        Alignment::new(
+            self.distance[k],
+            self.rotation[k],
+            self.translation[k],
+            self.inverted[k],
+            Permutation(self.permutation[k * n..(k + 1) * n].to_vec()),
+        )
     }
 }
 
@@ -94,6 +118,10 @@ struct Slot<'a> {
 }
 
 impl Slot<'_> {
+    fn is_full(&self) -> bool {
+        self.full.is_some()
+    }
+
     fn write(self, a: &Alignment) {
         *self.distance = a.distance;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
@@ -126,31 +154,13 @@ impl Slot<'_> {
             permutation.copy_from_slice(&source.permutation[k * n..(k + 1) * n]);
         }
     }
-
-    fn write_transposed(self, source: &BatchResult, k: usize, centre: Point) {
-        *self.distance = source.distance[k];
-        if let Some((rotation, translation, inverted, permutation)) = self.full {
-            let r = &source.rotation[k];
-            for (i, row) in rotation.iter_mut().enumerate() {
-                for (j, x) in row.iter_mut().enumerate() {
-                    *x = r[j][i];
-                }
-            }
-            *translation = centre;
-            *inverted = source.inverted[k];
-            let n = source.n_atoms;
-            for (a, &p) in source.permutation[k * n..(k + 1) * n].iter().enumerate() {
-                permutation[p as usize] = a as u32;
-            }
-        }
-    }
 }
 
 fn fill<W: Send>(
     result: &mut BatchResult,
     init: impl Fn() -> W + Sync + Send,
-    f: impl Fn(usize, &mut W, Slot) + Sync + Send,
-) {
+    f: impl Fn(usize, &mut W, Slot) -> Result<()> + Sync + Send,
+) -> Result<()> {
     let n = result.n_atoms;
     let BatchResult {
         distance,
@@ -160,12 +170,26 @@ fn fill<W: Send>(
         permutation,
         ..
     } = result;
+    let lowest = AtomicUsize::new(usize::MAX);
+    let first_error: Mutex<Option<(usize, Error)>> = Mutex::new(None);
+    let run = |cell: usize, w: &mut W, slot: Slot| {
+        if cell > lowest.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Err(e) = f(cell, w, slot) {
+            let mut guard = first_error.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.as_ref().is_none_or(|(c, _)| cell < *c) {
+                *guard = Some((cell, e));
+            }
+            lowest.fetch_min(cell, Ordering::Relaxed);
+        }
+    };
     if rotation.is_empty() {
         distance
             .par_iter_mut()
             .enumerate()
             .for_each_init(init, |w, (cell, d)| {
-                f(
+                run(
                     cell,
                     w,
                     Slot {
@@ -183,7 +207,7 @@ fn fill<W: Send>(
             .zip(permutation.par_chunks_mut(n))
             .enumerate()
             .for_each_init(init, |w, (cell, ((((d, r), t), i), p))| {
-                f(
+                run(
                     cell,
                     w,
                     Slot {
@@ -192,6 +216,10 @@ fn fill<W: Send>(
                     },
                 )
             });
+    }
+    match first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some((_, e)) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -231,18 +259,19 @@ fn run_grid<A: Aligner>(
     references: &[A::Prepared],
     targets: &[A::Prepared],
     out: Output,
-) -> BatchResult {
+) -> Result<BatchResult> {
     let n_cols = targets.len();
-    let mut result = BatchResult::new((references.len(), n_cols), m.groups().n_atoms(), out);
+    let mut result = BatchResult::new((references.len(), n_cols), m.groups().n_atoms(), out)?;
     fill(
         &mut result,
         || m.workspace(),
         |cell, ws, slot| {
             let (i, j) = (cell / n_cols, cell % n_cols);
-            slot.write(&m.align_prepared(&references[i], &targets[j], ws));
+            slot.write(&m.align_prepared(&references[i], &targets[j], ws)?);
+            Ok(())
         },
-    );
-    result
+    )?;
+    Ok(result)
 }
 
 pub fn one_to_many<A: Aligner>(
@@ -256,7 +285,7 @@ pub fn one_to_many<A: Aligner>(
     let reference = m.prepare(reference)?;
     in_pool(threads, || {
         let targets = prepare_all(m, targets)?;
-        Ok(run_grid(m, std::slice::from_ref(&reference), &targets, out))
+        run_grid(m, std::slice::from_ref(&reference), &targets, out)
     })?
 }
 
@@ -272,7 +301,7 @@ pub fn many_to_many<A: Aligner>(
     in_pool(threads, || {
         let references = prepare_all(m, references)?;
         let targets = prepare_all(m, targets)?;
-        Ok(run_grid(m, &references, &targets, out))
+        run_grid(m, &references, &targets, out)
     })?
 }
 
@@ -289,17 +318,18 @@ pub fn all_pairs<A: Aligner>(
         let n_atoms = m.groups().n_atoms();
         let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
         let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
-        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out);
+        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out)?;
         fill(
             &mut triangle,
             || m.workspace(),
             |k, ws, slot| {
                 let i = starts.partition_point(|&s| s <= k) - 1;
                 let j = i + 1 + (k - starts[i]);
-                slot.write(&m.align_prepared(&prepared[i], &prepared[j], ws));
+                slot.write(&m.align_prepared(&prepared[i], &prepared[j], ws)?);
+                Ok(())
             },
-        );
-        let mut result = BatchResult::new((n, n), n_atoms, out);
+        )?;
+        let mut result = BatchResult::new((n, n), n_atoms, out)?;
         fill(
             &mut result,
             || (),
@@ -309,11 +339,38 @@ pub fn all_pairs<A: Aligner>(
                     std::cmp::Ordering::Equal => slot.write_identity(centroid(set.get(i))),
                     std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
                     std::cmp::Ordering::Greater => {
-                        slot.write_transposed(&triangle, tri_index(j, i), centroid(set.get(i)))
+                        let k = tri_index(j, i);
+                        if slot.is_full() {
+                            slot.write(&m.transposed(&triangle.alignment(k), set.get(i)));
+                        } else {
+                            slot.write_copy(&triangle, k);
+                        }
                     }
                 }
+                Ok(())
             },
-        );
+        )?;
         Ok(result)
     })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_results_report_out_of_memory() {
+        assert!(matches!(
+            BatchResult::new((usize::MAX, 2), 1, Output::Full),
+            Err(Error::OutOfMemory { .. })
+        ));
+        assert!(matches!(
+            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly),
+            Err(Error::OutOfMemory { .. })
+        ));
+        assert!(matches!(
+            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full),
+            Err(Error::OutOfMemory { .. })
+        ));
+    }
 }

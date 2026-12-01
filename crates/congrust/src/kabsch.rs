@@ -1,9 +1,10 @@
 use crate::alignment::{Alignment, Permutation};
-use crate::geometry::{centered, check_finite};
+use crate::geometry::{centered, check_finite, check_magnitude};
 use crate::{Error, Point, Result};
 use nalgebra::{Matrix4, SymmetricEigen};
 
 pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([[f64; 3]; 3], f64) {
+    debug_assert_eq!(reference.len(), target.len());
     let s = if inverted { -1.0 } else { 1.0 };
     let mut c = [[0.0; 3]; 3];
     for (r, t) in reference.iter().zip(target) {
@@ -62,7 +63,7 @@ pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> ([
             sq += (v - r[k]) * (v - r[k]);
         }
     }
-    (rotation, sq.max(0.0).sqrt())
+    (rotation, sq.sqrt())
 }
 
 pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alignment> {
@@ -78,15 +79,17 @@ pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alig
     check_finite(reference)?;
     check_finite(target)?;
     let (ref_centred, ref_centroid) = centered(reference);
-    let (target_centred, _) = centered(target);
+    let (target_centred, target_centroid) = centered(target);
+    check_magnitude(&ref_centred, &ref_centroid)?;
+    check_magnitude(&target_centred, &target_centroid)?;
     let (rotation, distance) = fit_centered(&ref_centred, &target_centred, inverted);
-    Ok(Alignment {
+    Ok(Alignment::new(
         distance,
         rotation,
-        translation: ref_centroid,
+        ref_centroid,
         inverted,
-        permutation: Permutation::identity(reference.len()),
-    })
+        Permutation::identity(reference.len()),
+    ))
 }
 
 #[cfg(test)]
@@ -266,6 +269,26 @@ mod tests {
                 found: 2
             })
         );
+    }
+
+    #[test]
+    fn rejects_out_of_range_coordinates() {
+        let big = [[1e160, 0.0, 0.0], [-1e160, 1e160, 0.0], [0.0, 0.0, 1e160]];
+        assert_eq!(fit(&big, &big, false), Err(Error::OutOfRange));
+    }
+
+    #[test]
+    fn large_coordinates_within_range_give_finite_results() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(3);
+        let target: Vec<Point> = random_points(&mut rng, 10)
+            .iter()
+            .map(|p| p.map(|x| x * 1e149))
+            .collect();
+        let q = random_rotation(&mut rng);
+        let reference = transformed(&target, &q, 1.0, [0.0; 3]);
+        let a = fit(&reference, &target, false).unwrap();
+        assert!(a.rotation.iter().flatten().all(|x| x.is_finite()));
+        assert!(a.distance.is_finite());
     }
 
     #[test]

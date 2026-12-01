@@ -2,7 +2,7 @@ use crate::alignment::Alignment;
 use crate::assignment::Workspace;
 use crate::groups::{assign, Groups};
 use crate::kabsch::fit_centered;
-use crate::Point;
+use crate::{Point, Result};
 
 fn rotate_into(out: &mut Vec<Point>, rotation: &[[f64; 3]; 3], s: f64, points: &[Point]) {
     out.clear();
@@ -24,13 +24,13 @@ pub fn iterate(
     inverted: bool,
     max_iter: usize,
     ws: &mut Workspace,
-) -> Alignment {
+) -> Result<Alignment> {
     let s = if inverted { -1.0 } else { 1.0 };
     let mut rotated = Vec::with_capacity(target.len());
     let mut matched = Vec::with_capacity(target.len());
 
     rotate_into(&mut rotated, &start, s, target);
-    let (mut perm, _) = assign(reference, &rotated, groups, ws).expect("inputs are finite");
+    let (mut perm, _) = assign(reference, &rotated, groups, ws)?;
     let mut iteration = 0;
     loop {
         matched.clear();
@@ -38,15 +38,9 @@ pub fn iterate(
         let (rotation, distance) = fit_centered(reference, &matched, inverted);
         iteration += 1;
         rotate_into(&mut rotated, &rotation, s, target);
-        let (next, _) = assign(reference, &rotated, groups, ws).expect("inputs are finite");
+        let (next, _) = assign(reference, &rotated, groups, ws)?;
         if next == perm || iteration >= max_iter {
-            return Alignment {
-                distance,
-                rotation,
-                translation: [0.0; 3],
-                inverted,
-                permutation: perm,
-            };
+            return Ok(Alignment::new(distance, rotation, [0.0; 3], inverted, perm));
         }
         perm = next;
     }
@@ -95,7 +89,8 @@ mod tests {
             false,
             50,
             &mut Workspace::default(),
-        );
+        )
+        .unwrap();
 
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert_eq!(result.permutation, Permutation(q).inverse());

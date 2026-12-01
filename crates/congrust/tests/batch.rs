@@ -1,6 +1,7 @@
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
 use congrust::groups::Groups;
-use congrust::{Aligner, Error, IterativeAlign, Point};
+use congrust::{Aligner, Alignment, Error, IterativeAlign, Permutation, Point};
+use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -73,6 +74,95 @@ fn results_do_not_depend_on_thread_count() {
 }
 
 #[test]
+fn results_do_not_depend_on_thread_count_for_tied_optima() {
+    let octahedron: [Point; 6] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let mut rng = ChaCha8Rng::seed_from_u64(13);
+    let mut coords = Vec::new();
+    for _ in 0..8 {
+        let mut shuffled = octahedron;
+        shuffled.shuffle(&mut rng);
+        for p in shuffled {
+            coords.push([p[1], -p[0], p[2]]);
+        }
+    }
+    let m = IterativeAlign::new(Groups::single(6));
+    let set = StructureSet::new(&coords, 6).unwrap();
+    let one = many_to_many(&m, &set, &set, Output::Full, Some(1)).unwrap();
+    let four = many_to_many(&m, &set, &set, Output::Full, Some(4)).unwrap();
+    assert_eq!(one, four);
+    assert!(one.distance.iter().all(|&d| d < 1e-9));
+    let pairs_one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
+    let pairs_four = all_pairs(&m, &set, Output::Full, Some(4)).unwrap();
+    assert_eq!(pairs_one, pairs_four);
+}
+
+struct FailsOnSomeTargets {
+    groups: Groups,
+}
+
+impl Aligner for FailsOnSomeTargets {
+    type Prepared = usize;
+    type Workspace = ();
+
+    fn groups(&self) -> &Groups {
+        &self.groups
+    }
+
+    fn prepare(&self, structure: &[Point]) -> congrust::Result<usize> {
+        Ok(structure[0][0] as usize)
+    }
+
+    fn workspace(&self) {}
+
+    fn align_prepared(
+        &self,
+        reference: &usize,
+        target: &usize,
+        _: &mut (),
+    ) -> congrust::Result<Alignment> {
+        if target % 13 == 7 {
+            return Err(Error::ShapeMismatch {
+                expected: *reference,
+                found: *target,
+            });
+        }
+        Ok(Alignment::new(
+            0.0,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0; 3],
+            false,
+            Permutation::identity(1),
+        ))
+    }
+}
+
+#[test]
+fn first_error_by_cell_index_is_reported_for_any_thread_count() {
+    let m = FailsOnSomeTargets {
+        groups: Groups::single(1),
+    };
+    let coords: Vec<Point> = (0..40).map(|j| [j as f64, 0.0, 0.0]).collect();
+    let set = StructureSet::new(&coords, 1).unwrap();
+    let reference = [[0.0; 3]];
+    for threads in [Some(1), Some(4)] {
+        assert_eq!(
+            one_to_many(&m, &reference, &set, Output::Full, threads),
+            Err(Error::ShapeMismatch {
+                expected: 0,
+                found: 7
+            })
+        );
+    }
+}
+
+#[test]
 fn all_pairs_is_consistent() {
     let m = method();
     let coords = clusters(10, 7);
@@ -85,15 +175,13 @@ fn all_pairs_is_consistent() {
             let (dij, dji) = (res.distance[i * 10 + j], res.distance[j * 10 + i]);
             assert!((dij - dji).abs() < 1e-12);
             let k = j * 10 + i;
-            let alignment = congrust::Alignment {
-                distance: res.distance[k],
-                rotation: res.rotation[k],
-                translation: res.translation[k],
-                inverted: res.inverted[k],
-                permutation: congrust::Permutation(
-                    res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS].to_vec(),
-                ),
-            };
+            let alignment = Alignment::new(
+                res.distance[k],
+                res.rotation[k],
+                res.translation[k],
+                res.inverted[k],
+                Permutation(res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS].to_vec()),
+            );
             let aligned = alignment.apply(set.get(i));
             let d: f64 = aligned
                 .iter()

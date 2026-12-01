@@ -1,3 +1,4 @@
+use crate::geometry::centroid;
 use crate::groups::Groups;
 use crate::{Alignment, Point, Result};
 
@@ -13,12 +14,26 @@ pub trait Aligner: Sync {
         reference: &Self::Prepared,
         target: &Self::Prepared,
         ws: &mut Self::Workspace,
-    ) -> Alignment;
+    ) -> Result<Alignment>;
 
     fn align(&self, reference: &[Point], target: &[Point]) -> Result<Alignment> {
         let reference = self.prepare(reference)?;
         let target = self.prepare(target)?;
         let mut ws = self.workspace();
-        Ok(self.align_prepared(&reference, &target, &mut ws))
+        self.align_prepared(&reference, &target, &mut ws)
+    }
+
+    /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`;
+    /// `reference` is the raw coordinates of `B`, the reference of the returned alignment.
+    fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Alignment {
+        let r = &forward.rotation;
+        let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
+        Alignment::new(
+            forward.distance,
+            rotation,
+            centroid(reference),
+            forward.inverted,
+            forward.permutation.inverse(),
+        )
     }
 }

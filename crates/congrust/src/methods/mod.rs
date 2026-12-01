@@ -1,3 +1,3 @@
 mod iterative;
 
-pub use iterative::IterativeAlign;
+pub use iterative::{IterativeAlign, IterativePrepared};

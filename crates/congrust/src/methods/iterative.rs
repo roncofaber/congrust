@@ -2,7 +2,7 @@ use nalgebra::{Matrix3, SymmetricEigen};
 
 use crate::aligner::Aligner;
 use crate::assignment::Workspace;
-use crate::geometry::{centered, check_finite};
+use crate::geometry::{centered, check_finite, check_magnitude};
 use crate::groups::Groups;
 use crate::refine::iterate;
 use crate::{Alignment, Error, Point, Result};
@@ -14,7 +14,6 @@ const SIGNS: [[f64; 3]; 4] = [
     [-1.0, -1.0, 1.0],
 ];
 const REPEATED_EIGENVALUE_TOLERANCE: f64 = 1e-6;
-const MAX_SQUARED_NORM: f64 = 1e300;
 
 #[derive(Debug, Clone)]
 pub struct IterativeAlign {
@@ -34,7 +33,7 @@ impl IterativeAlign {
 }
 
 #[derive(Debug, Clone)]
-pub struct Prepared {
+pub struct IterativePrepared {
     centred: Vec<Point>,
     centroid: Point,
     axes: [[f64; 3]; 3],
@@ -94,14 +93,14 @@ fn axis_rotation(
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 impl Aligner for IterativeAlign {
-    type Prepared = Prepared;
+    type Prepared = IterativePrepared;
     type Workspace = Workspace;
 
     fn groups(&self) -> &Groups {
         &self.groups
     }
 
-    fn prepare(&self, structure: &[Point]) -> Result<Prepared> {
+    fn prepare(&self, structure: &[Point]) -> Result<IterativePrepared> {
         if structure.len() != self.groups.n_atoms() {
             return Err(Error::ShapeMismatch {
                 expected: self.groups.n_atoms(),
@@ -113,15 +112,9 @@ impl Aligner for IterativeAlign {
         }
         check_finite(structure)?;
         let (centred, centroid) = centered(structure);
-        let squared_norm: f64 = centred.iter().flatten().map(|x| x * x).sum();
-        if !squared_norm.is_finite()
-            || squared_norm >= MAX_SQUARED_NORM
-            || !centroid.iter().all(|x| x.is_finite())
-        {
-            return Err(Error::NonFinite);
-        }
+        check_magnitude(&centred, &centroid)?;
         let (axes, repeated_axes) = principal_axes(&centred);
-        Ok(Prepared {
+        Ok(IterativePrepared {
             centred,
             centroid,
             axes,
@@ -135,10 +128,10 @@ impl Aligner for IterativeAlign {
 
     fn align_prepared(
         &self,
-        reference: &Prepared,
-        target: &Prepared,
+        reference: &IterativePrepared,
+        target: &IterativePrepared,
         ws: &mut Workspace,
-    ) -> Alignment {
+    ) -> Result<Alignment> {
         let mut starts: Vec<[[f64; 3]; 3]> = SIGNS
             .iter()
             .map(|signs| axis_rotation(&reference.axes, &target.axes, signs))
@@ -163,7 +156,7 @@ impl Aligner for IterativeAlign {
                     inverted,
                     self.max_iter,
                     ws,
-                );
+                )?;
                 if best
                     .as_ref()
                     .is_none_or(|b| candidate.distance < b.distance)
@@ -174,7 +167,7 @@ impl Aligner for IterativeAlign {
         }
         let mut best = best.expect("at least one start orientation");
         best.translation = reference.centroid;
-        best
+        Ok(best)
     }
 }
 
