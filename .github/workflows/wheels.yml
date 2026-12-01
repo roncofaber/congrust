@@ -18,7 +18,7 @@ jobs:
             target: x86_64
             manylinux: "2014"
           - name: linux-aarch64
-            os: ubuntu-24.04-arm
+            os: ubuntu-latest
             target: aarch64
             manylinux: "2014"
           - name: macos-arm64
@@ -38,13 +38,26 @@ jobs:
           manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release --out dist
       - name: Test the wheel
+        if: matrix.name != 'linux-aarch64'
         shell: bash
         run: |
           python -m venv test-env
           if [ -d test-env/Scripts ]; then py=test-env/Scripts/python; else py=test-env/bin/python; fi
-          "$py" -m pip install numpy pytest
+          "$py" -m pip install numpy pytest ase
           "$py" -m pip install --no-index --no-deps --find-links dist congrust
-          "$py" -m pytest tests/python -q
+          "$py" -m pytest tests/python -q -rs
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.name == 'linux-aarch64'
+        with:
+          platforms: arm64
+      - name: Test the wheel under QEMU
+        if: matrix.name == 'linux-aarch64'
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/work" -w /work python:3.12 bash -c '
+            python -m venv /tmp/env &&
+            /tmp/env/bin/pip install numpy pytest ase &&
+            /tmp/env/bin/pip install --no-index --no-deps --find-links dist congrust &&
+            /tmp/env/bin/python -m pytest tests/python -q -rs -p no:cacheprovider'
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.name }}
