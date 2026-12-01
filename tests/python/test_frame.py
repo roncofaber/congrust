@@ -1,0 +1,142 @@
+import copy
+import pickle
+
+import numpy as np
+import pytest
+
+import congrust
+
+from conftest import random_cluster, random_rotation
+
+N = 14
+
+
+def moved_copy(rng, reference, mirror=False):
+    sign = -1.0 if mirror else 1.0
+    return (sign * reference @ random_rotation(rng).T)[rng.permutation(len(reference))]
+
+
+def seeded_pairs(rng, count=20):
+    references = np.stack([random_cluster(rng, N) for _ in range(count)])
+    targets = np.stack([random_cluster(rng, N) for _ in range(count)])
+    return references, targets
+
+
+def test_frame_aligns_mirrored_copy(rng):
+    reference = random_cluster(rng, N)
+    result = congrust.FrameAlign().align(reference, moved_copy(rng, reference, mirror=True))
+    assert result.distance < 1e-8
+    assert result.inverted
+    assert result.source == "frame"
+
+
+def test_frame_defaults_and_read_only_settings():
+    method = congrust.FrameAlign()
+    assert (method.k_ref, method.cutoff_factor, method.n_frames) == (4, 1.2, 8)
+    assert (method.invert, method.max_iter, method.strict, method.groups) == (True, 50, False, None)
+    with pytest.raises(AttributeError):
+        method.n_frames = 3
+
+
+def test_degenerate_reference_falls_back_or_raises(rng):
+    line = np.outer(np.arange(6.0), [1.0, 2.0, 3.0])
+    moved = moved_copy(rng, line)
+    result = congrust.FrameAlign().align(line, moved)
+    assert result.source == "fallback"
+    assert result.distance < 1e-8
+    batch = congrust.FrameAlign().one_to_many(line, moved[None])
+    assert batch.fallbacks == 1
+    with pytest.raises(ValueError):
+        congrust.FrameAlign(strict=True).align(line, moved)
+
+
+def test_best_of_never_worse_than_members_and_mixes_sources(rng):
+    references, targets = seeded_pairs(rng)
+    members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
+    best = congrust.BestOf(members)
+    combined = best.many_to_many(references, targets, distances_only=True)
+    singles = [m.many_to_many(references, targets, distances_only=True) for m in members]
+    for single in singles:
+        assert (combined.distance <= single.distance).all()
+    assert np.array_equal(combined.distance, np.minimum(*(s.distance for s in singles)))
+    assert len(np.unique(combined.source)) > 1
+
+
+def test_best_of_align_matches_batch(rng):
+    reference = random_cluster(rng, N)
+    target = moved_copy(rng, reference)
+    best = congrust.BestOf([congrust.IterativeAlign(), congrust.FrameAlign()])
+    single = best.align(reference, target)
+    batch = best.one_to_many(reference, target[None])
+    assert single.distance == batch.distance[0]
+    assert single.distance < 1e-8
+
+
+@pytest.mark.parametrize("make", [
+    lambda: congrust.FrameAlign(k_ref=3, n_frames=5, invert=False, max_iter=20),
+    lambda: congrust.BestOf([congrust.SphericalAlign(lmax=6), congrust.FrameAlign(strict=True)]),
+])
+def test_pickle_and_copy_round_trip(rng, make):
+    method = make()
+    reference = random_cluster(rng, N)
+    target = moved_copy(rng, reference)
+    expected = method.align(reference, target)
+    for clone in (pickle.loads(pickle.dumps(method)), copy.deepcopy(method)):
+        assert type(clone) is type(method)
+        assert clone.align(reference, target).distance == expected.distance
+
+
+def test_best_of_settings_and_pickle_keep_members():
+    members = [congrust.IterativeAlign(max_iter=7), congrust.FrameAlign(n_frames=3)]
+    clone = pickle.loads(pickle.dumps(congrust.BestOf(members)))
+    assert [type(m) for m in clone.methods] == [congrust.IterativeAlign, congrust.FrameAlign]
+    assert clone.methods[0].max_iter == 7
+    assert clone.methods[1].n_frames == 3
+
+
+@pytest.mark.parametrize("make", [
+    lambda: congrust.FrameAlign(),
+    lambda: congrust.BestOf([congrust.SphericalAlign(lmax=6), congrust.FrameAlign()]),
+])
+def test_threads_give_identical_results(rng, make):
+    method = make()
+    references, targets = seeded_pairs(rng, 6)
+    one = method.many_to_many(references, targets, threads=1)
+    four = method.many_to_many(references, targets, threads=4)
+    for name in ("distance", "rotation", "translation", "inverted", "permutation", "source"):
+        assert np.array_equal(getattr(one, name), getattr(four, name))
+
+
+def test_explicit_groups(rng):
+    labels = [0] * 7 + [1] * 7
+    groups = congrust.groups_from_labels(labels)
+    reference = random_cluster(rng, N)
+    q = np.concatenate([rng.permutation(7), 7 + rng.permutation(7)])
+    target = (reference @ random_rotation(rng).T)[q]
+    assert congrust.FrameAlign(groups=groups).align(reference, target).distance < 1e-8
+    assert congrust.BestOf([congrust.FrameAlign(groups=groups)]).align(reference, target).distance < 1e-8
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"k_ref": 1}, {"k_ref": 2.5}, {"cutoff_factor": 0.5}, {"cutoff_factor": float("nan")},
+    {"cutoff_factor": "x"}, {"n_frames": 0}, {"max_iter": 0}, {"k_ref": 2**70},
+    {"groups": [[0, 0]]},
+])
+def test_frame_rejects_bad_settings(kwargs):
+    with pytest.raises(ValueError):
+        congrust.FrameAlign(**kwargs)
+
+
+@pytest.mark.parametrize("methods", [
+    [], "frame", [object()], [congrust.FrameAlign(), 3],
+    [congrust.FrameAlign(groups=[[0, 1, 2]]), congrust.IterativeAlign(groups=[[0, 1]])],
+])
+def test_best_of_rejects_bad_members(methods):
+    with pytest.raises(ValueError):
+        congrust.BestOf(methods)
+
+
+def test_best_of_rejects_wrong_atom_count_for_explicit_groups(rng):
+    best = congrust.BestOf([congrust.FrameAlign(groups=[[0, 1, 2, 3]])])
+    with pytest.raises(ValueError):
+        best.align(random_cluster(rng, 5), random_cluster(rng, 5))

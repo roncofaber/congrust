@@ -43,6 +43,48 @@ class Spherical:
         threads: int | None, distances_only: bool,
     ) -> _Batch: ...
 
+class Frame:
+    k_ref: int
+    cutoff_factor: float
+    n_frames: int
+    invert: bool
+    max_iter: int
+    strict: bool
+    groups: _Groups
+    def __init__(
+        self, groups: _Groups, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool,
+        max_iter: int, strict: bool,
+    ) -> None: ...
+    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
+    def one_to_many(
+        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def many_to_many(
+        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def all_pairs(
+        self, structures: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+
+class Best:
+    def __init__(self, members: list[object]) -> None: ...
+    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
+    def one_to_many(
+        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def many_to_many(
+        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def all_pairs(
+        self, structures: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+
 def align(
     reference: NDArray[np.float64], target: NDArray[np.float64],
     groups: _Groups, invert: bool, max_iter: int,

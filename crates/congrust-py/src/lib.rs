@@ -1,7 +1,10 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::blocks::groups::Groups;
 use congrust::blocks::{assignment, kabsch};
-use congrust::{Aligner, Alignment, Error, IterativeAlign, Point, SphericalAlign};
+use congrust::methods::AnyAligner;
+use congrust::{
+    Aligner, Alignment, BestOf, Error, FrameAlign, IterativeAlign, Point, SphericalAlign,
+};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
@@ -275,6 +278,82 @@ fn all_pairs<'py>(
     run_all_pairs(py, &method, &structures, n_atoms, threads, distances_only)
 }
 
+macro_rules! method_api {
+    ($ty:ident, { $($extra:tt)* }) => {
+        #[pymethods]
+        impl $ty {
+            $($extra)*
+
+            fn align<'py>(
+                &self,
+                py: Python<'py>,
+                reference: PyReadonlyArray2<'py, f64>,
+                target: PyReadonlyArray2<'py, f64>,
+            ) -> PyResult<Arrays<'py>> {
+                let method = self.method(reference.shape()[0])?;
+                run_align(py, &*method, &reference, &target)
+            }
+
+            #[pyo3(signature = (reference, targets, n_atoms, threads, distances_only))]
+            fn one_to_many<'py>(
+                &self,
+                py: Python<'py>,
+                reference: PyReadonlyArray2<'py, f64>,
+                targets: PyReadonlyArray2<'py, f64>,
+                n_atoms: usize,
+                threads: Option<usize>,
+                distances_only: bool,
+            ) -> PyResult<BatchArrays<'py>> {
+                let method = self.method(n_atoms)?;
+                run_one_to_many(
+                    py,
+                    &*method,
+                    &reference,
+                    &targets,
+                    n_atoms,
+                    threads,
+                    distances_only,
+                )
+            }
+
+            #[pyo3(signature = (references, targets, n_atoms, threads, distances_only))]
+            fn many_to_many<'py>(
+                &self,
+                py: Python<'py>,
+                references: PyReadonlyArray2<'py, f64>,
+                targets: PyReadonlyArray2<'py, f64>,
+                n_atoms: usize,
+                threads: Option<usize>,
+                distances_only: bool,
+            ) -> PyResult<BatchArrays<'py>> {
+                let method = self.method(n_atoms)?;
+                run_many_to_many(
+                    py,
+                    &*method,
+                    &references,
+                    &targets,
+                    n_atoms,
+                    threads,
+                    distances_only,
+                )
+            }
+
+            #[pyo3(signature = (structures, n_atoms, threads, distances_only))]
+            fn all_pairs<'py>(
+                &self,
+                py: Python<'py>,
+                structures: PyReadonlyArray2<'py, f64>,
+                n_atoms: usize,
+                threads: Option<usize>,
+                distances_only: bool,
+            ) -> PyResult<BatchArrays<'py>> {
+                let method = self.method(n_atoms)?;
+                run_all_pairs(py, &*method, &structures, n_atoms, threads, distances_only)
+            }
+        }
+    };
+}
+
 #[pyclass(frozen, module = "congrust._core")]
 struct Spherical {
     #[pyo3(get)]
@@ -328,20 +407,19 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
 }
 
 impl Spherical {
-    fn method(&self, n_atoms: usize) -> Arc<SphericalAlign> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalAlign>> {
         if self.groups.is_some() {
-            return Arc::clone(&self.base);
+            return Ok(Arc::clone(&self.base));
         }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let found = cache
             .entry(n_atoms)
             .or_insert_with(|| Arc::new(self.base.with_groups(Groups::single(n_atoms))));
-        Arc::clone(found)
+        Ok(Arc::clone(found))
     }
 }
 
-#[pymethods]
-impl Spherical {
+method_api!(Spherical, {
     #[new]
     #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict))]
     #[allow(clippy::too_many_arguments)]
@@ -382,74 +460,207 @@ impl Spherical {
             cache: Mutex::new(HashMap::new()),
         })
     }
+});
 
-    fn align<'py>(
-        &self,
-        py: Python<'py>,
-        reference: PyReadonlyArray2<'py, f64>,
-        target: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Arrays<'py>> {
-        let method = self.method(reference.shape()[0]);
-        run_align(py, &*method, &reference, &target)
+#[derive(Clone)]
+struct FrameSettings {
+    groups: Option<Vec<Vec<u32>>>,
+    k_ref: usize,
+    cutoff_factor: f64,
+    n_frames: usize,
+    invert: bool,
+    max_iter: usize,
+    strict: bool,
+}
+
+fn build_frame(s: &FrameSettings, n_atoms: usize) -> Result<FrameAlign, Error> {
+    let groups = match &s.groups {
+        None => Groups::single(n_atoms),
+        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
+    };
+    Ok(FrameAlign::new(groups)
+        .with_k_ref(s.k_ref)?
+        .with_cutoff_factor(s.cutoff_factor)?
+        .with_n_frames(s.n_frames)?
+        .with_invert(s.invert)
+        .with_max_iter(s.max_iter)?
+        .with_strict(s.strict))
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Frame {
+    #[pyo3(get)]
+    k_ref: usize,
+    #[pyo3(get)]
+    cutoff_factor: f64,
+    #[pyo3(get)]
+    n_frames: usize,
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    strict: bool,
+    #[pyo3(get)]
+    groups: Option<Vec<Vec<u32>>>,
+    settings: FrameSettings,
+    cache: Mutex<HashMap<usize, Arc<FrameAlign>>>,
+}
+
+impl Frame {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<FrameAlign>> {
+        if self.groups.is_some() {
+            return Ok(Arc::clone(&self.cache_entry(0)?));
+        }
+        self.cache_entry(n_atoms)
     }
 
-    #[pyo3(signature = (reference, targets, n_atoms, threads, distances_only))]
-    fn one_to_many<'py>(
-        &self,
-        py: Python<'py>,
-        reference: PyReadonlyArray2<'py, f64>,
-        targets: PyReadonlyArray2<'py, f64>,
-        n_atoms: usize,
-        threads: Option<usize>,
-        distances_only: bool,
-    ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms);
-        run_one_to_many(
-            py,
-            &*method,
-            &reference,
-            &targets,
-            n_atoms,
-            threads,
-            distances_only,
-        )
-    }
-
-    #[pyo3(signature = (references, targets, n_atoms, threads, distances_only))]
-    fn many_to_many<'py>(
-        &self,
-        py: Python<'py>,
-        references: PyReadonlyArray2<'py, f64>,
-        targets: PyReadonlyArray2<'py, f64>,
-        n_atoms: usize,
-        threads: Option<usize>,
-        distances_only: bool,
-    ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms);
-        run_many_to_many(
-            py,
-            &*method,
-            &references,
-            &targets,
-            n_atoms,
-            threads,
-            distances_only,
-        )
-    }
-
-    #[pyo3(signature = (structures, n_atoms, threads, distances_only))]
-    fn all_pairs<'py>(
-        &self,
-        py: Python<'py>,
-        structures: PyReadonlyArray2<'py, f64>,
-        n_atoms: usize,
-        threads: Option<usize>,
-        distances_only: bool,
-    ) -> PyResult<BatchArrays<'py>> {
-        let method = self.method(n_atoms);
-        run_all_pairs(py, &*method, &structures, n_atoms, threads, distances_only)
+    fn cache_entry(&self, n_atoms: usize) -> PyResult<Arc<FrameAlign>> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache.get(&n_atoms) {
+            return Ok(Arc::clone(found));
+        }
+        let built = Arc::new(build_frame(&self.settings, n_atoms).map_err(core_error)?);
+        cache.insert(n_atoms, Arc::clone(&built));
+        Ok(built)
     }
 }
+
+method_api!(Frame, {
+    #[new]
+    #[pyo3(signature = (groups, k_ref, cutoff_factor, n_frames, invert, max_iter, strict))]
+    fn new(
+        groups: Option<Vec<Vec<u32>>>,
+        k_ref: usize,
+        cutoff_factor: f64,
+        n_frames: usize,
+        invert: bool,
+        max_iter: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let settings = FrameSettings {
+            groups: groups.clone(),
+            k_ref,
+            cutoff_factor,
+            n_frames,
+            invert,
+            max_iter,
+            strict,
+        };
+        build_frame(&settings, 1).map_err(core_error)?;
+        Ok(Frame {
+            k_ref,
+            cutoff_factor,
+            n_frames,
+            invert,
+            max_iter,
+            strict,
+            groups,
+            settings,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+});
+
+enum Member {
+    Iterative {
+        groups: Option<Vec<Vec<u32>>>,
+        invert: bool,
+        max_iter: usize,
+    },
+    Spherical(Arc<SphericalAlign>, bool),
+    Frame(FrameSettings),
+}
+
+impl Member {
+    fn explicit_size(&self) -> Option<usize> {
+        let groups = match self {
+            Member::Iterative { groups, .. } => groups.as_ref(),
+            Member::Spherical(base, true) => return Some(base.groups().n_atoms()),
+            Member::Spherical(..) => None,
+            Member::Frame(s) => s.groups.as_ref(),
+        };
+        groups.map(|g| g.iter().map(Vec::len).sum())
+    }
+
+    fn build(&self, n_atoms: usize) -> PyResult<AnyAligner> {
+        Ok(match self {
+            Member::Iterative {
+                groups,
+                invert,
+                max_iter,
+            } => AnyAligner::Iterative(aligner(groups.clone(), n_atoms, *invert, *max_iter)?),
+            Member::Spherical(base, true) => AnyAligner::Spherical((**base).clone()),
+            Member::Spherical(base, false) => {
+                AnyAligner::Spherical(base.with_groups(Groups::single(n_atoms)))
+            }
+            Member::Frame(s) => AnyAligner::Frame(build_frame(s, n_atoms).map_err(core_error)?),
+        })
+    }
+}
+
+fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
+    if let Ok(s) = obj.cast::<Spherical>() {
+        let s = s.get();
+        return Ok(Member::Spherical(Arc::clone(&s.base), s.groups.is_some()));
+    }
+    if let Ok(f) = obj.cast::<Frame>() {
+        return Ok(Member::Frame(f.get().settings.clone()));
+    }
+    let (groups, invert, max_iter) = obj
+        .extract::<(Option<Vec<Vec<u32>>>, bool, usize)>()
+        .map_err(|_| value_error("unsupported best-of member"))?;
+    Ok(Member::Iterative {
+        groups,
+        invert,
+        max_iter,
+    })
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Best {
+    members: Vec<Member>,
+    fixed: Option<usize>,
+    cache: Mutex<HashMap<usize, Arc<BestOf>>>,
+}
+
+impl Best {
+    fn build(members: &[Member], n_atoms: usize) -> PyResult<BestOf> {
+        let built = members
+            .iter()
+            .map(|m| m.build(n_atoms))
+            .collect::<PyResult<Vec<_>>>()?;
+        BestOf::new(built).map_err(core_error)
+    }
+
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<BestOf>> {
+        let n_atoms = self.fixed.unwrap_or(n_atoms);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache.get(&n_atoms) {
+            return Ok(Arc::clone(found));
+        }
+        let built = Arc::new(Self::build(&self.members, n_atoms)?);
+        cache.insert(n_atoms, Arc::clone(&built));
+        Ok(built)
+    }
+}
+
+method_api!(Best, {
+    #[new]
+    fn new(members: Vec<Bound<'_, PyAny>>) -> PyResult<Self> {
+        let members = members
+            .iter()
+            .map(member)
+            .collect::<PyResult<Vec<Member>>>()?;
+        let fixed = members.iter().find_map(Member::explicit_size);
+        Self::build(&members, fixed.unwrap_or(1))?;
+        Ok(Best {
+            members,
+            fixed,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+});
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -461,5 +672,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
     m.add_class::<Spherical>()?;
+    m.add_class::<Frame>()?;
+    m.add_class::<Best>()?;
     Ok(())
 }

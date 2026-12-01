@@ -13,6 +13,8 @@ from . import _core
 __all__ = [
     "Alignment",
     "BatchAlignment",
+    "BestOf",
+    "FrameAlign",
     "IterativeAlign",
     "SOURCES",
     "SphericalAlign",
@@ -336,6 +338,94 @@ class SphericalAlign(_Method):
     n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
     max_iter = property(lambda self: self._core.max_iter)
     strict = property(lambda self: self._core.strict)
+
+    def _call(self, name, arrays, n_atoms, threads, distances_only):
+        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
+        return getattr(self._core, name)(*arrays, *extra)
+
+
+class FrameAlign(_Method):
+    """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
+
+    Reference frames come from ordered non-collinear pairs among the `k_ref` atoms nearest the
+    reference centroid. Target atom pairs within `cutoff_factor` times the largest reference
+    basis radius of the target centroid, matching in group, give candidate rotations (and
+    mirrored ones when `invert`); the best `n_frames` by Hausdorff distance of a greedy
+    group-wise assignment are refined. `groups` restricts matching as in `IterativeAlign`.
+    Settings are fixed at construction.
+
+    A reference with no usable frame falls back to principal-axis starts, reported as source
+    `fallback`; with `strict=True` it raises `ValueError` instead.
+    """
+
+    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
+                 k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
+                 max_iter: int = 50, strict: bool = False):
+        try:
+            cutoff_factor = float(cutoff_factor)
+        except (TypeError, ValueError):
+            raise ValueError(f"cutoff_factor must be a number, got {cutoff_factor!r}") from None
+        self._core = _core.Frame(
+            _groups(groups), _count(k_ref, "k_ref", 2), cutoff_factor,
+            _count(n_frames, "n_frames", 1), bool(invert), _count(max_iter, "max_iter", 1),
+            bool(strict),
+        )
+
+    def __reduce__(self):
+        return (FrameAlign, (
+            self.groups, self.invert, self.k_ref, self.cutoff_factor, self.n_frames,
+            self.max_iter, self.strict,
+        ))
+
+    groups = property(lambda self: self._core.groups)
+    invert = property(lambda self: self._core.invert)
+    k_ref = property(lambda self: self._core.k_ref)
+    cutoff_factor = property(lambda self: self._core.cutoff_factor)
+    n_frames = property(lambda self: self._core.n_frames)
+    max_iter = property(lambda self: self._core.max_iter)
+    strict = property(lambda self: self._core.strict)
+
+    def _call(self, name, arrays, n_atoms, threads, distances_only):
+        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
+        return getattr(self._core, name)(*arrays, *extra)
+
+
+class BestOf(_Method):
+    """Runs several methods and keeps the lowest distance for each pair.
+
+    `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign` or `FrameAlign`
+    objects. Exact ties go to the earlier method. `source` is that of the winning method.
+    Members with explicit groups must all have the same size; members without groups adapt to
+    each input. Members are read when the object is built.
+    """
+
+    def __init__(self, methods: Sequence[IterativeAlign | SphericalAlign | FrameAlign]):
+        if isinstance(methods, (str, bytes)):
+            raise ValueError("methods must be a sequence of alignment methods")
+        try:
+            methods = tuple(methods)
+        except TypeError:
+            raise ValueError("methods must be a sequence of alignment methods") from None
+        specs = []
+        for m in methods:
+            if isinstance(m, IterativeAlign):
+                specs.append((m.groups, m.invert, m.max_iter))
+            elif isinstance(m, (SphericalAlign, FrameAlign)):
+                specs.append(m._core)
+            else:
+                raise ValueError(
+                    "methods must be IterativeAlign, SphericalAlign or FrameAlign objects, "
+                    f"got {type(m).__name__}"
+                )
+        if not specs:
+            raise ValueError("methods must not be empty")
+        self._methods = methods
+        self._core = _core.Best(specs)
+
+    def __reduce__(self):
+        return (BestOf, (list(self._methods),))
+
+    methods = property(lambda self: self._methods)
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)
