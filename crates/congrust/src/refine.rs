@@ -1,6 +1,7 @@
 use crate::alignment::Alignment;
-use crate::assignment::Workspace;
-use crate::groups::{assign, Groups};
+use crate::alignment::Permutation;
+use crate::assignment;
+use crate::groups::{assign_into, Groups};
 use crate::kabsch::fit_centered;
 use crate::{Point, Result};
 
@@ -15,6 +16,15 @@ fn rotate_into(out: &mut Vec<Point>, rotation: &[[f64; 3]; 3], s: f64, points: &
     }));
 }
 
+#[derive(Debug, Default)]
+pub struct Workspace {
+    assignment: assignment::Workspace,
+    rotated: Vec<Point>,
+    matched: Vec<Point>,
+    perm: Vec<u32>,
+    next: Vec<u32>,
+}
+
 /// Inputs must be centred, finite, and match `groups`; `translation` of the result is left at zero.
 pub fn iterate(
     reference: &[Point],
@@ -26,23 +36,34 @@ pub fn iterate(
     ws: &mut Workspace,
 ) -> Result<Alignment> {
     let s = if inverted { -1.0 } else { 1.0 };
-    let mut rotated = Vec::with_capacity(target.len());
-    let mut matched = Vec::with_capacity(target.len());
+    let Workspace {
+        assignment,
+        rotated,
+        matched,
+        perm,
+        next,
+    } = ws;
 
-    rotate_into(&mut rotated, &start, s, target);
-    let (mut perm, _) = assign(reference, &rotated, groups, ws)?;
+    rotate_into(rotated, &start, s, target);
+    assign_into(reference, rotated, groups, assignment, perm)?;
     let mut iteration = 0;
     loop {
         matched.clear();
-        matched.extend(perm.0.iter().map(|&j| target[j as usize]));
-        let (rotation, distance) = fit_centered(reference, &matched, inverted);
+        matched.extend(perm.iter().map(|&j| target[j as usize]));
+        let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
-        rotate_into(&mut rotated, &rotation, s, target);
-        let (next, _) = assign(reference, &rotated, groups, ws)?;
+        rotate_into(rotated, &rotation, s, target);
+        assign_into(reference, rotated, groups, assignment, next)?;
         if next == perm || iteration >= max_iter {
-            return Ok(Alignment::new(distance, rotation, [0.0; 3], inverted, perm));
+            return Ok(Alignment::new(
+                distance,
+                rotation,
+                [0.0; 3],
+                inverted,
+                Permutation(perm.clone()),
+            ));
         }
-        perm = next;
+        std::mem::swap(perm, next);
     }
 }
 

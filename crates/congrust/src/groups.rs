@@ -77,6 +77,18 @@ pub fn assign(
     groups: &Groups,
     ws: &mut Workspace,
 ) -> Result<(Permutation, f64)> {
+    let mut perm = Vec::new();
+    let total = assign_into(reference, target, groups, ws, &mut perm)?;
+    Ok((Permutation(perm), total))
+}
+
+pub fn assign_into(
+    reference: &[Point],
+    target: &[Point],
+    groups: &Groups,
+    ws: &mut Workspace,
+    perm: &mut Vec<u32>,
+) -> Result<f64> {
     for len in [reference.len(), target.len()] {
         if len != groups.n_atoms() {
             return Err(Error::ShapeMismatch {
@@ -85,7 +97,8 @@ pub fn assign(
             });
         }
     }
-    let mut perm = vec![0u32; groups.n_atoms()];
+    perm.clear();
+    perm.resize(groups.n_atoms(), 0);
     let mut total = 0.0;
     let mut cost = std::mem::take(&mut ws.cost);
     for members in groups.iter() {
@@ -105,7 +118,7 @@ pub fn assign(
         total += group_total;
     }
     ws.cost = cost;
-    Ok((Permutation(perm), total))
+    Ok(total)
 }
 
 #[cfg(test)]

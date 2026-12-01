@@ -1,10 +1,9 @@
 use nalgebra::{Matrix3, SymmetricEigen};
 
 use crate::aligner::Aligner;
-use crate::assignment::Workspace;
 use crate::geometry::{centered, check_finite, check_magnitude};
 use crate::groups::Groups;
-use crate::refine::iterate;
+use crate::refine::{iterate, Workspace};
 use crate::{Alignment, Error, Point, Result};
 
 const SIGNS: [[f64; 3]; 4] = [
