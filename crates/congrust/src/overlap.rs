@@ -22,7 +22,7 @@ pub fn scaled_spherical_in(lmax: usize, z: f64, out: &mut [f64]) {
         return;
     }
     let si0 = -(-2.0 * z).exp_m1() / (2.0 * z);
-    if 2.0 * lmax as f64 <= z {
+    if (lmax * (lmax + 1)) as f64 <= 4.0 * z {
         out[0] = si0;
         if lmax >= 1 {
             let e2 = (-2.0 * z).exp();
@@ -57,7 +57,7 @@ fn series(z: f64, out: &mut [f64]) {
 
 fn miller(z: f64, si0: f64, out: &mut [f64]) {
     let lmax = out.len() - 1;
-    let top = lmax + MILLER_EXTRA;
+    let top = (lmax + MILLER_EXTRA).max(((lmax * lmax) as f64 + 40.0 * z).sqrt().ceil() as usize);
     let mut next = 0.0;
     let mut cur = 1.0;
     for l in (1..=top).rev() {
@@ -218,7 +218,7 @@ pub fn coefficients(
         scratch.order.extend_from_slice(members);
         scratch
             .order
-            .sort_by(|&i, &j| b.radii[i as usize].total_cmp(&b.radii[j as usize]));
+            .sort_unstable_by(|&i, &j| b.radii[i as usize].total_cmp(&b.radii[j as usize]));
         scratch.radii.clear();
         scratch
             .radii
@@ -267,7 +267,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
     use std::f64::consts::PI;
 
-    const SCALED_I: [(usize, f64, f64); 66] = [
+    const SCALED_I: [(usize, f64, f64); 73] = [
         (0, 0.0, 1.0),
         (1, 0.0, 0.0),
         (2, 0.0, 0.0),
@@ -334,6 +334,13 @@ mod tests {
         (5, 2000.0, 0.00024813154938975824),
         (10, 2000.0, 0.00024321701302970001),
         (20, 2000.0, 0.00022507542648013817),
+        (30, 60.0, 3.9550628003766038e-6),
+        (50, 100.0, 1.7636697767907211e-8),
+        (64, 130.0, 5.5629246889909449e-10),
+        (64, 2000.0, 8.8348659698204569e-5),
+        (30, 1000.0, 0.00031400581390920875),
+        (64, 40.0, 2.375074884444022e-22),
+        (64, 8.0, 1.2643968886914729e-55),
     ];
 
     fn ylm_ref(l: usize, m: i32, theta: f64, phi: f64) -> Complex64 {
@@ -349,29 +356,31 @@ mod tests {
 
     #[test]
     fn scaled_bessel_matches_reference() {
-        let mut out = vec![0.0; 21];
         for &(l, z, want) in SCALED_I.iter() {
-            scaled_spherical_in(20, z, &mut out);
-            let got = out[l];
-            if want == 0.0 {
-                assert_eq!(got, 0.0, "l={l} z={z}");
-            } else {
-                assert!(
-                    ((got - want) / want).abs() <= 1e-12,
-                    "l={l} z={z}: got {got:e}, want {want:e}"
-                );
+            for lmax in [l, 64] {
+                let mut out = vec![0.0; lmax + 1];
+                scaled_spherical_in(lmax, z, &mut out);
+                let got = out[l];
+                if want == 0.0 {
+                    assert_eq!(got, 0.0, "l={l} z={z}");
+                } else {
+                    assert!(
+                        ((got - want) / want).abs() <= 1e-12,
+                        "l={l} z={z} lmax={lmax}: got {got:e}, want {want:e}"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn scaled_bessel_is_independent_of_lmax() {
-        for z in [0.3, 1.0, 7.5, 25.0, 400.0] {
-            let mut short = vec![0.0; 6];
-            let mut long = vec![0.0; 61];
-            scaled_spherical_in(5, z, &mut short);
-            scaled_spherical_in(60, z, &mut long);
-            for l in 0..=5 {
+        for z in [0.3, 1.0, 7.5, 25.0, 60.0, 200.0, 400.0] {
+            let mut short = vec![0.0; 41];
+            let mut long = vec![0.0; 101];
+            scaled_spherical_in(40, z, &mut short);
+            scaled_spherical_in(100, z, &mut long);
+            for l in 0..=40 {
                 assert!(
                     ((short[l] - long[l]) / long[l]).abs() < 1e-12,
                     "l={l} z={z}"
@@ -541,16 +550,12 @@ mod tests {
     #[test]
     fn large_cluster_weights_finite() {
         let mut rng = ChaCha8Rng::seed_from_u64(17);
-        let a = cluster(&mut rng, 40, 20.0 / 3f64.sqrt());
-        let b = cluster(&mut rng, 40, 20.0 / 3f64.sqrt());
+        let a = cluster(&mut rng, 40, 20.0 / 3.0);
+        let b = cluster(&mut rng, 40, 20.0 / 3.0);
         let groups = Groups::single(40);
         let scale = 0.3;
         let lmax = 30;
         let c = build(&a, &b, &groups, lmax, scale);
-        assert!(c
-            .block(0)
-            .iter()
-            .all(|x| x.re.is_finite() && x.im.is_finite()));
         for l in 0..=lmax {
             assert!(c
                 .block(l)
