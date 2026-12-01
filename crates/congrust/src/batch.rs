@@ -14,7 +14,7 @@ impl<'a> StructureSet<'a> {
         if n_atoms == 0 {
             return Err(Error::Empty);
         }
-        if coords.len() % n_atoms != 0 {
+        if !coords.len().is_multiple_of(n_atoms) {
             return Err(Error::ShapeMismatch {
                 expected: n_atoms,
                 found: coords.len() % n_atoms,

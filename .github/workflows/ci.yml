@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install maturin pytest numpy
+      - run: pip install maturin pytest
       - run: maturin build --release
-      - run: pip install --find-links target/wheels congrust
-      - run: pytest tests/python
+      - run: pip install "congrust[ase] @ file://$(ls $PWD/target/wheels/*.whl)"
+      - run: pytest tests/python -q -rs
