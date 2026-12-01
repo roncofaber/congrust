@@ -74,28 +74,28 @@ def test_settings_are_read_only():
         method.scale = 1.0
 
 
-def test_n_polish_setting(rng):
+def test_n_refine_peaks_setting(rng):
     reference = random_cluster(rng, N)
     moved = reference @ random_rotation(rng).T
-    off = make(n_polish=0).align(reference, moved).distance
+    off = make(n_refine_peaks=0).align(reference, moved).distance
     on = make().align(reference, moved).distance
     assert off < 1e-8 and abs(on - off) < 1e-8
-    assert make().n_polish == 1
+    assert make().n_refine_peaks == 1
     with pytest.raises(ValueError):
-        congrust.SphericalAlign(n_peaks=10, n_polish=11)
+        congrust.SphericalAlign(n_peaks=10, n_refine_peaks=11)
 
 
 def test_pickle_and_deepcopy_keep_settings_and_results(rng):
     reference = random_cluster(rng, N)
     moved = reference[rng.permutation(N)] @ random_rotation(rng).T
     groups = [list(range(6)), list(range(6, N))]
-    for method in (make(), make(groups=groups, n_polish=0, invert=False)):
+    for method in (make(), make(groups=groups, n_refine_peaks=0, invert=False)):
         expected = method.align(reference, moved)
         for clone in (pickle.loads(pickle.dumps(method)), copy.deepcopy(method)):
             assert (clone.scale, clone.lmax, clone.groups, clone.invert) == (
                 method.scale, method.lmax, method.groups, method.invert)
-            assert (clone.n_peaks, clone.n_polish, clone.max_iter) == (
-                method.n_peaks, method.n_polish, method.max_iter)
+            assert (clone.n_peaks, clone.n_refine_peaks, clone.max_iter) == (
+                method.n_peaks, method.n_refine_peaks, method.max_iter)
             got = clone.align(reference, moved)
             assert got.distance == expected.distance
             np.testing.assert_array_equal(got.rotation, expected.rotation)

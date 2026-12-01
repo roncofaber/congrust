@@ -10,18 +10,18 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 const MAX_LMAX: usize = 64;
-const POLISH_ITER: usize = 50;
-const POLISH_TOL: f64 = 1e-6;
+const PEAK_REFINE_ITER: usize = 50;
+const PEAK_REFINE_TOL: f64 = 1e-6;
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_polish` grid peaks are first improved by gradient ascent of the overlap, and every peak is then refined by alternating assignment and Kabsch fits.
+/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (gradient ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
 pub struct SphericalAlign {
     groups: Groups,
     scale: f64,
     lmax: usize,
     invert: bool,
     n_peaks: usize,
-    n_polish: usize,
+    n_refine_peaks: usize,
     max_iter: usize,
     grid: Arc<Grid>,
 }
@@ -45,7 +45,7 @@ impl SphericalAlign {
             lmax,
             invert: true,
             n_peaks: 10,
-            n_polish: 1,
+            n_refine_peaks: 1,
             max_iter: 50,
             grid: Arc::new(Grid::new(lmax)),
         })
@@ -59,7 +59,7 @@ impl SphericalAlign {
             lmax: self.lmax,
             invert: self.invert,
             n_peaks: self.n_peaks,
-            n_polish: self.n_polish,
+            n_refine_peaks: self.n_refine_peaks,
             max_iter: self.max_iter,
             grid: Arc::clone(&self.grid),
         }
@@ -67,10 +67,10 @@ impl SphericalAlign {
 
     /// Checks the settings that relate to each other; the builder methods accept them in any order, and alignment calls this first.
     pub fn validate(&self) -> Result<()> {
-        if self.n_polish > self.n_peaks {
+        if self.n_refine_peaks > self.n_peaks {
             return Err(Error::InvalidParameter(format!(
-                "n_polish must be at most n_peaks, got n_polish {} and n_peaks {}",
-                self.n_polish, self.n_peaks
+                "n_refine_peaks must be at most n_peaks, got n_refine_peaks {} and n_peaks {}",
+                self.n_refine_peaks, self.n_peaks
             )));
         }
         Ok(())
@@ -89,8 +89,8 @@ impl SphericalAlign {
         Ok(self)
     }
 
-    pub fn with_n_polish(mut self, n_polish: usize) -> Self {
-        self.n_polish = n_polish;
+    pub fn with_n_refine_peaks(mut self, n_refine_peaks: usize) -> Self {
+        self.n_refine_peaks = n_refine_peaks;
         self
     }
 
@@ -120,8 +120,8 @@ impl SphericalAlign {
         self.n_peaks
     }
 
-    pub fn n_polish(&self) -> usize {
-        self.n_polish
+    pub fn n_refine_peaks(&self) -> usize {
+        self.n_refine_peaks
     }
 
     pub fn max_iter(&self) -> usize {
@@ -158,7 +158,7 @@ fn exp_rotation(omega: [f64; 3]) -> [[f64; 3]; 3] {
 
 /// Gradient ascent of the direct overlap over rotations of `target` (scaled by `s`), starting at `start`; the first trial rotation turns by at most `max_step` radians.
 #[allow(clippy::too_many_arguments)]
-fn polish(
+fn refine_peak(
     reference: &[Point],
     target: &[Point],
     groups: &Groups,
@@ -177,10 +177,10 @@ fn polish(
     if first > 0.0 {
         t = t.min(max_step / first);
     }
-    for _ in 0..POLISH_ITER {
+    for _ in 0..PEAK_REFINE_ITER {
         let norm = gradient_norm(grad);
         let mut accepted = false;
-        while t * norm >= POLISH_TOL {
+        while t * norm >= PEAK_REFINE_TOL {
             let trial = matmul(&exp_rotation(grad.map(|g| t * g)), &rotation);
             rotate_into(rotated, &trial, s, target);
             let (v, g) = direct_overlap(reference, rotated, groups, scale);
@@ -314,13 +314,13 @@ impl Aligner for SphericalAlign {
             peaks(&ws.values, n, self.n_peaks, &mut ws.peaks);
             let s = if inverted { -1.0 } else { 1.0 };
             for k in 0..ws.peaks.len().max(1) {
-                let (start, polished) = match ws.peaks.get(k) {
-                    Some(&p) => (self.grid.rotation(p), k < self.n_polish),
+                let (start, refined) = match ws.peaks.get(k) {
+                    Some(&p) => (self.grid.rotation(p), k < self.n_refine_peaks),
                     None => (IDENTITY, false),
                 };
                 let mut candidates = [Some(start), None];
-                if polished {
-                    candidates[1] = Some(polish(
+                if refined {
+                    candidates[1] = Some(refine_peak(
                         &reference.centred,
                         &target.centred,
                         &self.groups,
@@ -511,7 +511,7 @@ mod tests {
             Err(Error::InvalidParameter(_))
         ));
         let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
-        assert!(ok.with_n_polish(11).validate().is_err());
+        assert!(ok.with_n_refine_peaks(11).validate().is_err());
         let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
         assert!(matches!(
             ok.with_max_iter(0),
@@ -520,17 +520,17 @@ mod tests {
     }
 
     #[test]
-    fn peak_and_polish_counts_may_be_set_in_any_order() {
+    fn peak_and_refine_counts_may_be_set_in_any_order() {
         let shape: Vec<Point> = (0..5)
             .map(|i| [i as f64, (i * i) as f64 * 0.1, 0.0])
             .collect();
         let build = || SphericalAlign::new(Groups::single(5), 1.0, 4).unwrap();
-        let either = build().with_n_polish(15).with_n_peaks(20).unwrap();
+        let either = build().with_n_refine_peaks(15).with_n_peaks(20).unwrap();
         assert!(either.validate().is_ok());
         assert!(either.align(&shape, &shape).is_ok());
-        let both = build().with_n_peaks(20).unwrap().with_n_polish(15);
+        let both = build().with_n_peaks(20).unwrap().with_n_refine_peaks(15);
         assert!(both.validate().is_ok());
-        let bad = build().with_n_polish(15);
+        let bad = build().with_n_refine_peaks(15);
         assert!(matches!(bad.validate(), Err(Error::InvalidParameter(_))));
         assert!(matches!(
             bad.align(&shape, &shape),
@@ -539,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn polish_increases_overlap() {
+    fn peak_refinement_increases_overlap() {
         for s in [1.0, -1.0] {
             let mut rng = ChaCha8Rng::seed_from_u64(33);
             let (reference, _) = centered(&random_cluster(&mut rng, 12));
@@ -554,7 +554,7 @@ mod tests {
             let mut rotated = Vec::new();
             rotate_into(&mut rotated, &start, s, &target);
             let (before, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
-            let polished = polish(
+            let refined = refine_peak(
                 &reference,
                 &target,
                 &groups,
@@ -564,10 +564,10 @@ mod tests {
                 0.5,
                 &mut rotated,
             );
-            rotate_into(&mut rotated, &polished, s, &target);
+            rotate_into(&mut rotated, &refined, s, &target);
             let (after, _) = direct_overlap(&reference, &rotated, &groups, 1.0);
             assert!(after > before);
-            let delta = matmul(&polished, &inv_truth);
+            let delta = matmul(&refined, &inv_truth);
             let angle = ((delta[0][0] + delta[1][1] + delta[2][2] - 1.0) / 2.0)
                 .clamp(-1.0, 1.0)
                 .acos();

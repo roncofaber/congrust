@@ -280,7 +280,7 @@ struct Spherical {
     #[pyo3(get)]
     n_peaks: usize,
     #[pyo3(get)]
-    n_polish: usize,
+    n_refine_peaks: usize,
     #[pyo3(get)]
     max_iter: usize,
     #[pyo3(get)]
@@ -292,7 +292,7 @@ struct Spherical {
 type SphericalSettings = (f64, usize, Option<Vec<Vec<u32>>>, bool, usize, usize, usize);
 
 fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error> {
-    let (scale, lmax, groups, invert, n_peaks, n_polish, max_iter) = settings;
+    let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter) = settings;
     let groups = match groups {
         None => Groups::single(1),
         Some(members) => {
@@ -302,7 +302,7 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
     };
     let method = SphericalAlign::new(groups, scale, lmax)?
         .with_n_peaks(n_peaks)?
-        .with_n_polish(n_polish)
+        .with_n_refine_peaks(n_refine_peaks)
         .with_max_iter(max_iter)?
         .with_invert(invert);
     method.validate()?;
@@ -325,7 +325,7 @@ impl Spherical {
 #[pymethods]
 impl Spherical {
     #[new]
-    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_polish, max_iter))]
+    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -334,7 +334,7 @@ impl Spherical {
         groups: Option<Vec<Vec<u32>>>,
         invert: bool,
         n_peaks: usize,
-        n_polish: usize,
+        n_refine_peaks: usize,
         max_iter: usize,
     ) -> PyResult<Self> {
         let settings = (
@@ -343,7 +343,7 @@ impl Spherical {
             groups.clone(),
             invert,
             n_peaks,
-            n_polish,
+            n_refine_peaks,
             max_iter,
         );
         let base = py
@@ -354,7 +354,7 @@ impl Spherical {
             lmax,
             invert,
             n_peaks,
-            n_polish,
+            n_refine_peaks,
             max_iter,
             groups,
             base: Arc::new(base),
