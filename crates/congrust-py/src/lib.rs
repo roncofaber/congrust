@@ -1,9 +1,11 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
+use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
 use congrust::blocks::{assignment, kabsch};
 use congrust::methods::AnyAligner;
 use congrust::{
-    Aligner, Alignment, BestOf, Error, FrameAlign, IterativeAlign, Point, SphericalAlign,
+    Aligner, Alignment, BestOf, Error, FrameAlign, IterativeAlign, MotifSearch, MotifWorkspace,
+    Point, SphericalAlign, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -688,6 +690,203 @@ method_api!(Best, {
     }
 });
 
+type Lattice = [[f64; 3]; 3];
+
+type SubArrays<'py> = (
+    f64,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    bool,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Option<Bound<'py, PyArray2<i32>>>,
+    bool,
+    u8,
+    i64,
+);
+
+fn sub_arrays<'py>(py: Python<'py>, a: SubAlignment) -> PyResult<SubArrays<'py>> {
+    let rotation: Vec<Vec<f64>> = a.rotation.iter().map(|row| row.to_vec()).collect();
+    let images = match &a.images {
+        None => None,
+        Some(images) => {
+            let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
+            Some(PyArray2::from_vec2(py, &rows).map_err(value_error)?)
+        }
+    };
+    Ok((
+        a.distance,
+        PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
+        PyArray1::from_slice(py, &a.translation),
+        PyArray1::from_slice(py, &a.matched_centroid),
+        a.inverted,
+        PyArray1::from_vec(py, a.permutation),
+        PyArray1::from_vec(py, a.unmatched),
+        images,
+        a.swapped,
+        a.source.code(),
+        a.source.rank().map_or(-1, i64::from),
+    ))
+}
+
+fn cell(lattice: Option<Lattice>) -> PyResult<Option<Cell>> {
+    lattice.map(Cell::new).transpose().map_err(core_error)
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Motif {
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    k_ref: usize,
+    #[pyo3(get)]
+    cutoff_factor: f64,
+    #[pyo3(get)]
+    n_frames: usize,
+    #[pyo3(get)]
+    n_per_centre: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    strict: bool,
+    method: MotifSearch,
+}
+
+#[pymethods]
+impl Motif {
+    #[new]
+    #[pyo3(signature = (invert, k_ref, cutoff_factor, n_frames, n_per_centre, max_iter, strict))]
+    fn new(
+        invert: bool,
+        k_ref: usize,
+        cutoff_factor: f64,
+        n_frames: usize,
+        n_per_centre: usize,
+        max_iter: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let method = MotifSearch::new()
+            .with_invert(invert)
+            .with_k_ref(k_ref)
+            .and_then(|m| m.with_cutoff_factor(cutoff_factor))
+            .and_then(|m| m.with_n_frames(n_frames))
+            .and_then(|m| m.with_n_per_centre(n_per_centre))
+            .and_then(|m| m.with_max_iter(max_iter))
+            .map_err(core_error)?
+            .with_strict(strict);
+        Ok(Motif {
+            invert,
+            k_ref,
+            cutoff_factor,
+            n_frames,
+            n_per_centre,
+            max_iter,
+            strict,
+            method,
+        })
+    }
+
+    #[pyo3(signature = (motif, motif_labels, structure, structure_labels, cell))]
+    fn align<'py>(
+        &self,
+        py: Python<'py>,
+        motif: PyReadonlyArray2<'py, f64>,
+        motif_labels: Vec<String>,
+        structure: PyReadonlyArray2<'py, f64>,
+        structure_labels: Vec<String>,
+        cell: Option<Lattice>,
+    ) -> PyResult<SubArrays<'py>> {
+        let (motif, structure) = (points(&motif)?, points(&structure)?);
+        let cell = self::cell(cell)?;
+        let result = py
+            .detach(|| {
+                self.method.align(
+                    motif,
+                    &motif_labels,
+                    structure,
+                    &structure_labels,
+                    cell.as_ref(),
+                    &mut MotifWorkspace::default(),
+                )
+            })
+            .map_err(core_error)?;
+        sub_arrays(py, result)
+    }
+
+    #[pyo3(signature = (motif, motif_labels, structure, structure_labels, cell, max_rmsd, top_k, max_overlap))]
+    #[allow(clippy::too_many_arguments)]
+    fn find_all<'py>(
+        &self,
+        py: Python<'py>,
+        motif: PyReadonlyArray2<'py, f64>,
+        motif_labels: Vec<String>,
+        structure: PyReadonlyArray2<'py, f64>,
+        structure_labels: Vec<String>,
+        cell: Option<Lattice>,
+        max_rmsd: Option<f64>,
+        top_k: Option<usize>,
+        max_overlap: f64,
+    ) -> PyResult<Vec<SubArrays<'py>>> {
+        let (motif, structure) = (points(&motif)?, points(&structure)?);
+        let cell = self::cell(cell)?;
+        let results = py
+            .detach(|| {
+                self.method.find_all(
+                    motif,
+                    &motif_labels,
+                    structure,
+                    &structure_labels,
+                    cell.as_ref(),
+                    max_rmsd,
+                    top_k,
+                    max_overlap,
+                    &mut MotifWorkspace::default(),
+                )
+            })
+            .map_err(core_error)?;
+        results.into_iter().map(|r| sub_arrays(py, r)).collect()
+    }
+
+    #[pyo3(signature = (motif, motif_labels, structures, structures_labels, cells, threads))]
+    #[allow(clippy::too_many_arguments)]
+    fn one_to_many<'py>(
+        &self,
+        py: Python<'py>,
+        motif: PyReadonlyArray2<'py, f64>,
+        motif_labels: Vec<String>,
+        structures: Vec<PyReadonlyArray2<'py, f64>>,
+        structures_labels: Vec<Vec<String>>,
+        cells: Vec<Option<Lattice>>,
+        threads: Option<usize>,
+    ) -> PyResult<Vec<SubArrays<'py>>> {
+        if structures_labels.len() != structures.len() || cells.len() != structures.len() {
+            return Err(value_error(
+                "structures, labels and cells must have the same length",
+            ));
+        }
+        let motif = points(&motif)?;
+        let cells = cells
+            .into_iter()
+            .map(cell)
+            .collect::<PyResult<Vec<Option<Cell>>>>()?;
+        let slices = structures
+            .iter()
+            .map(points)
+            .collect::<PyResult<Vec<&[Point]>>>()?;
+        let set: Vec<(&[Point], &[String], Option<&Cell>)> = slices
+            .iter()
+            .zip(&structures_labels)
+            .zip(&cells)
+            .map(|((&p, l), c)| (p, l.as_slice(), c.as_ref()))
+            .collect();
+        let results = py
+            .detach(|| self.method.one_to_many(motif, &motif_labels, &set, threads))
+            .map_err(core_error)?;
+        results.into_iter().map(|r| sub_arrays(py, r)).collect()
+    }
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -700,5 +899,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Spherical>()?;
     m.add_class::<Frame>()?;
     m.add_class::<Best>()?;
+    m.add_class::<Motif>()?;
     Ok(())
 }

@@ -69,6 +69,39 @@ class Frame:
         threads: int | None, distances_only: bool,
     ) -> _Batch: ...
 
+_Sub = tuple[
+    float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool,
+    NDArray[np.uint32], NDArray[np.uint32], NDArray[np.int32] | None, bool, int, int,
+]
+_Lattice = list[list[float]] | None
+
+class Motif:
+    invert: bool
+    k_ref: int
+    cutoff_factor: float
+    n_frames: int
+    n_per_centre: int
+    max_iter: int
+    strict: bool
+    def __init__(
+        self, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int,
+        n_per_centre: int, max_iter: int, strict: bool,
+    ) -> None: ...
+    def align(
+        self, motif: NDArray[np.float64], motif_labels: list[str],
+        structure: NDArray[np.float64], structure_labels: list[str], cell: _Lattice,
+    ) -> _Sub: ...
+    def find_all(
+        self, motif: NDArray[np.float64], motif_labels: list[str],
+        structure: NDArray[np.float64], structure_labels: list[str], cell: _Lattice,
+        max_rmsd: float | None, top_k: int | None, max_overlap: float,
+    ) -> list[_Sub]: ...
+    def one_to_many(
+        self, motif: NDArray[np.float64], motif_labels: list[str],
+        structures: list[NDArray[np.float64]], structures_labels: list[list[str]],
+        cells: list[_Lattice], threads: int | None,
+    ) -> list[_Sub]: ...
+
 class Best:
     def __init__(self, members: list[object]) -> None: ...
     def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...

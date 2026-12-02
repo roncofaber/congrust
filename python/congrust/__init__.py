@@ -16,8 +16,10 @@ __all__ = [
     "BestOf",
     "FrameAlign",
     "IterativeAlign",
+    "MotifSearch",
     "SOURCES",
     "SphericalAlign",
+    "SubAlignment",
     "groups_from_labels",
     "kabsch",
     "linear_assignment",
@@ -487,6 +489,252 @@ def linear_assignment(cost):
     rows_of_cols = _core.assign(np.ascontiguousarray(cost.T))
     order = np.argsort(rows_of_cols)
     return rows_of_cols[order], order.astype(np.int64)
+
+
+def _real(value, name):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number, got {value!r}") from None
+
+
+def _cell(cell):
+    if cell is None:
+        return None
+    try:
+        a = np.asarray(cell, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"cell must be numeric: {e}") from None
+    if a.shape == (3,):
+        a = np.diag(a)
+    if a.shape != (3, 3):
+        raise ValueError(f"cell must have shape (3, 3) or (3,), got {a.shape}")
+    return a.tolist()
+
+
+def _labels(symbols, n, name):
+    labels = []
+    try:
+        for s in symbols:
+            hash(s)
+            labels.append(str(s))
+    except TypeError:
+        raise ValueError(f"{name} must be a sequence of hashable labels") from None
+    if len(labels) != n:
+        raise ValueError(f"{name} has {len(labels)} labels for {n} atoms")
+    return labels
+
+
+def _label_pair(a, a_symbols, b, b_symbols, names):
+    if (a_symbols is None) != (b_symbols is None):
+        raise ValueError(f"{names[0]} and {names[1]} must both be given or both be None")
+    if a_symbols is None:
+        return ["0"] * len(a), ["0"] * len(b)
+    return _labels(a_symbols, len(a), names[0]), _labels(b_symbols, len(b), names[1])
+
+
+class SubAlignment:
+    """Result of matching a smaller structure (the motif) inside a larger one.
+
+    The smaller structure is the reference and the larger is moved onto it, whichever order the
+    arguments came in; `swapped` is true when the first argument was the larger one. With
+    `target_u` the target positions unwrapped around the winning centre (the raw positions for
+    a cluster) and `c = matched_centroid`, the aligned matched atoms are
+    `aligned[i] = s * rotation @ (target_u[permutation[i]] - c) + translation`, with `s = -1` if
+    `inverted` else 1 and `translation` the centroid of the motif.
+
+    `permutation` holds, for every motif atom, the index of its match in the larger structure;
+    `unmatched` lists the other atoms of the larger structure. `images` is `None` for a
+    cluster, else an integer array of shape `(n_motif, 3)` with the lattice shift of each matched
+    atom. `source` and `source_rank` are as in `Alignment`; `fallback` marks a poor start.
+    """
+
+    __slots__ = (
+        "distance", "rotation", "translation", "matched_centroid", "inverted", "permutation",
+        "unmatched", "images", "swapped", "source", "source_rank",
+    )
+
+    def __init__(self, distance, rotation, translation, matched_centroid, inverted, permutation,
+                 unmatched, images, swapped, source="direct", source_rank=-1):
+        self.distance = distance
+        self.rotation = rotation
+        self.translation = translation
+        self.matched_centroid = matched_centroid
+        self.inverted = inverted
+        self.permutation = permutation
+        self.unmatched = unmatched
+        self.images = images
+        self.swapped = swapped
+        self.source = source
+        self.source_rank = source_rank
+
+    @property
+    def rmsd(self) -> float:
+        return self.distance / np.sqrt(len(self.permutation))
+
+    def _transform(self, points):
+        sign = -1.0 if self.inverted else 1.0
+        return sign * ((points - self.matched_centroid) @ self.rotation.T) + self.translation
+
+    def apply(self, structure) -> np.ndarray:
+        """Moves every atom of the larger structure; not available for periodic matches."""
+        if self.images is not None:
+            raise ValueError("apply is not defined for a periodic match, use matched_positions")
+        return self._transform(_points(structure, "structure"))
+
+    def matched_positions(self, structure, cell=None) -> np.ndarray:
+        """The aligned matched atoms in motif order, unwrapped when the match is periodic."""
+        structure = _points(structure, "structure")
+        if len(self.permutation) and self.permutation.max() >= len(structure):
+            raise ValueError(
+                f"structure has {len(structure)} atoms but the match uses index "
+                f"{self.permutation.max()}"
+            )
+        picked = structure[self.permutation]
+        if self.images is not None:
+            lattice = _cell(cell)
+            if lattice is None:
+                raise ValueError("a periodic match needs the cell to unwrap its atoms")
+            picked = picked + self.images @ np.asarray(lattice)
+        return self._transform(picked)
+
+    def __repr__(self):
+        return (f"SubAlignment(distance={self.distance:.6g}, inverted={self.inverted}, "
+                f"swapped={self.swapped})")
+
+
+def _sub_alignment(raw) -> SubAlignment:
+    (distance, rotation, translation, centroid, inverted, permutation, unmatched, images,
+     swapped, source, source_rank) = raw
+    return SubAlignment(
+        distance, rotation, translation, centroid, inverted,
+        permutation.astype(np.int64), unmatched.astype(np.int64), images, swapped,
+        SOURCES[source], source_rank,
+    )
+
+
+class MotifSearch:
+    """Finds a smaller structure (the motif) inside a larger one, a cluster or a periodic box.
+
+    The smaller of the two structures is the motif, whichever is passed first. Atoms are paired
+    by label (`symbols`, any hashable values converted with `str`; `None` gives every atom the
+    same label, and both structures must then be unlabelled): the motif may use a subset of the
+    atoms of each label of the larger structure, target atoms with labels absent from the
+    motif are never matched, and a motif label missing from the larger structure, or with more
+    atoms than it has, raises `ValueError`.
+
+    Candidate centres are atoms of the larger structure carrying the label of the motif atom
+    nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
+    that atom are matched to frames around each centre within `cutoff_factor` times the largest
+    distance of a motif atom from it (at least 1), the best `n_frames` are refined by rectangular
+    assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
+    `find_all` refines the best `n_per_centre` distinct candidates of each centre. If no
+    centre yields a candidate the method falls back to principal-axis starts reported as source
+    `fallback`, or with `strict=True` raises `ValueError`.
+
+    A `cell` is a (3, 3) array of lattice rows or a length-3 diagonal and belongs to the larger
+    structure. The extraction radius must not exceed half the shortest perpendicular width of the
+    cell, otherwise `ValueError` names the supercell needed. Settings are fixed at construction.
+    Arrays are read without holding the GIL, so they must not be modified from another thread
+    while a call runs.
+    """
+
+    def __init__(self, invert: bool = True, k_ref: int = 4, cutoff_factor: float = 1.2,
+                 n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
+                 strict: bool = False):
+        self._core = _core.Motif(
+            bool(invert), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
+            _count(n_frames, "n_frames", 1), _count(n_per_centre, "n_per_centre", 1),
+            _count(max_iter, "max_iter", 1), bool(strict),
+        )
+
+    def __reduce__(self):
+        return (MotifSearch, (
+            self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.n_per_centre,
+            self.max_iter, self.strict,
+        ))
+
+    invert = property(lambda self: self._core.invert)
+    k_ref = property(lambda self: self._core.k_ref)
+    cutoff_factor = property(lambda self: self._core.cutoff_factor)
+    n_frames = property(lambda self: self._core.n_frames)
+    n_per_centre = property(lambda self: self._core.n_per_centre)
+    max_iter = property(lambda self: self._core.max_iter)
+    strict = property(lambda self: self._core.strict)
+
+    def align(self, motif, structure, motif_symbols=None, structure_symbols=None,
+              cell=None) -> SubAlignment:
+        """The best match of the smaller of `motif` and `structure` inside the larger."""
+        motif = _points(motif, "motif")
+        structure = _points(structure, "structure")
+        labels = _label_pair(
+            motif, motif_symbols, structure, structure_symbols,
+            ("motif_symbols", "structure_symbols"),
+        )
+        return _sub_alignment(self._core.align(motif, labels[0], structure, labels[1], _cell(cell)))
+
+    def find_all(self, motif, structure, motif_symbols=None, structure_symbols=None, cell=None,
+                 max_rmsd=None, top_k=None, max_overlap=0.5) -> list[SubAlignment]:
+        """Every distinct occurrence of the smaller structure in the larger, best first.
+
+        Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
+        rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
+        atoms with a better one already kept. When no frame candidate exists the single
+        fallback result is returned (subject to the filters).
+        """
+        motif = _points(motif, "motif")
+        structure = _points(structure, "structure")
+        labels = _label_pair(
+            motif, motif_symbols, structure, structure_symbols,
+            ("motif_symbols", "structure_symbols"),
+        )
+        raw = self._core.find_all(
+            motif, labels[0], structure, labels[1], _cell(cell),
+            None if max_rmsd is None else _real(max_rmsd, "max_rmsd"),
+            None if top_k is None else _count(top_k, "top_k", 1),
+            _real(max_overlap, "max_overlap"),
+        )
+        return [_sub_alignment(r) for r in raw]
+
+    def one_to_many(self, motif, structures, motif_symbols=None, structures_symbols=None,
+                    cells=None, threads=None) -> list[SubAlignment]:
+        """`align` of one motif against each structure of a list of arrays of any sizes.
+
+        `structures_symbols` and `cells` are lists with one entry per structure (`cells`
+        entries may be `None`). Each structure must be at least as large as the motif. Results
+        are in input order and do not depend on `threads`; the first failing structure raises.
+        """
+        motif = _points(motif, "motif")
+        structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
+        if (motif_symbols is None) != (structures_symbols is None):
+            raise ValueError(
+                "motif_symbols and structures_symbols must both be given or both be None"
+            )
+        if structures_symbols is None:
+            motif_labels = ["0"] * len(motif)
+            labels = [["0"] * len(s) for s in structures]
+        else:
+            structures_symbols = list(structures_symbols)
+            if len(structures_symbols) != len(structures):
+                raise ValueError(
+                    f"structures_symbols has {len(structures_symbols)} entries for "
+                    f"{len(structures)} structures"
+                )
+            motif_labels = _labels(motif_symbols, len(motif), "motif_symbols")
+            labels = [
+                _labels(sym, len(s), f"structures_symbols[{i}]")
+                for i, (sym, s) in enumerate(zip(structures_symbols, structures))
+            ]
+        if cells is None:
+            lattices = [None] * len(structures)
+        else:
+            lattices = [_cell(c) for c in cells]
+            if len(lattices) != len(structures):
+                raise ValueError(f"cells has {len(lattices)} entries for {len(structures)} structures")
+        raw = self._core.one_to_many(
+            motif, motif_labels, structures, labels, lattices, _threads(threads),
+        )
+        return [_sub_alignment(r) for r in raw]
 
 
 def groups_from_labels(labels) -> list[np.ndarray]:

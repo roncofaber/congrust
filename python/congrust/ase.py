@@ -6,7 +6,7 @@ import numpy as np
 
 from . import groups_from_labels
 
-__all__ = ["groups_by_element", "positions"]
+__all__ = ["groups_by_element", "motif_inputs", "positions"]
 
 
 def positions(atoms_or_list) -> np.ndarray:
@@ -19,3 +19,19 @@ def positions(atoms_or_list) -> np.ndarray:
 def groups_by_element(atoms) -> list[np.ndarray]:
     """Index groups of atoms sharing a chemical symbol, ordered by first appearance."""
     return groups_from_labels(atoms.get_chemical_symbols())
+
+
+def motif_inputs(atoms):
+    """`(positions, symbols, cell)` of an `Atoms` for `MotifSearch`; `cell` is `None` without periodicity."""
+    pbc = np.asarray(atoms.get_pbc())
+    if not pbc.any():
+        cell = None
+    elif pbc.all():
+        cell = np.asarray(atoms.get_cell()[:], dtype=np.float64)
+    else:
+        raise ValueError("partially periodic structures are not supported")
+    return (
+        np.asarray(atoms.get_positions(), dtype=np.float64),
+        list(atoms.get_chemical_symbols()),
+        cell,
+    )
