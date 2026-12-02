@@ -4,7 +4,7 @@ use std::hash::Hash;
 
 use crate::alignment::Source;
 use crate::blocks::cell::Cell;
-use crate::blocks::clique::{maximal_cliques_desc, Graph, Prune, SearchOutcome};
+use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
 use crate::blocks::geometry::{centered, centroid, check_finite, check_magnitude};
@@ -355,7 +355,27 @@ impl CommonSearch {
         let (found, upper_bound) = match self.method {
             CommonMethod::Frames => (run.search(ws)?, None),
             CommonMethod::Exact => match run.exact(ws)? {
-                Exact::Done { found, upper_bound } => (found.map(|f| *f), Some(upper_bound)),
+                Exact::Done { found, upper_bound } => {
+                    let mut found = found.map(|f| *f);
+                    if found.as_ref().map_or(0, |f| f.fit.pairs.len()) < upper_bound {
+                        let frames = match run.search(ws) {
+                            Ok(frames) => frames,
+                            Err(Error::Degenerate(_)) => None,
+                            Err(e) => return Err(e),
+                        };
+                        if let Some(frames) = frames {
+                            let better = found.as_ref().is_none_or(|held| {
+                                frames.fit.pairs.len() > held.fit.pairs.len()
+                                    || (frames.fit.pairs.len() == held.fit.pairs.len()
+                                        && frames.fit.distance < held.fit.distance)
+                            });
+                            if better {
+                                found = Some(frames);
+                            }
+                        }
+                    }
+                    (found, Some(upper_bound))
+                }
                 Exact::Limit(name) if self.strict => {
                     return Err(Error::InvalidParameter(format!(
                         "the exact search reached {name}; raise it or set strict to false for the frames result"
@@ -493,15 +513,29 @@ impl<'a> Run<'a> {
             }
         }
         let slack = 2.0 * self.cfg.tolerance;
+        let pairwise = |points: &[Point]| -> Vec<f64> {
+            let n = points.len();
+            let mut d = vec![0.0; n * n];
+            for p in 0..n {
+                for q in p + 1..n {
+                    let v = norm(sub(points[p], points[q]));
+                    d[p * n + q] = v;
+                    d[q * n + p] = v;
+                }
+            }
+            d
+        };
+        let (d_ref, d_target) = (pairwise(&self.reference), pairwise(&self.target));
+        let (n_ref, n_target) = (self.reference.len(), self.target.len());
         let mut graph = Graph::new(n_nodes);
         for (u, &(i, j)) in nodes.iter().enumerate() {
             for (v, &(i2, j2)) in nodes.iter().enumerate().skip(u + 1) {
                 if i == i2 || j == j2 {
                     continue;
                 }
-                let d_ref = norm(sub(self.reference[i as usize], self.reference[i2 as usize]));
-                let d_target = norm(sub(self.target[j as usize], self.target[j2 as usize]));
-                if (d_ref - d_target).abs() <= slack {
+                let a = d_ref[i as usize * n_ref + i2 as usize];
+                let b = d_target[j as usize * n_target + j2 as usize];
+                if (a - b).abs() <= slack {
                     graph.add_edge(u, v);
                 }
             }
@@ -518,7 +552,7 @@ impl<'a> Run<'a> {
         let mut best: Option<(CommonFit, u32, Point)> = None;
         let mut visited = 0u32;
         let mut a_rel = Vec::with_capacity(self.reference.len());
-        let outcome = maximal_cliques_desc(
+        let outcome = search_cliques(
             &graph,
             self.cfg.min_matched - 1,
             self.cfg.max_expansions,
@@ -537,7 +571,7 @@ impl<'a> Run<'a> {
                 a_rel.clear();
                 a_rel.extend(self.reference.iter().map(|&p| sub(p, a_centroid)));
                 let rank = visited;
-                visited += 1;
+                visited = visited.saturating_add(1);
                 for &inverted in orientations {
                     let (start, _) = fit_centered(&a_centred, &b_centred, inverted);
                     let fit = iterate(
@@ -1491,6 +1525,23 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn exact_falls_back_to_frames_when_uncertified() {
+        let mut uncertified = 0;
+        for seed in 0..10u64 {
+            let case = planted(seed, 2, 2, seed % 2 == 0);
+            let frames = align(&search(), &case.a, &case.la, &case.b, &case.lb).unwrap();
+            let r = align(&exact(), &case.a, &case.la, &case.b, &case.lb).unwrap();
+            assert!(r.exact_completed, "seed {seed}");
+            assert!(r.n_matched() >= frames.n_matched(), "seed {seed}");
+            if !r.certified() {
+                uncertified += 1;
+                assert!(r.upper_bound.unwrap() > r.n_matched(), "seed {seed}");
+            }
+        }
+        assert!(uncertified > 0);
     }
 
     #[test]

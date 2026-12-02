@@ -76,8 +76,8 @@ struct Search<'a, F> {
     clique: Vec<usize>,
 }
 
-/// Visits cliques larger than `bound` by branch and bound with greedy colouring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the colouring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. At most `max_expansions` branch nodes are expanded.
-pub fn maximal_cliques_desc<F>(
+/// Visits cliques larger than `bound`, not in size order, by branch and bound with greedy colouring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the colouring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. At most `max_expansions` branch nodes are expanded.
+pub fn search_cliques<F>(
     graph: &Graph,
     bound: usize,
     max_expansions: usize,
@@ -255,7 +255,7 @@ mod tests {
             let omega = maximal.iter().map(Vec::len).max().unwrap();
 
             let mut seen = Vec::new();
-            let outcome = maximal_cliques_desc(&g, 0, usize::MAX, |c| {
+            let outcome = search_cliques(&g, 0, usize::MAX, |c| {
                 assert!(is_clique(&g, c), "seed {seed}");
                 seen.push(c.to_vec());
                 Ok(Prune::Keep)
@@ -271,7 +271,7 @@ mod tests {
             }
 
             let mut sizes = Vec::new();
-            let outcome = maximal_cliques_desc(&g, 0, usize::MAX, |c| {
+            let outcome = search_cliques(&g, 0, usize::MAX, |c| {
                 sizes.push(c.len());
                 Ok(Prune::AtMost(c.len()))
             })
@@ -287,7 +287,7 @@ mod tests {
             );
             assert_eq!(sizes.last(), Some(&omega), "seed {seed}");
 
-            let again = maximal_cliques_desc(&g, omega, usize::MAX, |_| panic!("seed {seed}"));
+            let again = search_cliques(&g, omega, usize::MAX, |_| panic!("seed {seed}"));
             assert_eq!(again.unwrap(), SearchOutcome::Complete { largest: 0 });
         }
     }
@@ -302,7 +302,7 @@ mod tests {
                 }
             }
         }
-        let outcome = maximal_cliques_desc(&g, 0, 2, |_| Ok(Prune::Keep)).unwrap();
+        let outcome = search_cliques(&g, 0, 2, |_| Ok(Prune::Keep)).unwrap();
         assert_eq!(outcome, SearchOutcome::Incomplete);
     }
 }
