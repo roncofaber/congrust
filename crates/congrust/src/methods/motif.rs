@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use rayon::prelude::*;
+
 use crate::alignment::Source;
+use crate::batch::in_pool;
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
@@ -166,6 +169,7 @@ struct Candidate {
 }
 
 struct Found {
+    centre: usize,
     distance: f64,
     rotation: Rotation,
     inverted: bool,
@@ -265,6 +269,139 @@ impl MotifSearch {
         cell_b: Option<&Cell>,
         ws: &mut MotifWorkspace,
     ) -> Result<SubAlignment> {
+        self.with_run(a, a_labels, b, b_labels, cell_b, |run, swapped| {
+            let mut widen = false;
+            let mut candidates = run.collect(false, false, ws)?;
+            if candidates.is_empty() {
+                widen = true;
+                candidates = run.collect(true, false, ws)?;
+            }
+            let found = if candidates.is_empty() {
+                run.no_candidates(ws)?
+            } else {
+                run.refine(&candidates, widen, ws)?
+            };
+            Ok(run.finish(found, swapped))
+        })
+    }
+
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_all<L: Eq + Hash + Clone>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        b: &[Point],
+        b_labels: &[L],
+        cell_b: Option<&Cell>,
+        max_rmsd: Option<f64>,
+        top_k: Option<usize>,
+        max_overlap: f64,
+        ws: &mut MotifWorkspace,
+    ) -> Result<Vec<SubAlignment>> {
+        if max_rmsd.is_none() && top_k.is_none() {
+            return Err(Error::InvalidParameter(
+                "find_all needs max_rmsd or top_k".into(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&max_overlap) {
+            return Err(Error::InvalidParameter(format!(
+                "max_overlap must lie in [0, 1], got {max_overlap}"
+            )));
+        }
+        if max_rmsd.is_some_and(|r| r.is_nan() || r < 0.0) {
+            return Err(Error::InvalidParameter(
+                "max_rmsd must be a non-negative number".into(),
+            ));
+        }
+        self.with_run(a, a_labels, b, b_labels, cell_b, |run, swapped| {
+            let mut widen = false;
+            let mut candidates = run.collect(false, true, ws)?;
+            if candidates.is_empty() {
+                widen = true;
+                candidates = run.collect(true, true, ws)?;
+            }
+            let mut found: Vec<Found> = Vec::new();
+            if candidates.is_empty() {
+                found.push(run.no_candidates(ws)?);
+            } else {
+                let mut rank = 0;
+                for (k, c) in candidates.iter().enumerate() {
+                    if k > 0 && candidates[k - 1].centre != c.centre {
+                        rank = 0;
+                    }
+                    found.push(run.refine_one(c, rank, widen, ws)?);
+                    rank += 1;
+                }
+            }
+            found.sort_by(|x, y| {
+                x.distance
+                    .total_cmp(&y.distance)
+                    .then(x.centre.cmp(&y.centre))
+                    .then(x.rank().cmp(&y.rank()))
+            });
+            let n_m = run.motif.centred.len();
+            let limit = max_overlap * n_m as f64;
+            let mut kept: Vec<(Found, Vec<u32>)> = Vec::new();
+            for f in found {
+                let mut atoms = f.permutation.clone();
+                atoms.sort_unstable();
+                let distinct = kept
+                    .iter()
+                    .all(|(_, other)| sorted_overlap(&atoms, other) as f64 <= limit);
+                if distinct {
+                    kept.push((f, atoms));
+                }
+            }
+            let max_distance = max_rmsd.map(|r| r * (n_m as f64).sqrt());
+            let mut out: Vec<SubAlignment> = kept
+                .into_iter()
+                .filter(|(f, _)| max_distance.is_none_or(|m| f.distance <= m))
+                .map(|(f, _)| run.finish(f, swapped))
+                .collect();
+            if let Some(k) = top_k {
+                out.truncate(k);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Runs `align` of one motif against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; the error of the first failing structure is returned.
+    pub fn one_to_many<L: Eq + Hash + Clone + Sync>(
+        &self,
+        motif: &[Point],
+        motif_labels: &[L],
+        structures: &[(&[Point], &[L], Option<&Cell>)],
+        threads: Option<usize>,
+    ) -> Result<Vec<SubAlignment>> {
+        let mut slots: Vec<Option<Result<SubAlignment>>> =
+            (0..structures.len()).map(|_| None).collect();
+        in_pool(threads, || {
+            slots
+                .par_iter_mut()
+                .zip(structures.par_iter())
+                .for_each_init(
+                    MotifWorkspace::default,
+                    |ws, (slot, &(points, labels, cell))| {
+                        *slot = Some(self.align(motif, motif_labels, points, labels, cell, ws));
+                    },
+                );
+        })?;
+        slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Err(Error::Empty)))
+            .collect()
+    }
+
+    fn with_run<L: Eq + Hash + Clone, T>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        b: &[Point],
+        b_labels: &[L],
+        cell_b: Option<&Cell>,
+        f: impl FnOnce(&Run<'_, L>, bool) -> Result<T>,
+    ) -> Result<T> {
         for (points, labels) in [(a, a_labels), (b, b_labels)] {
             if points.len() != labels.len() {
                 return Err(Error::ShapeMismatch {
@@ -310,41 +447,62 @@ impl MotifSearch {
             cell: cell_b,
         };
 
-        let mut widen = false;
-        let mut candidates = run.collect(false, ws)?;
-        if candidates.is_empty() {
-            widen = true;
-            candidates = run.collect(true, ws)?;
-        }
-        let found = if candidates.is_empty() {
-            if self.strict {
-                return Err(Error::Degenerate(run.no_candidates_cause().into()));
-            }
-            run.fallback(ws)?
-        } else {
-            run.refine(&candidates, widen, ws)?
-        };
+        f(&run, swapped)
+    }
+}
 
-        let mut unmatched: Vec<u32> = (0..points.len() as u32).collect();
+impl Found {
+    fn rank(&self) -> u32 {
+        match self.source {
+            Source::Frame { rank } => rank,
+            _ => 0,
+        }
+    }
+}
+
+fn sorted_overlap(a: &[u32], b: &[u32]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                n += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    n
+}
+
+impl<L: Eq + Hash + Clone> Run<'_, L> {
+    fn finish(&self, found: Found, swapped: bool) -> SubAlignment {
+        let mut unmatched: Vec<u32> = (0..self.points.len() as u32).collect();
         let mut matched = found.permutation.clone();
         matched.sort_unstable();
         unmatched.retain(|j| matched.binary_search(j).is_err());
-        Ok(SubAlignment {
+        SubAlignment {
             distance: found.distance,
             rotation: found.rotation,
             inverted: found.inverted,
-            translation: run.motif.centroid,
+            translation: self.motif.centroid,
             matched_centroid: found.matched_centroid,
             permutation: found.permutation,
             unmatched,
             images: found.images,
             swapped,
             source: found.source,
-        })
+        }
     }
-}
 
-impl<L: Eq + Hash + Clone> Run<'_, L> {
+    fn no_candidates(&self, ws: &mut MotifWorkspace) -> Result<Found> {
+        if self.cfg.strict {
+            return Err(Error::Degenerate(self.no_candidates_cause().into()));
+        }
+        self.fallback(ws)
+    }
+
     /// Fills `env` with the atoms around `centre` and returns the paired motif and environment groups, or `None` when the environment lacks atoms of a motif label. Widened environments keep only the `n_m` atoms nearest the centre for each motif label.
     fn environment(
         &self,
@@ -407,8 +565,20 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
     }
 
     /// Frame candidates of every target atom with the central label, best `n_frames` overall ordered by score, then centre index, then generation order.
-    fn collect(&self, widen: bool, ws: &mut MotifWorkspace) -> Result<Vec<Candidate>> {
+    /// With `per_centre`, each centre instead keeps its own best `n_per_centre` candidates, listed by centre.
+    fn collect(
+        &self,
+        widen: bool,
+        per_centre: bool,
+        ws: &mut MotifWorkspace,
+    ) -> Result<Vec<Candidate>> {
         let mut top: Vec<Candidate> = Vec::new();
+        let mut kept: Vec<Candidate> = Vec::new();
+        let cap = if per_centre {
+            self.cfg.n_per_centre
+        } else {
+            self.cfg.n_frames
+        };
         for centre in 0..self.points.len() {
             if self.labels[centre] != *self.central_label {
                 continue;
@@ -418,9 +588,12 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
             else {
                 continue;
             };
-            self.score_environment(centre, &reference_groups, &env_groups, ws, &mut top)?;
+            self.score_environment(centre, &reference_groups, &env_groups, cap, ws, &mut top)?;
+            if per_centre {
+                kept.append(&mut top);
+            }
         }
-        Ok(top)
+        Ok(if per_centre { kept } else { top })
     }
 
     fn score_environment(
@@ -428,6 +601,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
         centre: usize,
         reference_groups: &Groups,
         env_groups: &Groups,
+        cap: usize,
         ws: &mut MotifWorkspace,
         top: &mut Vec<Candidate>,
     ) -> Result<()> {
@@ -494,7 +668,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
                             cshda_ws,
                         )?;
                         let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
-                        if at < self.cfg.n_frames {
+                        if at < cap {
                             top.insert(
                                 at,
                                 Candidate {
@@ -504,7 +678,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
                                     inverted,
                                 },
                             );
-                            top.truncate(self.cfg.n_frames);
+                            top.truncate(cap);
                         }
                     }
                 }
@@ -538,6 +712,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
     ) -> Found {
         let positions: Vec<Point> = local.iter().map(|&l| env.positions[l as usize]).collect();
         Found {
+            centre: env.indices[0] as usize,
             distance,
             rotation,
             inverted,
@@ -559,46 +734,57 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
     ) -> Result<Found> {
         let mut best: Option<Found> = None;
         for (rank, c) in candidates.iter().enumerate() {
-            let Some((reference_groups, env_groups)) =
-                self.environment(c.centre, widen, &mut ws.env)?
-            else {
-                return Err(Error::Degenerate(
-                    "a scored environment lost atoms of a motif label".into(),
-                ));
-            };
-            relative_to_centre(&ws.env, &mut ws.relative);
-            let s = if c.inverted { -1.0 } else { 1.0 };
-            rotate_into(&mut ws.moved, &c.rotation, s, &ws.relative);
-            for p in ws.moved.iter_mut() {
-                *p = [
-                    p[0] + self.motif.offset[0],
-                    p[1] + self.motif.offset[1],
-                    p[2] + self.motif.offset[2],
-                ];
-            }
-            let fit = iterate_sub_about(
-                &self.motif.centred,
-                &ws.moved,
-                &reference_groups,
-                &env_groups,
-                IDENTITY,
-                false,
-                Some([0.0; 3]),
-                self.cfg.max_iter,
-                &mut ws.sub,
-            )?;
-            if best.as_ref().is_none_or(|b| fit.distance < b.distance) {
-                best = Some(self.found(
-                    &ws.env,
-                    &fit.permutation,
-                    fit.distance,
-                    matmul(&fit.rotation, &c.rotation),
-                    c.inverted,
-                    Source::Frame { rank: rank as u32 },
-                ));
+            let found = self.refine_one(c, rank as u32, widen, ws)?;
+            if best.as_ref().is_none_or(|b| found.distance < b.distance) {
+                best = Some(found);
             }
         }
         best.ok_or_else(|| Error::Degenerate("no candidate could be refined".into()))
+    }
+
+    fn refine_one(
+        &self,
+        c: &Candidate,
+        rank: u32,
+        widen: bool,
+        ws: &mut MotifWorkspace,
+    ) -> Result<Found> {
+        let Some((reference_groups, env_groups)) =
+            self.environment(c.centre, widen, &mut ws.env)?
+        else {
+            return Err(Error::Degenerate(
+                "a scored environment lost atoms of a motif label".into(),
+            ));
+        };
+        relative_to_centre(&ws.env, &mut ws.relative);
+        let s = if c.inverted { -1.0 } else { 1.0 };
+        rotate_into(&mut ws.moved, &c.rotation, s, &ws.relative);
+        for p in ws.moved.iter_mut() {
+            *p = [
+                p[0] + self.motif.offset[0],
+                p[1] + self.motif.offset[1],
+                p[2] + self.motif.offset[2],
+            ];
+        }
+        let fit = iterate_sub_about(
+            &self.motif.centred,
+            &ws.moved,
+            &reference_groups,
+            &env_groups,
+            IDENTITY,
+            false,
+            Some([0.0; 3]),
+            self.cfg.max_iter,
+            &mut ws.sub,
+        )?;
+        Ok(self.found(
+            &ws.env,
+            &fit.permutation,
+            fit.distance,
+            matmul(&fit.rotation, &c.rotation),
+            c.inverted,
+            Source::Frame { rank },
+        ))
     }
 
     /// Principal-axes starts of the motif against the widened environment of every centre.
@@ -1133,5 +1319,158 @@ mod tests {
             ),
             (true, 4, 1.2, 8, 3, 50, false)
         );
+    }
+
+    #[test]
+    fn find_all_recovers_three_planted_copies() {
+        let mut rng = ChaCha8Rng::seed_from_u64(601);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let mut target = Vec::new();
+        let mut tl = Vec::new();
+        for shift in [[0.0; 3], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0]] {
+            target.extend(transform(&motif, &random_rotation(&mut rng), 1.0, shift));
+            tl.extend(ml.iter().copied());
+            for (p, l) in far_atoms(&mut rng, 32, shift, b"ABC") {
+                target.push(p);
+                tl.push(l);
+            }
+        }
+        assert_eq!(target.len(), 120);
+        let found = MotifSearch::new()
+            .find_all(
+                &motif,
+                &ml,
+                &target,
+                &tl,
+                None,
+                Some(1e-6),
+                None,
+                0.5,
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap();
+        let mut got: Vec<Vec<u32>> = found.iter().map(|f| f.permutation.clone()).collect();
+        got.sort();
+        let expected: Vec<Vec<u32>> = (0..3u32).map(|c| (c * 40..c * 40 + 8).collect()).collect();
+        assert_eq!(got, expected);
+        assert!(found.windows(2).all(|w| w[0].distance <= w[1].distance));
+    }
+
+    #[test]
+    fn find_all_symmetric_partial_motif_shares_centre() {
+        let motif: Vec<Point> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let mut target = vec![[0.0; 3]];
+        for axis in 0..3 {
+            for sign in [1.0, -1.0] {
+                let mut p = [0.0; 3];
+                p[axis] = sign;
+                target.push(p);
+            }
+        }
+        let (ml, tl) = (vec![b'A'; 4], vec![b'A'; 7]);
+        let found = MotifSearch::new()
+            .with_n_per_centre(100)
+            .unwrap()
+            .find_all(
+                &motif,
+                &ml,
+                &target,
+                &tl,
+                None,
+                Some(1e-6),
+                None,
+                0.75,
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap();
+        let mut sets: Vec<Vec<u32>> = found
+            .iter()
+            .map(|f| {
+                let mut s = f.permutation.clone();
+                s.sort_unstable();
+                s
+            })
+            .collect();
+        sets.sort();
+        sets.dedup();
+        assert_eq!(found.len(), 8);
+        assert_eq!(sets.len(), 8);
+        assert!(sets.iter().all(|s| s[0] == 0));
+    }
+
+    #[test]
+    fn find_all_requires_a_filter() {
+        let motif: Vec<Point> = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let ml = vec![b'A'; 3];
+        let target = motif.clone();
+        let call = |max_rmsd, top_k, overlap| {
+            MotifSearch::new().find_all(
+                &motif,
+                &ml,
+                &target,
+                &ml,
+                None,
+                max_rmsd,
+                top_k,
+                overlap,
+                &mut MotifWorkspace::default(),
+            )
+        };
+        assert!(matches!(
+            call(None, None, 0.5),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            call(None, Some(1), 1.5),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert_eq!(call(None, Some(1), 0.5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_to_many_is_thread_independent() {
+        let mut rng = ChaCha8Rng::seed_from_u64(602);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let cell = Cell::new([[14.0, 0.0, 0.0], [0.0, 14.0, 0.0], [0.0, 0.0, 14.0]]).unwrap();
+        let mut owned: Vec<(Vec<Point>, Vec<u8>)> = Vec::new();
+        for (k, n_others) in [10, 40, 25, 60, 15].into_iter().enumerate() {
+            let others = far_atoms(&mut rng, n_others, [0.0; 3], b"ABC");
+            let (mut t, l, _) = plant(&mut rng, &motif, &ml, others, 1.0, [0.0; 3]);
+            if k == 2 {
+                t.iter_mut().for_each(|p| *p = wrap(&cell, *p));
+            }
+            owned.push((t, l));
+        }
+        let structures: Vec<(&[Point], &[u8], Option<&Cell>)> = owned
+            .iter()
+            .enumerate()
+            .map(|(k, (t, l))| (t.as_slice(), l.as_slice(), (k == 2).then_some(&cell)))
+            .collect();
+        let search = MotifSearch::new();
+        let one = search
+            .one_to_many(&motif, &ml, &structures, Some(1))
+            .unwrap();
+        let four = search
+            .one_to_many(&motif, &ml, &structures, Some(4))
+            .unwrap();
+        let default = search.one_to_many(&motif, &ml, &structures, None).unwrap();
+        assert_eq!(one, four);
+        assert_eq!(one, default);
+        assert!(one[2].images.is_some() && one[0].images.is_none());
+        for (r, &(t, l, c)) in one.iter().zip(&structures) {
+            let single = search
+                .align(&motif, &ml, t, l, c, &mut MotifWorkspace::default())
+                .unwrap();
+            assert_eq!(*r, single);
+        }
+        let only_a = vec![b'A'; owned[3].0.len()];
+        let mut bad = structures.clone();
+        bad[3].1 = &only_a;
+        assert!(search.one_to_many(&motif, &ml, &bad, Some(2)).is_err());
     }
 }
