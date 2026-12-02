@@ -7,7 +7,7 @@ use crate::blocks::overlap::{
 };
 use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
 use crate::blocks::rotation::matmul;
-use crate::blocks::so3::{peaks, Grid, GridWorkspace};
+use crate::blocks::so3::{peaks_with, Grid, GridWorkspace, PeakWorkspace};
 use crate::{Alignment, Error, Point, Result};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -246,6 +246,7 @@ pub struct SphericalWorkspace {
     grid: GridWorkspace,
     values: Vec<f64>,
     peaks: Vec<usize>,
+    peak_scratch: PeakWorkspace,
     rotated: Vec<Point>,
     refine: refine::Workspace,
     starts: Vec<Start>,
@@ -290,6 +291,7 @@ impl Aligner for SphericalAlign {
             grid: self.grid.workspace(),
             values: Vec::new(),
             peaks: Vec::new(),
+            peak_scratch: PeakWorkspace::new(self.grid.size()),
             rotated: Vec::new(),
             refine: refine::Workspace::default(),
             starts: Vec::new(),
@@ -343,7 +345,13 @@ impl Aligner for SphericalAlign {
         for &inverted in orientations {
             self.grid
                 .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
-            peaks(&ws.values, n, self.n_peaks, &mut ws.peaks);
+            peaks_with(
+                &ws.values,
+                n,
+                self.n_peaks,
+                &mut ws.peak_scratch,
+                &mut ws.peaks,
+            );
             #[cfg(test)]
             if self.no_peaks {
                 ws.peaks.clear();

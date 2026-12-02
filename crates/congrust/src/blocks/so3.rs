@@ -118,33 +118,111 @@ impl Grid {
     }
 }
 
+/// Scratch buffers for [`peaks_with`].
+#[derive(Debug, Default, Clone)]
+pub struct PeakWorkspace {
+    first: Vec<f64>,
+    second: Vec<f64>,
+}
+
+impl PeakWorkspace {
+    pub fn new(n: usize) -> Self {
+        Self {
+            first: vec![0.0; n * n * n],
+            second: vec![0.0; n * n * n],
+        }
+    }
+}
+
+/// Maximum that is NaN when either input is, so a NaN cell blocks every neighbour from being a peak.
+#[inline(always)]
+fn max_nan(a: f64, b: f64) -> f64 {
+    if a > b || a.is_nan() {
+        a
+    } else {
+        b
+    }
+}
+
 /// Fills `out` with the flat indices of the grid points not below any of their 26 neighbours (periodic in `j` and `j'`, not in `k`), best first, ties by ascending index, at most `max_peaks`.
 pub fn peaks(values: &[f64], n: usize, max_peaks: usize, out: &mut Vec<usize>) {
+    peaks_with(values, n, max_peaks, &mut PeakWorkspace::new(n), out);
+}
+
+/// [`peaks`] with caller-owned scratch: the 3x3x3 neighbourhood maximum is built from three 1D passes instead of 26 comparisons per point.
+pub fn peaks_with(
+    values: &[f64],
+    n: usize,
+    max_peaks: usize,
+    ws: &mut PeakWorkspace,
+    out: &mut Vec<usize>,
+) {
     out.clear();
-    for j in 0..n {
+    let len = n * n * n;
+    if len == 0 {
+        return;
+    }
+    ws.first.resize(len, 0.0);
+    ws.second.resize(len, 0.0);
+    let (first, second) = (&mut ws.first, &mut ws.second);
+
+    for (src, dst) in values[..len].chunks_exact(n).zip(first.chunks_exact_mut(n)) {
+        dst[0] = max_nan(max_nan(src[n - 1], src[0]), src[1 % n]);
+        for p in 1..n.saturating_sub(1) {
+            dst[p] = max_nan(max_nan(src[p - 1], src[p]), src[p + 1]);
+        }
+        if n > 1 {
+            dst[n - 1] = max_nan(max_nan(src[n - 2], src[n - 1]), src[0]);
+        }
+    }
+
+    for (src, dst) in first
+        .chunks_exact(n * n)
+        .zip(second.chunks_exact_mut(n * n))
+    {
+        dst.copy_from_slice(src);
         for k in 0..n {
-            for jp in 0..n {
-                let v = values[(j * n + k) * n + jp];
-                let is_peak = (0..3).all(|dj| {
-                    let jj = (j + n + dj - 1) % n;
-                    (0..3).all(|dk| {
-                        let Some(kk) = (k + dk).checked_sub(1).filter(|&kk| kk < n) else {
-                            return true;
-                        };
-                        (0..3).all(|dp| {
-                            let pp = (jp + n + dp - 1) % n;
-                            values[(jj * n + kk) * n + pp] <= v
-                        })
-                    })
-                });
-                if is_peak {
-                    out.push((j * n + k) * n + jp);
+            if k > 0 {
+                for (d, &s) in dst[k * n..(k + 1) * n]
+                    .iter_mut()
+                    .zip(&src[(k - 1) * n..k * n])
+                {
+                    *d = max_nan(*d, s);
+                }
+            }
+            if k + 1 < n {
+                for (d, &s) in dst[k * n..(k + 1) * n]
+                    .iter_mut()
+                    .zip(&src[(k + 1) * n..(k + 2) * n])
+                {
+                    *d = max_nan(*d, s);
                 }
             }
         }
     }
-    out.sort_unstable_by(|&a, &b| values[b].total_cmp(&values[a]).then(a.cmp(&b)));
-    out.truncate(max_peaks);
+
+    let plane = n * n;
+    for j in 0..n {
+        let at = j * plane;
+        let prev = &second[((j + n - 1) % n) * plane..][..plane];
+        let mid = &second[at..at + plane];
+        let next = &second[((j + 1) % n) * plane..][..plane];
+        let vals = &values[at..at + plane];
+        for i in 0..plane {
+            if vals[i] >= max_nan(max_nan(prev[i], mid[i]), next[i]) {
+                out.push(at + i);
+            }
+        }
+    }
+
+    let order = |&a: &usize, &b: &usize| values[b].total_cmp(&values[a]).then(a.cmp(&b));
+    if out.len() > max_peaks {
+        if max_peaks > 0 {
+            out.select_nth_unstable_by(max_peaks - 1, order);
+        }
+        out.truncate(max_peaks);
+    }
+    out.sort_unstable_by(order);
 }
 
 #[cfg(test)]
@@ -283,6 +361,94 @@ mod tests {
 
     fn plant(values: &mut [f64], n: usize, j: usize, k: usize, jp: usize, v: f64) {
         values[(j * n + k) * n + jp] = v;
+    }
+
+    fn peaks_reference(values: &[f64], n: usize, max_peaks: usize, out: &mut Vec<usize>) {
+        out.clear();
+        for j in 0..n {
+            for k in 0..n {
+                for jp in 0..n {
+                    let v = values[(j * n + k) * n + jp];
+                    let is_peak = (0..3).all(|dj| {
+                        let jj = (j + n + dj - 1) % n;
+                        (0..3).all(|dk| {
+                            let Some(kk) = (k + dk).checked_sub(1).filter(|&kk| kk < n) else {
+                                return true;
+                            };
+                            (0..3).all(|dp| {
+                                let pp = (jp + n + dp - 1) % n;
+                                values[(jj * n + kk) * n + pp] <= v
+                            })
+                        })
+                    });
+                    if is_peak {
+                        out.push((j * n + k) * n + jp);
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by(|&a, &b| values[b].total_cmp(&values[a]).then(a.cmp(&b)));
+        out.truncate(max_peaks);
+    }
+
+    #[test]
+    fn peaks_with_matches_reference() {
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for n in [4, 8, 22] {
+            let mut ws = PeakWorkspace::new(n);
+            for case in 0..300 {
+                let levels = [0u32, 2, 5][case % 3];
+                let nan_rate = if case % 4 == 3 { 0.03 } else { 0.0 };
+                let values: Vec<f64> = (0..n * n * n)
+                    .map(|_| {
+                        if rng.gen_bool(nan_rate) {
+                            f64::NAN
+                        } else if levels == 0 {
+                            rng.gen_range(-1.0..1.0)
+                        } else {
+                            f64::from(rng.gen_range(0..levels)) - 0.0
+                        }
+                    })
+                    .collect();
+                let max_peaks = [1, 3, 10, 5000][case % 4];
+                peaks_reference(&values, n, max_peaks, &mut want);
+                peaks_with(&values, n, max_peaks, &mut ws, &mut got);
+                assert_eq!(got, want, "n {n} case {case}");
+                peaks(&values, n, max_peaks, &mut got);
+                assert_eq!(got, want, "n {n} case {case} (wrapper)");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn peaks_timing() {
+        let n = 22;
+        let values: Vec<f64> = (0..n * n * n)
+            .map(|i| {
+                let (j, k, p) = (i / (n * n), i / n % n, i % n);
+                let t = |x: usize| x as f64 * std::f64::consts::TAU / n as f64;
+                (2.0 * t(j)).sin() * t(k).sin()
+                    + (3.0 * t(p)).cos()
+                    + 0.01 * ((i * 7919) % 101) as f64
+            })
+            .collect();
+        let mut out = Vec::new();
+        let mut ws = PeakWorkspace::new(n);
+        let reps = 2000;
+        let time = |f: &mut dyn FnMut()| {
+            f();
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1e6 / reps as f64
+        };
+        let old = time(&mut || peaks_reference(&values, n, 10, &mut out));
+        let new = time(&mut || peaks_with(&values, n, 10, &mut ws, &mut out));
+        println!("peaks us/call: reference {old:.1}, separable {new:.1}");
     }
 
     #[test]
