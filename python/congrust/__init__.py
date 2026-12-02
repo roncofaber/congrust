@@ -513,6 +513,8 @@ def _cell(cell):
 
 
 def _labels(symbols, n, name):
+    if isinstance(symbols, (str, bytes)):
+        raise ValueError(f"{name} must be a sequence of labels, not a single string")
     labels = []
     try:
         for s in symbols:
@@ -546,7 +548,7 @@ class SubAlignment:
     `permutation` holds, for every motif atom, the index of its match in the larger structure;
     `unmatched` lists the other atoms of the larger structure. `images` is `None` for a
     cluster, else an integer array of shape `(n_motif, 3)` with the lattice shift of each matched
-    atom. `source` and `source_rank` are as in `Alignment`; `fallback` marks a poor start.
+    atom. `source` and `source_rank` are as in `Alignment`.
     """
 
     __slots__ = (
@@ -632,8 +634,9 @@ class MotifSearch:
     centre yields a candidate the method falls back to principal-axis starts reported as source
     `fallback`, or with `strict=True` raises `ValueError`.
 
-    A `cell` is a (3, 3) array of lattice rows or a length-3 diagonal and belongs to the larger
-    structure. The extraction radius must not exceed half the shortest perpendicular width of the
+    A `cell` is a (3, 3) array of lattice rows or a length-3 diagonal; it is the cell of the larger
+    structure (the periodic box), whichever argument that is, and of the second argument when
+    both have the same size. The extraction radius must not exceed half the shortest perpendicular width of the
     cell, otherwise `ValueError` names the supercell needed. Settings are fixed at construction.
     Arrays are read without holding the GIL, so they must not be modified from another thread
     while a call runs.
@@ -664,7 +667,10 @@ class MotifSearch:
 
     def align(self, motif, structure, motif_symbols=None, structure_symbols=None,
               cell=None) -> SubAlignment:
-        """The best match of the smaller of `motif` and `structure` inside the larger."""
+        """The best match of the smaller of `motif` and `structure` inside the larger.
+
+        `cell` is the cell of the larger structure (the periodic box).
+        """
         motif = _points(motif, "motif")
         structure = _points(structure, "structure")
         labels = _label_pair(
@@ -680,7 +686,8 @@ class MotifSearch:
         Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
         rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
         atoms with a better one already kept. When no frame candidate exists the single
-        fallback result is returned (subject to the filters).
+        fallback result is returned (subject to the filters). `cell` is the cell of the larger
+        structure (the periodic box).
         """
         motif = _points(motif, "motif")
         structure = _points(structure, "structure")
@@ -701,8 +708,9 @@ class MotifSearch:
         """`align` of one motif against each structure of a list of arrays of any sizes.
 
         `structures_symbols` and `cells` are lists with one entry per structure (`cells`
-        entries may be `None`). Each structure must be at least as large as the motif. Results
-        are in input order and do not depend on `threads`; the first failing structure raises.
+        entries may be `None`), each the cell of the larger of the motif and that structure (the
+        periodic box). Results are in input order and do not depend on `threads`; the first
+        failing structure raises.
         """
         motif = _points(motif, "motif")
         structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]

@@ -93,8 +93,11 @@ def test_periodic_straddling_boundary_and_swap(rng):
 
     flipped = search.align(points, MOTIF, symbols, SYMBOLS)
     assert flipped.swapped
-    with pytest.raises(ValueError):
-        search.align(points, MOTIF, symbols, SYMBOLS, cell=CELL)
+    boxed_first = search.align(points, MOTIF, symbols, SYMBOLS, cell=CELL)
+    assert boxed_first.swapped
+    assert abs(boxed_first.distance - result.distance) < 1e-8
+    np.testing.assert_array_equal(boxed_first.permutation, result.permutation)
+    np.testing.assert_array_equal(boxed_first.images, result.images)
 
 
 def test_swapped_matches_distance(rng):
@@ -113,10 +116,12 @@ def test_swapped_matches_distance(rng):
 def test_label_errors(rng):
     target, symbols = plant(rng, np.zeros(3))
     search = congrust.MotifSearch()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='"Z" does not occur'):
         search.align(MOTIF, target, ["A", "B", "B", "C", "Z"], symbols)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='5 atoms with label "A"'):
         search.align(MOTIF, target, ["A", "A", "A", "A", "A"], symbols)
+    with pytest.raises(ValueError, match="not a single string"):
+        search.align(MOTIF, target, "ABBCA", symbols)
     with pytest.raises(ValueError):
         search.align(MOTIF, target, SYMBOLS[:3], symbols)
     with pytest.raises(ValueError):

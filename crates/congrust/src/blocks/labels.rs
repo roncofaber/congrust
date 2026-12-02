@@ -1,11 +1,12 @@
 use std::collections::HashMap;
+use std::fmt::Debug;
 use std::hash::Hash;
 
 use crate::blocks::groups::Groups;
 use crate::{Error, Result};
 
 /// Reference groups follow the first appearance of each label in `motif`; target groups come in the same order, followed by groups for target-only labels.
-pub fn paired<L: Eq + Hash + Clone>(motif: &[L], target: &[L]) -> Result<(Groups, Groups)> {
+pub fn paired<L: Eq + Hash + Clone + Debug>(motif: &[L], target: &[L]) -> Result<(Groups, Groups)> {
     if motif.is_empty() || target.is_empty() {
         return Err(Error::Empty);
     }
@@ -31,13 +32,15 @@ pub fn paired<L: Eq + Hash + Clone>(motif: &[L], target: &[L]) -> Result<(Groups
         let available = members[g].len();
         if available == 0 {
             return Err(Error::InvalidGroups(format!(
-                "motif label of group {g} does not occur in the target"
+                "motif label {:?} does not occur in the target",
+                motif[group[0] as usize]
             )));
         }
         if group.len() > available {
             return Err(Error::InvalidGroups(format!(
-                "motif has {} atoms of the label of group {g}, the target only {available}",
-                group.len()
+                "motif has {} atoms with label {:?}, the target only {available}",
+                group.len(),
+                motif[group[0] as usize]
             )));
         }
     }
