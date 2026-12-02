@@ -73,7 +73,53 @@ impl Grid {
         )
     }
 
-    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true, but the even-`l` and odd-`l` spectra are built once and combined as `E + O` and `E - O`.
+    /// Adds the `l` block of the spectrum, scaled by `sign`, into `target` at the FFT layout.
+    fn accumulate(
+        &self,
+        cl: &[Complex64],
+        dl: &[f64],
+        l: usize,
+        sign: f64,
+        target: &mut [Complex64],
+    ) {
+        let n = self.n;
+        let w = 2 * l + 1;
+        for m in 0..w {
+            let row = (m + n - l) % n * n;
+            for mp in 0..w {
+                target[row + (mp + n - l) % n] += cl[m * w + mp] * (dl[m * w + mp] * sign);
+            }
+        }
+    }
+
+    /// Column FFT of `ws.spectrum` (already row-transformed), left in `ws.transposed` indexed `[j'][j]`.
+    fn columns(&self, ws: &mut GridWorkspace) {
+        let n = self.n;
+        for (i, row) in ws.spectrum.chunks_exact(n).enumerate() {
+            for (jp, v) in row.iter().enumerate() {
+                ws.transposed[jp * n + i] = *v;
+            }
+        }
+        self.fft
+            .process_with_scratch(&mut ws.transposed, &mut ws.scratch);
+    }
+
+    fn scatter(
+        &self,
+        ws: &GridWorkspace,
+        k: usize,
+        out: &mut [f64],
+        pick: impl Fn(Complex64) -> f64,
+    ) {
+        let n = self.n;
+        for jp in 0..n {
+            for j in 0..n {
+                out[(j * n + k) * n + jp] = pick(ws.transposed[jp * n + j]);
+            }
+        }
+    }
+
+    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true. The even-`l` and odd-`l` spectra are built once; as both outputs are real, one column FFT of `(E + O) + i (E - O)` yields them as real and imaginary parts.
     pub fn evaluate_pair(
         &self,
         c: &Coefficients,
@@ -89,46 +135,28 @@ impl Grid {
         proper.resize(n * n * n, 0.0);
         mirrored.resize(n * n * n, 0.0);
         let zero = Complex64::new(0.0, 0.0);
+        ws.odd.resize(n * n, zero);
         for (k, d) in self.small_d.iter().enumerate() {
             ws.spectrum.fill(zero);
             ws.odd.fill(zero);
             for l in 0..=self.lmax {
-                let w = 2 * l + 1;
                 let target = if l % 2 == 1 {
                     &mut ws.odd
                 } else {
                     &mut ws.spectrum
                 };
-                let (cl, dl) = (c.block(l), d.block(l));
-                for m in 0..w {
-                    let row = (m + n - l) % n * n;
-                    for mp in 0..w {
-                        target[row + (mp + n - l) % n] += cl[m * w + mp] * dl[m * w + mp];
-                    }
-                }
+                self.accumulate(c.block(l), d.block(l), l, 1.0, target);
             }
             self.fft
                 .process_with_scratch(&mut ws.spectrum, &mut ws.scratch);
             self.fft.process_with_scratch(&mut ws.odd, &mut ws.scratch);
-            for (e, o) in ws.spectrum.iter_mut().zip(ws.odd.iter_mut()) {
+            for (e, o) in ws.spectrum.iter_mut().zip(&ws.odd) {
                 let (sum, diff) = (*e + *o, *e - *o);
-                *e = sum;
-                *o = diff;
+                *e = sum + Complex64::new(-diff.im, diff.re);
             }
-            for (spectrum, out) in [(&ws.spectrum, &mut *proper), (&ws.odd, &mut *mirrored)] {
-                for (i, row) in spectrum.chunks_exact(n).enumerate() {
-                    for (jp, v) in row.iter().enumerate() {
-                        ws.transposed[jp * n + i] = *v;
-                    }
-                }
-                self.fft
-                    .process_with_scratch(&mut ws.transposed, &mut ws.scratch);
-                for jp in 0..n {
-                    for j in 0..n {
-                        out[(j * n + k) * n + jp] = ws.transposed[jp * n + j].re;
-                    }
-                }
-            }
+            self.columns(ws);
+            self.scatter(ws, k, proper, |v| v.re);
+            self.scatter(ws, k, mirrored, |v| v.im);
         }
     }
 
@@ -150,31 +178,13 @@ impl Grid {
         for (k, d) in self.small_d.iter().enumerate() {
             ws.spectrum.fill(zero);
             for l in 0..=self.lmax {
-                let w = 2 * l + 1;
                 let sign = if flip_odd && l % 2 == 1 { -1.0 } else { 1.0 };
-                let (cl, dl) = (c.block(l), d.block(l));
-                for m in 0..w {
-                    let row = (m + n - l) % n * n;
-                    for mp in 0..w {
-                        ws.spectrum[row + (mp + n - l) % n] +=
-                            cl[m * w + mp] * (dl[m * w + mp] * sign);
-                    }
-                }
+                self.accumulate(c.block(l), d.block(l), l, sign, &mut ws.spectrum);
             }
             self.fft
                 .process_with_scratch(&mut ws.spectrum, &mut ws.scratch);
-            for (i, row) in ws.spectrum.chunks_exact(n).enumerate() {
-                for (jp, v) in row.iter().enumerate() {
-                    ws.transposed[jp * n + i] = *v;
-                }
-            }
-            self.fft
-                .process_with_scratch(&mut ws.transposed, &mut ws.scratch);
-            for jp in 0..n {
-                for j in 0..n {
-                    out[(j * n + k) * n + jp] = ws.transposed[jp * n + j].re;
-                }
-            }
+            self.columns(ws);
+            self.scatter(ws, k, out, |v| v.re);
         }
     }
 }
@@ -412,7 +422,7 @@ mod tests {
             grid.evaluate(&c, true, &mut ws, &mut m0);
             let (mut p, mut m) = (Vec::new(), Vec::new());
             grid.evaluate_pair(&c, &mut ws, &mut p, &mut m);
-            let top = p0.iter().fold(0.0_f64, |t, v| t.max(v.abs()));
+            let top = p0.iter().chain(&m0).fold(0.0_f64, |t, v| t.max(v.abs()));
             for (want, got) in [(&p0, &p), (&m0, &m)] {
                 assert_eq!(want.len(), got.len());
                 for (x, y) in want.iter().zip(got) {
