@@ -6,7 +6,7 @@ import numpy as np
 
 from . import groups_from_labels
 
-__all__ = ["groups_by_element", "motif_inputs", "positions"]
+__all__ = ["common_inputs", "groups_by_element", "motif_inputs", "positions"]
 
 
 def positions(atoms_or_list) -> np.ndarray:
@@ -19,6 +19,11 @@ def positions(atoms_or_list) -> np.ndarray:
 def groups_by_element(atoms) -> list[np.ndarray]:
     """Index groups of atoms sharing a chemical symbol, ordered by first appearance."""
     return groups_from_labels(atoms.get_chemical_symbols())
+
+
+def common_inputs(atoms):
+    """`(positions, symbols, cell)` of an `Atoms` for `CommonSearch`; `cell` is `None` without periodicity."""
+    return motif_inputs(atoms)
 
 
 def motif_inputs(atoms):

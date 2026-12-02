@@ -102,6 +102,42 @@ class Motif:
         cells: list[_Lattice], threads: int | None,
     ) -> list[_Sub]: ...
 
+_CommonResult = tuple[
+    tuple[float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool, float],
+    tuple[
+        NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32],
+        NDArray[np.int32] | None,
+    ],
+    tuple[int, int, int | None, bool],
+]
+
+class Common:
+    tolerance: float
+    method_name: str
+    invert: bool
+    k_ref: int
+    n_frames: int
+    max_pairs: int
+    min_matched: int
+    max_iter: int
+    max_nodes: int
+    max_expansions: int
+    strict: bool
+    def __init__(
+        self, tolerance: float, method: str, invert: bool, k_ref: int, n_frames: int,
+        max_pairs: int, min_matched: int, max_iter: int, max_nodes: int, max_expansions: int,
+        strict: bool,
+    ) -> None: ...
+    def align(
+        self, a: NDArray[np.float64], a_labels: list[str],
+        b: NDArray[np.float64], b_labels: list[str], cell: _Lattice,
+    ) -> _CommonResult | None: ...
+    def one_to_many(
+        self, a: NDArray[np.float64], a_labels: list[str],
+        structures: list[NDArray[np.float64]], structures_labels: list[list[str]],
+        cells: list[_Lattice], threads: int | None,
+    ) -> list[_CommonResult | None]: ...
+
 class Best:
     def __init__(self, members: list[object]) -> None: ...
     def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...

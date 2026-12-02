@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rayon::prelude::*;
 
 use crate::alignment::Source;
+use crate::batch::in_pool;
 use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
@@ -393,6 +397,44 @@ impl CommonSearch {
                 result
             });
         Ok(result)
+    }
+}
+
+impl CommonSearch {
+    /// Runs `align` of `a` against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; the error of the lowest-index failing structure is returned.
+    pub fn one_to_many<L: Eq + Hash + Clone + Debug + Sync>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        structures: &[(&[Point], &[L], Option<&Cell>)],
+        threads: Option<usize>,
+    ) -> Result<Vec<Option<CommonAlignment>>> {
+        let mut slots: Vec<Option<Result<Option<CommonAlignment>>>> =
+            (0..structures.len()).map(|_| None).collect();
+        let lowest = AtomicUsize::new(usize::MAX);
+        in_pool(threads, || {
+            slots
+                .par_iter_mut()
+                .zip(structures.par_iter())
+                .enumerate()
+                .for_each_init(
+                    CommonSearchWorkspace::default,
+                    |ws, (k, (slot, &(points, labels, cell)))| {
+                        if k > lowest.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let result = self.align(a, a_labels, points, labels, cell, ws);
+                        if result.is_err() {
+                            lowest.fetch_min(k, Ordering::Relaxed);
+                        }
+                        *slot = Some(result);
+                    },
+                );
+        })?;
+        slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Err(Error::Empty)))
+            .collect()
     }
 }
 
@@ -1381,6 +1423,55 @@ mod tests {
         assert!(one.as_ref().unwrap().is_some());
         assert_eq!(one, run(4));
         assert_eq!(one, run(1));
+    }
+
+    #[test]
+    fn one_to_many_is_thread_independent_and_reports_the_lowest_error() {
+        let base = planted(31, 2, 2, false);
+        let others: Vec<Case> = (0..4).map(|k| planted(40 + k, 2, 3, k % 2 == 0)).collect();
+        let mut structures: Vec<(&[Point], &[u8], Option<&Cell>)> = others
+            .iter()
+            .map(|c| (c.b.as_slice(), c.lb.as_slice(), None))
+            .collect();
+        structures.insert(1, (base.b.as_slice(), base.lb.as_slice(), None));
+        let disjoint = vec![99u8; base.b.len()];
+        structures.push((base.b.as_slice(), disjoint.as_slice(), None));
+        let c = search();
+        let one = c
+            .one_to_many(&base.a, &base.la, &structures, Some(1))
+            .unwrap();
+        let four = c
+            .one_to_many(&base.a, &base.la, &structures, Some(4))
+            .unwrap();
+        let default = c.one_to_many(&base.a, &base.la, &structures, None).unwrap();
+        assert_eq!(one, four);
+        assert_eq!(one, default);
+        assert_eq!(one.len(), structures.len());
+        assert!(one.last().unwrap().is_none());
+        for (r, &(p, l, cell)) in one.iter().zip(&structures) {
+            let single = c
+                .align(
+                    &base.a,
+                    &base.la,
+                    p,
+                    l,
+                    cell,
+                    &mut CommonSearchWorkspace::default(),
+                )
+                .unwrap();
+            assert_eq!(*r, single);
+        }
+        let short = &base.lb[1..];
+        let mut bad = structures.clone();
+        bad[2].0 = &[];
+        bad[2].1 = &[];
+        bad[4].1 = short;
+        for threads in [Some(1), Some(4), None] {
+            assert!(matches!(
+                c.one_to_many(&base.a, &base.la, &bad, threads),
+                Err(Error::Empty)
+            ));
+        }
     }
 
     fn exact() -> CommonSearch {

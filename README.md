@@ -44,3 +44,16 @@ moved = match.matched_positions(box, cell)   # matched atoms, unwrapped and alig
 ```
 
 Whichever structure is smaller is the motif and `swapped` records that the larger one came first. `permutation` gives the matched atom of the larger structure for each motif atom and `unmatched` the rest; `images` holds the lattice shifts of a periodic match. A `cell` is a 3x3 array of lattice rows or a length-3 diagonal; `congrust.ase.motif_inputs(atoms)` returns `(positions, symbols, cell)` from an ASE `Atoms`.
+
+## Largest common part of two structures
+
+`congrust.CommonSearch(tolerance)` finds the largest set of same-label atom pairs that one rigid motion brings within `tolerance`, when each structure has atoms the other lacks:
+
+```python
+search = congrust.CommonSearch(0.3)                    # method="frames" (default) or "exact"
+common = search.align(a, b, a_symbols, b_symbols)      # None below min_matched pairs
+many = search.one_to_many(a, structures, a_symbols, structures_symbols, cells=cells)
+moved = common.apply(b)                                # b moved onto a
+```
+
+`pairs_a` and `pairs_b` give the matched atoms and `unmatched_a` and `unmatched_b` the rest; every pair is within `tolerance` after the motion and `rmsd` is taken over the matched pairs. The frames method also handles a periodic `cell` (of the larger structure, `b` when equal) and returns the best match it finds. `method="exact"` searches a consistency graph, reports a proven `upper_bound` (`certified` when the match reaches it) and does not support a cell; when it reaches `max_nodes` or `max_expansions` it returns the frames result with `exact_completed=False`, or raises with `strict=True`. `congrust.ase.common_inputs(atoms)` returns `(positions, symbols, cell)` from an ASE `Atoms`.

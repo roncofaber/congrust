@@ -14,6 +14,8 @@ __all__ = [
     "Alignment",
     "BatchAlignment",
     "BestOf",
+    "CommonAlignment",
+    "CommonSearch",
     "FrameAlign",
     "IterativeAlign",
     "MotifSearch",
@@ -752,6 +754,217 @@ class MotifSearch:
             motif, motif_labels, structures, labels, lattices, _threads(threads),
         )
         return [_sub_alignment(r) for r in raw]
+
+
+class CommonAlignment:
+    """Largest common part of two structures A and B found by `CommonSearch`.
+
+    `pairs_a[k]` and `pairs_b[k]` are the matched atoms (`pairs_a` is sorted); `unmatched_a` and
+    `unmatched_b` list the others. With `b_u` the atoms of B unwrapped by `images` (the raw
+    positions for a cluster) and `c = matched_centroid`, the matched atoms of B move onto
+    those of A as `aligned[k] = s * rotation @ (b_u[pairs_b[k]] - c) + translation`, with
+    `s = -1` if `inverted` else 1 and `translation` the centroid of the matched atoms of A.
+    Every matched pair lies within `tolerance` after the motion; `distance` is the Euclidean norm
+    of the pair distances and `rmsd = distance / sqrt(n_matched)`.
+
+    `images` is `None` for a cluster, else an integer array of shape `(n_matched, 3)` with
+    the lattice shift of each matched atom of the periodic structure. `source` and
+    `source_rank` are as in `Alignment`. The exact method sets `upper_bound`, a proven
+    bound on the size of the common part, and `exact_completed`; `certified` is true when the
+    match reaches the bound.
+    """
+
+    __slots__ = (
+        "distance", "rotation", "translation", "matched_centroid", "inverted", "pairs_a",
+        "pairs_b", "unmatched_a", "unmatched_b", "images", "tolerance", "source", "source_rank",
+        "upper_bound", "exact_completed",
+    )
+
+    def __init__(self, distance, rotation, translation, matched_centroid, inverted, pairs_a,
+                 pairs_b, unmatched_a, unmatched_b, images, tolerance, source="direct",
+                 source_rank=-1, upper_bound=None, exact_completed=False):
+        self.distance = distance
+        self.rotation = rotation
+        self.translation = translation
+        self.matched_centroid = matched_centroid
+        self.inverted = inverted
+        self.pairs_a = pairs_a
+        self.pairs_b = pairs_b
+        self.unmatched_a = unmatched_a
+        self.unmatched_b = unmatched_b
+        self.images = images
+        self.tolerance = tolerance
+        self.source = source
+        self.source_rank = source_rank
+        self.upper_bound = upper_bound
+        self.exact_completed = exact_completed
+
+    @property
+    def n_matched(self) -> int:
+        return len(self.pairs_a)
+
+    @property
+    def rmsd(self) -> float:
+        return self.distance / np.sqrt(len(self.pairs_a))
+
+    @property
+    def certified(self) -> bool:
+        return self.upper_bound is not None and self.upper_bound == len(self.pairs_a)
+
+    def apply(self, b) -> np.ndarray:
+        """Moves every atom of B; not available for periodic matches."""
+        if self.images is not None:
+            raise ValueError("apply is not defined for a periodic match, unwrap the atoms with images")
+        sign = -1.0 if self.inverted else 1.0
+        b = _points(b, "b")
+        return sign * ((b - self.matched_centroid) @ self.rotation.T) + self.translation
+
+    def __getstate__(self):
+        return tuple(getattr(self, name) for name in self.__slots__)
+
+    def __setstate__(self, state):
+        for name, value in zip(self.__slots__, state):
+            setattr(self, name, value)
+
+    def __repr__(self):
+        return (f"CommonAlignment(n_matched={self.n_matched}, rmsd={self.rmsd:.6g}, "
+                f"inverted={self.inverted}, source={self.source!r})")
+
+
+def _common_alignment(raw) -> CommonAlignment | None:
+    if raw is None:
+        return None
+    ((distance, rotation, translation, centroid, inverted, tolerance),
+     (pairs_a, pairs_b, unmatched_a, unmatched_b, images),
+     (source, source_rank, upper_bound, completed)) = raw
+    return CommonAlignment(
+        distance, rotation, translation, centroid, inverted,
+        pairs_a.astype(np.int64), pairs_b.astype(np.int64),
+        unmatched_a.astype(np.int64), unmatched_b.astype(np.int64), images, tolerance,
+        SOURCES[source], source_rank, upper_bound, completed,
+    )
+
+
+def _cells(cells, n):
+    if cells is None:
+        return [None] * n
+    try:
+        ambiguous = np.shape(cells) == (3, 3)
+    except ValueError:
+        ambiguous = False
+    if ambiguous:
+        raise ValueError(
+            "cells of shape (3, 3) is ambiguous (one 3x3 cell or three diagonals); "
+            "pass a list with one 3x3 cell per structure, e.g. [cell] * len(structures)"
+        )
+    lattices = [_cell(c) for c in cells]
+    if len(lattices) != n:
+        raise ValueError(f"cells has {len(lattices)} entries for {n} structures")
+    return lattices
+
+
+class CommonSearch:
+    """Finds the largest set of same-label atom pairs of two structures that one rigid motion
+    brings within `tolerance` (required, in the unit of the coordinates).
+
+    Atoms are paired by label (`symbols`, any hashable values converted with `str`; `None`
+    gives every atom the same label, and both structures must then be unlabelled); only labels
+    present in both structures can match. A result with fewer than `min_matched` pairs is no
+    common part and `align` returns `None`.
+
+    `method="frames"` tries every same-label centre pair, builds candidate frames from the
+    `k_ref` atoms nearest the centre, scores them by a greedy count within the tolerance and
+    refines the best `n_frames` (`max_iter` rounds); it also handles periodic structures.
+    `method="exact"` searches a consistency graph of at most `max_pairs` candidate pairs per
+    atom, with at most `max_nodes` nodes and `max_expansions` expansions, and reports a proven
+    `upper_bound`; it does not support a cell. When a guard is reached the frames result is
+    returned with `exact_completed=False`, or with `strict=True` `ValueError` is raised.
+    `invert` also tries mirror images.
+
+    The smaller structure is the reference, `b` when the sizes are equal. A `cell` is a (3, 3)
+    array of lattice rows or a length-3 diagonal; it is the cell of the larger structure (of
+    `b` when equal), and `images` of the result belong to its atoms. The extraction radius must
+    not exceed half the shortest perpendicular width of the cell. Settings are fixed at
+    construction. Arrays are read without holding the GIL, so they must not be modified from
+    another thread while a call runs.
+    """
+
+    def __init__(self, tolerance, method: str = "frames", invert: bool = True, k_ref: int = 4,
+                 n_frames: int = 16, max_pairs: int = 64, min_matched: int = 3,
+                 max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 10_000_000,
+                 strict: bool = False):
+        tolerance = _real(tolerance, "tolerance")
+        if not (np.isfinite(tolerance) and tolerance > 0.0):
+            raise ValueError(f"tolerance must be finite and positive, got {tolerance!r}")
+        if method not in ("frames", "exact"):
+            raise ValueError(f"method must be 'frames' or 'exact', got {method!r}")
+        self._core = _core.Common(
+            tolerance, method, bool(invert), _count(k_ref, "k_ref", 2),
+            _count(n_frames, "n_frames", 1), _count(max_pairs, "max_pairs", 1),
+            _count(min_matched, "min_matched", 1), _count(max_iter, "max_iter", 1),
+            _count(max_nodes, "max_nodes", 1), _count(max_expansions, "max_expansions", 1),
+            bool(strict),
+        )
+
+    def __reduce__(self):
+        return (CommonSearch, (
+            self.tolerance, self.method, self.invert, self.k_ref, self.n_frames, self.max_pairs,
+            self.min_matched, self.max_iter, self.max_nodes, self.max_expansions, self.strict,
+        ))
+
+    tolerance = property(lambda self: self._core.tolerance)
+    method = property(lambda self: self._core.method_name)
+    invert = property(lambda self: self._core.invert)
+    k_ref = property(lambda self: self._core.k_ref)
+    n_frames = property(lambda self: self._core.n_frames)
+    max_pairs = property(lambda self: self._core.max_pairs)
+    min_matched = property(lambda self: self._core.min_matched)
+    max_iter = property(lambda self: self._core.max_iter)
+    max_nodes = property(lambda self: self._core.max_nodes)
+    max_expansions = property(lambda self: self._core.max_expansions)
+    strict = property(lambda self: self._core.strict)
+
+    def align(self, a, b, a_symbols=None, b_symbols=None, cell=None) -> CommonAlignment | None:
+        """The largest common part of `a` and `b`, or `None` below `min_matched` pairs.
+
+        `cell` is the cell of the larger structure (of `b` when the sizes are equal).
+        """
+        a = _points(a, "a")
+        b = _points(b, "b")
+        labels = _label_pair(a, a_symbols, b, b_symbols, ("a_symbols", "b_symbols"))
+        return _common_alignment(self._core.align(a, labels[0], b, labels[1], _cell(cell)))
+
+    def one_to_many(self, a, structures, a_symbols=None, structures_symbols=None, cells=None,
+                    threads=None) -> list[CommonAlignment | None]:
+        """`align` of `a` against each structure of a list of arrays of any sizes.
+
+        `structures_symbols` and `cells` are lists with one entry per structure (`cells`
+        entries may be `None`), each the cell of the larger of `a` and that structure. Results
+        are in input order and do not depend on `threads`; the first failing structure raises.
+        """
+        a = _points(a, "a")
+        structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
+        if (a_symbols is None) != (structures_symbols is None):
+            raise ValueError("a_symbols and structures_symbols must both be given or both be None")
+        if structures_symbols is None:
+            a_labels = ["0"] * len(a)
+            labels = [["0"] * len(s) for s in structures]
+        else:
+            structures_symbols = list(structures_symbols)
+            if len(structures_symbols) != len(structures):
+                raise ValueError(
+                    f"structures_symbols has {len(structures_symbols)} entries for "
+                    f"{len(structures)} structures"
+                )
+            a_labels = _labels(a_symbols, len(a), "a_symbols")
+            labels = [
+                _labels(sym, len(s), f"structures_symbols[{i}]")
+                for i, (sym, s) in enumerate(zip(structures_symbols, structures))
+            ]
+        raw = self._core.one_to_many(
+            a, a_labels, structures, labels, _cells(cells, len(structures)), _threads(threads),
+        )
+        return [_common_alignment(r) for r in raw]
 
 
 def groups_from_labels(labels) -> list[np.ndarray]:

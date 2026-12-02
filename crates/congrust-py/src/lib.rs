@@ -3,9 +3,10 @@ use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
 use congrust::blocks::{assignment, kabsch};
 use congrust::methods::AnyAligner;
+use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
-    Aligner, Alignment, BestOf, Error, FrameAlign, IterativeAlign, MotifSearch, MotifWorkspace,
-    Point, SphericalAlign, SubAlignment,
+    Aligner, Alignment, BestOf, CommonAlignment, Error, FrameAlign, IterativeAlign, MotifSearch,
+    MotifWorkspace, Point, SphericalAlign, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -887,6 +888,215 @@ impl Motif {
     }
 }
 
+type CommonMotion<'py> = (
+    f64,
+    Bound<'py, PyArray2<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    bool,
+    f64,
+);
+
+type CommonPairs<'py> = (
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<u32>>,
+    Option<Bound<'py, PyArray2<i32>>>,
+);
+
+type CommonArrays<'py> = (
+    CommonMotion<'py>,
+    CommonPairs<'py>,
+    (u8, i64, Option<usize>, bool),
+);
+
+fn common_arrays<'py>(
+    py: Python<'py>,
+    a: Option<CommonAlignment>,
+) -> PyResult<Option<CommonArrays<'py>>> {
+    let Some(a) = a else {
+        return Ok(None);
+    };
+    let rotation: Vec<Vec<f64>> = a.rotation.iter().map(|row| row.to_vec()).collect();
+    let images = match &a.images {
+        None => None,
+        Some(images) => {
+            let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
+            Some(PyArray2::from_vec2(py, &rows).map_err(value_error)?)
+        }
+    };
+    Ok(Some((
+        (
+            a.distance,
+            PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
+            PyArray1::from_slice(py, &a.translation),
+            PyArray1::from_slice(py, &a.matched_centroid),
+            a.inverted,
+            a.tolerance,
+        ),
+        (
+            PyArray1::from_vec(py, a.pairs_a),
+            PyArray1::from_vec(py, a.pairs_b),
+            PyArray1::from_vec(py, a.unmatched_a),
+            PyArray1::from_vec(py, a.unmatched_b),
+            images,
+        ),
+        (
+            a.source.code(),
+            a.source.rank().map_or(-1, i64::from),
+            a.upper_bound,
+            a.exact_completed,
+        ),
+    )))
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Common {
+    #[pyo3(get)]
+    tolerance: f64,
+    #[pyo3(get)]
+    method_name: String,
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    k_ref: usize,
+    #[pyo3(get)]
+    n_frames: usize,
+    #[pyo3(get)]
+    max_pairs: usize,
+    #[pyo3(get)]
+    min_matched: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    max_nodes: usize,
+    #[pyo3(get)]
+    max_expansions: usize,
+    #[pyo3(get)]
+    strict: bool,
+    method: CommonSearch,
+}
+
+#[pymethods]
+impl Common {
+    #[new]
+    #[pyo3(signature = (tolerance, method, invert, k_ref, n_frames, max_pairs, min_matched, max_iter, max_nodes, max_expansions, strict))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        tolerance: f64,
+        method: &str,
+        invert: bool,
+        k_ref: usize,
+        n_frames: usize,
+        max_pairs: usize,
+        min_matched: usize,
+        max_iter: usize,
+        max_nodes: usize,
+        max_expansions: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let kind = match method {
+            "frames" => CommonMethod::Frames,
+            "exact" => CommonMethod::Exact,
+            other => {
+                return Err(value_error(format!(
+                    "method must be 'frames' or 'exact', got {other:?}"
+                )))
+            }
+        };
+        let built = CommonSearch::new(tolerance)
+            .map(|m| m.with_method(kind).with_invert(invert).with_strict(strict))
+            .and_then(|m| m.with_k_ref(k_ref))
+            .and_then(|m| m.with_n_frames(n_frames))
+            .and_then(|m| m.with_max_pairs(max_pairs))
+            .and_then(|m| m.with_min_matched(min_matched))
+            .and_then(|m| m.with_max_iter(max_iter))
+            .and_then(|m| m.with_max_nodes(max_nodes))
+            .and_then(|m| m.with_max_expansions(max_expansions))
+            .map_err(core_error)?;
+        Ok(Common {
+            tolerance,
+            method_name: method.to_owned(),
+            invert,
+            k_ref,
+            n_frames,
+            max_pairs,
+            min_matched,
+            max_iter,
+            max_nodes,
+            max_expansions,
+            strict,
+            method: built,
+        })
+    }
+
+    #[pyo3(signature = (a, a_labels, b, b_labels, cell))]
+    fn align<'py>(
+        &self,
+        py: Python<'py>,
+        a: PyReadonlyArray2<'py, f64>,
+        a_labels: Vec<String>,
+        b: PyReadonlyArray2<'py, f64>,
+        b_labels: Vec<String>,
+        cell: Option<Lattice>,
+    ) -> PyResult<Option<CommonArrays<'py>>> {
+        let (a, b) = (points(&a)?, points(&b)?);
+        let cell = self::cell(cell)?;
+        let result = py
+            .detach(|| {
+                self.method.align(
+                    a,
+                    &a_labels,
+                    b,
+                    &b_labels,
+                    cell.as_ref(),
+                    &mut CommonSearchWorkspace::default(),
+                )
+            })
+            .map_err(core_error)?;
+        common_arrays(py, result)
+    }
+
+    #[pyo3(signature = (a, a_labels, structures, structures_labels, cells, threads))]
+    #[allow(clippy::too_many_arguments)]
+    fn one_to_many<'py>(
+        &self,
+        py: Python<'py>,
+        a: PyReadonlyArray2<'py, f64>,
+        a_labels: Vec<String>,
+        structures: Vec<PyReadonlyArray2<'py, f64>>,
+        structures_labels: Vec<Vec<String>>,
+        cells: Vec<Option<Lattice>>,
+        threads: Option<usize>,
+    ) -> PyResult<Vec<Option<CommonArrays<'py>>>> {
+        if structures_labels.len() != structures.len() || cells.len() != structures.len() {
+            return Err(value_error(
+                "structures, labels and cells must have the same length",
+            ));
+        }
+        let a = points(&a)?;
+        let cells = cells
+            .into_iter()
+            .map(cell)
+            .collect::<PyResult<Vec<Option<Cell>>>>()?;
+        let slices = structures
+            .iter()
+            .map(points)
+            .collect::<PyResult<Vec<&[Point]>>>()?;
+        let set: Vec<(&[Point], &[String], Option<&Cell>)> = slices
+            .iter()
+            .zip(&structures_labels)
+            .zip(&cells)
+            .map(|((&p, l), c)| (p, l.as_slice(), c.as_ref()))
+            .collect();
+        let results = py
+            .detach(|| self.method.one_to_many(a, &a_labels, &set, threads))
+            .map_err(core_error)?;
+        results.into_iter().map(|r| common_arrays(py, r)).collect()
+    }
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -900,5 +1110,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Frame>()?;
     m.add_class::<Best>()?;
     m.add_class::<Motif>()?;
+    m.add_class::<Common>()?;
     Ok(())
 }
