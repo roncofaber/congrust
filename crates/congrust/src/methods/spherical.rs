@@ -245,6 +245,7 @@ pub struct SphericalWorkspace {
     coefficients: Coefficients,
     grid: GridWorkspace,
     values: Vec<f64>,
+    mirrored: Vec<f64>,
     peaks: Vec<usize>,
     peak_scratch: PeakWorkspace,
     rotated: Vec<Point>,
@@ -290,6 +291,7 @@ impl Aligner for SphericalAlign {
             coefficients: Coefficients::new(self.lmax),
             grid: self.grid.workspace(),
             values: Vec::new(),
+            mirrored: Vec::new(),
             peaks: Vec::new(),
             peak_scratch: PeakWorkspace::new(self.grid.size()),
             rotated: Vec::new(),
@@ -342,11 +344,20 @@ impl Aligner for SphericalAlign {
         };
         let n = self.grid.size();
         ws.starts.clear();
-        for &inverted in orientations {
+        if self.invert {
+            self.grid.evaluate_pair(
+                &ws.coefficients,
+                &mut ws.grid,
+                &mut ws.values,
+                &mut ws.mirrored,
+            );
+        } else {
             self.grid
-                .evaluate(&ws.coefficients, inverted, &mut ws.grid, &mut ws.values);
+                .evaluate(&ws.coefficients, false, &mut ws.grid, &mut ws.values);
+        }
+        for &inverted in orientations {
             peaks_with(
-                &ws.values,
+                if inverted { &ws.mirrored } else { &ws.values },
                 n,
                 self.n_peaks,
                 &mut ws.peak_scratch,

@@ -19,6 +19,7 @@ pub struct Grid {
 #[derive(Debug)]
 pub struct GridWorkspace {
     spectrum: Vec<Complex64>,
+    odd: Vec<Complex64>,
     transposed: Vec<Complex64>,
     scratch: Vec<Complex64>,
 }
@@ -55,6 +56,7 @@ impl Grid {
         let zero = Complex64::new(0.0, 0.0);
         GridWorkspace {
             spectrum: vec![zero; self.n * self.n],
+            odd: vec![zero; self.n * self.n],
             transposed: vec![zero; self.n * self.n],
             scratch: vec![zero; self.fft.get_inplace_scratch_len()],
         }
@@ -69,6 +71,65 @@ impl Grid {
             PI * (2 * k + 1) as f64 / (2 * n) as f64,
             step * jp as f64,
         )
+    }
+
+    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true, but the even-`l` and odd-`l` spectra are built once and combined as `E + O` and `E - O`.
+    pub fn evaluate_pair(
+        &self,
+        c: &Coefficients,
+        ws: &mut GridWorkspace,
+        proper: &mut Vec<f64>,
+        mirrored: &mut Vec<f64>,
+    ) {
+        assert!(
+            c.lmax() >= self.lmax,
+            "coefficients below the grid bandlimit"
+        );
+        let n = self.n;
+        proper.resize(n * n * n, 0.0);
+        mirrored.resize(n * n * n, 0.0);
+        let zero = Complex64::new(0.0, 0.0);
+        for (k, d) in self.small_d.iter().enumerate() {
+            ws.spectrum.fill(zero);
+            ws.odd.fill(zero);
+            for l in 0..=self.lmax {
+                let w = 2 * l + 1;
+                let target = if l % 2 == 1 {
+                    &mut ws.odd
+                } else {
+                    &mut ws.spectrum
+                };
+                let (cl, dl) = (c.block(l), d.block(l));
+                for m in 0..w {
+                    let row = (m + n - l) % n * n;
+                    for mp in 0..w {
+                        target[row + (mp + n - l) % n] += cl[m * w + mp] * dl[m * w + mp];
+                    }
+                }
+            }
+            self.fft
+                .process_with_scratch(&mut ws.spectrum, &mut ws.scratch);
+            self.fft.process_with_scratch(&mut ws.odd, &mut ws.scratch);
+            for (e, o) in ws.spectrum.iter_mut().zip(ws.odd.iter_mut()) {
+                let (sum, diff) = (*e + *o, *e - *o);
+                *e = sum;
+                *o = diff;
+            }
+            for (spectrum, out) in [(&ws.spectrum, &mut *proper), (&ws.odd, &mut *mirrored)] {
+                for (i, row) in spectrum.chunks_exact(n).enumerate() {
+                    for (jp, v) in row.iter().enumerate() {
+                        ws.transposed[jp * n + i] = *v;
+                    }
+                }
+                self.fft
+                    .process_with_scratch(&mut ws.transposed, &mut ws.scratch);
+                for jp in 0..n {
+                    for j in 0..n {
+                        out[(j * n + k) * n + jp] = ws.transposed[jp * n + j].re;
+                    }
+                }
+            }
+        }
     }
 
     /// Writes `Re sum_{l,m,m'} C^l_{mm'} D^l_{mm'}` at every grid point into `out`, with odd `l` negated when `flip_odd` (the inverted target).
@@ -335,6 +396,58 @@ mod tests {
         for (x, y) in flipped.iter().zip(&direct_out) {
             assert!((x - y).abs() < 1e-12 * top);
         }
+    }
+
+    #[test]
+    fn evaluate_pair_matches_two_evaluates() {
+        let mut rng = ChaCha8Rng::seed_from_u64(17);
+        for lmax in [1, 6, 10] {
+            let a = cluster(&mut rng, 9, 1.5);
+            let b = cluster(&mut rng, 9, 1.5);
+            let c = build(&a, &b, &Groups::single(9), lmax, 0.8);
+            let grid = Grid::new(lmax);
+            let mut ws = grid.workspace();
+            let (mut p0, mut m0) = (Vec::new(), Vec::new());
+            grid.evaluate(&c, false, &mut ws, &mut p0);
+            grid.evaluate(&c, true, &mut ws, &mut m0);
+            let (mut p, mut m) = (Vec::new(), Vec::new());
+            grid.evaluate_pair(&c, &mut ws, &mut p, &mut m);
+            let top = p0.iter().fold(0.0_f64, |t, v| t.max(v.abs()));
+            for (want, got) in [(&p0, &p), (&m0, &m)] {
+                assert_eq!(want.len(), got.len());
+                for (x, y) in want.iter().zip(got) {
+                    assert!((x - y).abs() <= 1e-12 * top, "lmax {lmax}: {x} vs {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn evaluate_timing() {
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let a = cluster(&mut rng, 28, 1.5);
+        let b = cluster(&mut rng, 28, 1.5);
+        let lmax = 10;
+        let c = build(&a, &b, &Groups::single(28), lmax, 0.8);
+        let grid = Grid::new(lmax);
+        let mut ws = grid.workspace();
+        let (mut p, mut m) = (Vec::new(), Vec::new());
+        let reps = 2000;
+        let time = |f: &mut dyn FnMut()| {
+            f();
+            let t = std::time::Instant::now();
+            for _ in 0..reps {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1e6 / reps as f64
+        };
+        let old = time(&mut || {
+            grid.evaluate(&c, false, &mut ws, &mut p);
+            grid.evaluate(&c, true, &mut ws, &mut m);
+        });
+        let new = time(&mut || grid.evaluate_pair(&c, &mut ws, &mut p, &mut m));
+        println!("evaluate us/pair: two evaluates {old:.1}, evaluate_pair {new:.1}");
     }
 
     #[test]
