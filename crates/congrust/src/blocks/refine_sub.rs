@@ -1,9 +1,9 @@
 use crate::alignment::Source;
-use crate::blocks::assignment::{self, solve_warm};
+use crate::blocks::assignment;
 use crate::blocks::geometry::centroid;
-use crate::blocks::groups::Groups;
+use crate::blocks::groups::{assign_rect_into, Groups};
 use crate::blocks::kabsch::fit_centered;
-use crate::blocks::refine::Start;
+use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::rotation::Rotation;
 use crate::{Error, Point, Result};
 
@@ -34,34 +34,24 @@ fn rotate_about_into(
     points: &[Point],
     about: &Point,
 ) {
-    out.clear();
-    out.extend(points.iter().map(|p| {
-        let q = [p[0] - about[0], p[1] - about[1], p[2] - about[2]];
-        let mut v = [0.0; 3];
-        for (k, o) in v.iter_mut().enumerate() {
-            *o = s * (rotation[k][0] * q[0] + rotation[k][1] * q[1] + rotation[k][2] * q[2]);
+    rotate_into(out, rotation, s, points);
+    let shift: Point = [0, 1, 2].map(|k| {
+        s * (rotation[k][0] * about[0] + rotation[k][1] * about[1] + rotation[k][2] * about[2])
+    });
+    for p in out.iter_mut() {
+        for k in 0..3 {
+            p[k] -= shift[k];
         }
-        v
-    }));
+    }
 }
 
 fn check_groups(
     reference: &[Point],
-    target: &[Point],
     reference_groups: &Groups,
     target_groups: &Groups,
 ) -> Result<()> {
-    if reference.len() != reference_groups.n_atoms() {
-        return Err(Error::ShapeMismatch {
-            expected: reference_groups.n_atoms(),
-            found: reference.len(),
-        });
-    }
-    if target.len() != target_groups.n_atoms() {
-        return Err(Error::ShapeMismatch {
-            expected: target_groups.n_atoms(),
-            found: target.len(),
-        });
+    if reference.is_empty() {
+        return Err(Error::InvalidParameter("the reference is empty".into()));
     }
     if reference_groups.iter().count() > target_groups.iter().count() {
         return Err(Error::InvalidGroups(
@@ -84,53 +74,6 @@ fn check_groups(
     Ok(())
 }
 
-/// Rectangular assignment per paired group; extra target groups and unmatched target atoms are left out. Warm starts only take effect for groups of equal size.
-fn assign_sub_into(
-    reference: &[Point],
-    rotated: &[Point],
-    reference_groups: &Groups,
-    target_groups: &Groups,
-    ws: &mut assignment::Workspace,
-    perm: &mut Vec<u32>,
-    warm: bool,
-) -> Result<()> {
-    perm.clear();
-    perm.resize(reference.len(), 0);
-    let mut cost = std::mem::take(&mut ws.cost);
-    ws.ensure_groups(reference_groups.iter().count());
-    let mut outcome = Ok(());
-    for (g, (rows, cols)) in reference_groups
-        .iter()
-        .zip(target_groups.iter())
-        .enumerate()
-    {
-        cost.clear();
-        for &i in rows {
-            let r = reference[i as usize];
-            for &j in cols {
-                let t = rotated[j as usize];
-                cost.push((0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>());
-            }
-        }
-        ws.swap_duals(g);
-        let solved = solve_warm(ws, &cost, rows.len(), cols.len(), warm);
-        ws.swap_duals(g);
-        match solved {
-            Ok((chosen, _)) => {
-                for (a, &c) in chosen.iter().enumerate() {
-                    perm[rows[a] as usize] = cols[c as usize];
-                }
-            }
-            Err(e) => {
-                outcome = Err(e);
-                break;
-            }
-        }
-    }
-    ws.cost = cost;
-    outcome
-}
-
 /// Refines a rotation of `target` onto `reference`, matching every reference atom to a distinct target atom of its label. `reference` must be centred; `target` may be in any frame and the rotation acts about the centroid of the currently matched target atoms.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate_sub(
@@ -143,7 +86,7 @@ pub fn iterate_sub(
     max_iter: usize,
     ws: &mut SubWorkspace,
 ) -> Result<SubFit> {
-    check_groups(reference, target, reference_groups, target_groups)?;
+    check_groups(reference, reference_groups, target_groups)?;
     let s = if inverted { -1.0 } else { 1.0 };
     let SubWorkspace {
         assignment,
@@ -155,7 +98,7 @@ pub fn iterate_sub(
 
     let mut about = centroid(target);
     rotate_about_into(rotated, &start, s, target, &about);
-    assign_sub_into(
+    assign_rect_into(
         reference,
         rotated,
         reference_groups,
@@ -175,7 +118,7 @@ pub fn iterate_sub(
         let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
         rotate_about_into(rotated, &rotation, s, target, &about);
-        assign_sub_into(
+        assign_rect_into(
             reference,
             rotated,
             reference_groups,
@@ -346,6 +289,51 @@ mod tests {
     }
 
     #[test]
+    fn iterate_sub_recovers_with_one_sided_extras_and_rejects_empty() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
+        let raw: Vec<Point> = (0..8)
+            .map(|_| {
+                [
+                    rng.gen_range(-2.0..2.0),
+                    rng.gen_range(-2.0..2.0),
+                    rng.gen_range(-2.0..2.0),
+                ]
+            })
+            .collect();
+        let (reference, _) = centered(&raw);
+        let planted = matmul(&rot(1, 50.0), &rot(2, 100.0));
+        let mut target: Vec<Point> = reference.iter().map(|p| apply(&planted, p)).collect();
+        target.extend([[7.0, 6.0, 5.0], [6.5, 7.5, 5.5], [7.5, 6.5, 6.5]]);
+        let (rg, tg) = (Groups::single(8), Groups::single(11));
+        let start = matmul(&rot(2, 10.0), &transpose(&planted));
+        let fit = iterate_sub(
+            &reference,
+            &target,
+            &rg,
+            &tg,
+            start,
+            false,
+            50,
+            &mut SubWorkspace::default(),
+        )
+        .unwrap();
+        assert!(fit.distance < 1e-8, "{}", fit.distance);
+        assert_eq!(fit.permutation, (0..8).collect::<Vec<u32>>());
+
+        let empty = iterate_sub(
+            &[],
+            &target,
+            &Groups::single(0),
+            &tg,
+            IDENTITY,
+            false,
+            5,
+            &mut SubWorkspace::default(),
+        );
+        assert!(matches!(empty, Err(Error::InvalidParameter(_))));
+    }
+
+    #[test]
     fn best_of_sub_starts_keeps_earlier_on_ties() {
         let reference = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]];
         let target = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 6.0, 0.0]];
@@ -394,27 +382,29 @@ mod tests {
                 .map(|&i| apply(&rz, &reference[i]))
                 .collect::<Vec<_>>(),
         );
-        let a = iterate(
-            &reference,
-            &target,
-            &groups,
-            IDENTITY,
-            false,
-            50,
-            &mut Workspace::default(),
-        )
-        .unwrap();
-        let b = iterate_sub(
-            &reference,
-            &target,
-            &groups,
-            &groups,
-            IDENTITY,
-            false,
-            50,
-            &mut SubWorkspace::default(),
-        )
-        .unwrap();
-        assert!((a.distance - b.distance).abs() < 1e-12);
+        for inverted in [false, true] {
+            let a = iterate(
+                &reference,
+                &target,
+                &groups,
+                IDENTITY,
+                inverted,
+                50,
+                &mut Workspace::default(),
+            )
+            .unwrap();
+            let b = iterate_sub(
+                &reference,
+                &target,
+                &groups,
+                &groups,
+                IDENTITY,
+                inverted,
+                50,
+                &mut SubWorkspace::default(),
+            )
+            .unwrap();
+            assert!((a.distance - b.distance).abs() < 1e-12, "{inverted}");
+        }
     }
 }

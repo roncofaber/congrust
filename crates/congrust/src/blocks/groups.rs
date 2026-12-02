@@ -108,35 +108,54 @@ pub fn assign_into(
     perm: &mut Vec<u32>,
     warm: bool,
 ) -> Result<f64> {
-    for len in [reference.len(), target.len()] {
-        if len != groups.n_atoms() {
+    assign_rect_into(reference, target, groups, groups, ws, perm, warm)
+}
+
+/// Assigns each reference group's atoms to distinct atoms of the target group at the same position; extra target groups and unmatched target atoms are left out. `perm[i]` is the target index of reference atom `i`. Warm starts only take effect for groups of equal size.
+pub fn assign_rect_into(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    perm: &mut Vec<u32>,
+    warm: bool,
+) -> Result<f64> {
+    for (len, expected) in [
+        (reference.len(), reference_groups.n_atoms()),
+        (target.len(), target_groups.n_atoms()),
+    ] {
+        if len != expected {
             return Err(Error::ShapeMismatch {
-                expected: groups.n_atoms(),
+                expected,
                 found: len,
             });
         }
     }
     perm.clear();
-    perm.resize(groups.n_atoms(), 0);
+    perm.resize(reference.len(), 0);
     let mut total = 0.0;
     let mut cost = std::mem::take(&mut ws.cost);
-    ws.ensure_groups(groups.iter().count());
-    for (g, members) in groups.iter().enumerate() {
-        let k = members.len();
+    ws.ensure_groups(reference_groups.iter().count());
+    for (g, (rows, cols)) in reference_groups
+        .iter()
+        .zip(target_groups.iter())
+        .enumerate()
+    {
         cost.clear();
-        for &i in members {
+        for &i in rows {
             let r = reference[i as usize];
-            for &j in members {
+            for &j in cols {
                 let t = target[j as usize];
                 cost.push((0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>());
             }
         }
         ws.swap_duals(g);
-        let solved = solve_warm(ws, &cost, k, k, warm);
+        let solved = solve_warm(ws, &cost, rows.len(), cols.len(), warm);
         ws.swap_duals(g);
-        let (cols, group_total) = solved?;
-        for (a, &c) in cols.iter().enumerate() {
-            perm[members[a] as usize] = members[c as usize];
+        let (chosen, group_total) = solved?;
+        for (a, &c) in chosen.iter().enumerate() {
+            perm[rows[a] as usize] = cols[c as usize];
         }
         total += group_total;
     }
