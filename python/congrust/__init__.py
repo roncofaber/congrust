@@ -26,6 +26,7 @@ __all__ = [
 ]
 
 __version__ = _core.__version__
+
 _MAX_COST = 1e150
 
 SOURCES = (
@@ -736,13 +737,13 @@ class MotifSearch:
             lattices = [None] * len(structures)
         else:
             try:
-                two_d = np.ndim(cells) == 2
+                ambiguous = np.shape(cells) == (3, 3)
             except ValueError:
-                two_d = False
-            if two_d:
+                ambiguous = False
+            if ambiguous:
                 raise ValueError(
-                    "cells must be a sequence with one cell per structure (or None), not a "
-                    "single 2-D array; pass [cell] * len(structures) to share one cell"
+                    "cells of shape (3, 3) is ambiguous (one 3x3 cell or three diagonals); "
+                    "pass a list with one 3x3 cell per structure, e.g. [cell] * len(structures)"
                 )
             lattices = [_cell(c) for c in cells]
             if len(lattices) != len(structures):

@@ -218,6 +218,16 @@ def test_cells_rejects_a_single_two_dimensional_array(rng):
     assert len(found) == 3
 
 
+def test_cells_accepts_per_structure_diagonals(rng):
+    structures = np.stack([plant(rng, np.zeros(3))[0] for _ in range(2)])
+    search = congrust.MotifSearch()
+    diagonals = search.one_to_many(MOTIF, structures, SYMBOLS, [SYMBOLS] * 2, cells=[[20, 20, 20]] * 2)
+    full = search.one_to_many(MOTIF, structures, SYMBOLS, [SYMBOLS] * 2, cells=[np.diag([20, 20, 20])] * 2)
+    for a, b in zip(diagonals, full):
+        assert a.distance == b.distance
+        np.testing.assert_array_equal(a.permutation, b.permutation)
+
+
 def test_collinear_motif_rotation_stays_orthogonal(rng):
     motif = np.array([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [3.0, 0.0, 0.0]])
     symbols = ["A", "B", "A"]
