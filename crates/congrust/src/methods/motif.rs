@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
@@ -46,7 +47,7 @@ impl MotifSearch {
             k_ref: 4,
             cutoff_factor: 1.2,
             n_frames: 8,
-            n_per_centre: 3,
+            n_per_centre: 8,
             max_iter: 50,
             strict: false,
         }
@@ -285,7 +286,7 @@ impl MotifSearch {
         })
     }
 
-    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required.
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`.
     #[allow(clippy::too_many_arguments)]
     pub fn find_all<L: Eq + Hash + Clone>(
         &self,
@@ -376,14 +377,23 @@ impl MotifSearch {
     ) -> Result<Vec<SubAlignment>> {
         let mut slots: Vec<Option<Result<SubAlignment>>> =
             (0..structures.len()).map(|_| None).collect();
+        let lowest = AtomicUsize::new(usize::MAX);
         in_pool(threads, || {
             slots
                 .par_iter_mut()
                 .zip(structures.par_iter())
+                .enumerate()
                 .for_each_init(
                     MotifWorkspace::default,
-                    |ws, (slot, &(points, labels, cell))| {
-                        *slot = Some(self.align(motif, motif_labels, points, labels, cell, ws));
+                    |ws, (k, (slot, &(points, labels, cell)))| {
+                        if k > lowest.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let result = self.align(motif, motif_labels, points, labels, cell, ws);
+                        if result.is_err() {
+                            lowest.fetch_min(k, Ordering::Relaxed);
+                        }
+                        *slot = Some(result);
                     },
                 );
         })?;
@@ -588,7 +598,15 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
             else {
                 continue;
             };
-            self.score_environment(centre, &reference_groups, &env_groups, cap, ws, &mut top)?;
+            self.score_environment(
+                centre,
+                &reference_groups,
+                &env_groups,
+                cap,
+                per_centre,
+                ws,
+                &mut top,
+            )?;
             if per_centre {
                 kept.append(&mut top);
             }
@@ -596,12 +614,14 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
         Ok(if per_centre { kept } else { top })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn score_environment(
         &self,
         centre: usize,
         reference_groups: &Groups,
         env_groups: &Groups,
         cap: usize,
+        distinct: bool,
         ws: &mut MotifWorkspace,
         top: &mut Vec<Candidate>,
     ) -> Result<()> {
@@ -625,6 +645,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
         }
         near.clear();
         near.extend((1..env.len() as u32).filter(|&p| norm(relative[p as usize]) > MIN_RADIUS));
+        let mut sets: Vec<Vec<bool>> = Vec::new();
         let motif = &self.motif;
         let orientations: &[bool] = if self.cfg.invert {
             &[false, true]
@@ -668,18 +689,33 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
                             cshda_ws,
                         )?;
                         let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
-                        if at < cap {
-                            top.insert(
-                                at,
-                                Candidate {
-                                    score,
-                                    centre,
-                                    rotation,
-                                    inverted,
-                                },
-                            );
-                            top.truncate(cap);
+                        if at >= cap {
+                            continue;
                         }
+                        if distinct {
+                            let mask = cshda_ws.matched_target();
+                            if let Some(e) = sets.iter().position(|m| m == mask) {
+                                if e < at {
+                                    continue;
+                                }
+                                top.remove(e);
+                                sets.remove(e);
+                            }
+                            let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
+                            sets.insert(at, mask.to_vec());
+                            sets.truncate(cap);
+                        }
+                        let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
+                        top.insert(
+                            at,
+                            Candidate {
+                                score,
+                                centre,
+                                rotation,
+                                inverted,
+                            },
+                        );
+                        top.truncate(cap);
                     }
                 }
             }
@@ -1317,7 +1353,7 @@ mod tests {
                 d.max_iter(),
                 d.strict()
             ),
-            (true, 4, 1.2, 8, 3, 50, false)
+            (true, 4, 1.2, 8, 8, 50, false)
         );
     }
 
@@ -1373,34 +1409,36 @@ mod tests {
             }
         }
         let (ml, tl) = (vec![b'A'; 4], vec![b'A'; 7]);
-        let found = MotifSearch::new()
-            .with_n_per_centre(100)
-            .unwrap()
-            .find_all(
-                &motif,
-                &ml,
-                &target,
-                &tl,
-                None,
-                Some(1e-6),
-                None,
-                0.75,
-                &mut MotifWorkspace::default(),
-            )
-            .unwrap();
-        let mut sets: Vec<Vec<u32>> = found
-            .iter()
-            .map(|f| {
-                let mut s = f.permutation.clone();
-                s.sort_unstable();
-                s
-            })
-            .collect();
-        sets.sort();
-        sets.dedup();
-        assert_eq!(found.len(), 8);
-        assert_eq!(sets.len(), 8);
-        assert!(sets.iter().all(|s| s[0] == 0));
+        let search = |max_overlap| {
+            let found = MotifSearch::new()
+                .find_all(
+                    &motif,
+                    &ml,
+                    &target,
+                    &tl,
+                    None,
+                    Some(1e-6),
+                    None,
+                    max_overlap,
+                    &mut MotifWorkspace::default(),
+                )
+                .unwrap();
+            let mut sets: Vec<Vec<u32>> = found
+                .iter()
+                .map(|f| {
+                    let mut s = f.permutation.clone();
+                    s.sort_unstable();
+                    s
+                })
+                .collect();
+            sets.sort();
+            sets.dedup();
+            assert_eq!(sets.len(), found.len());
+            assert!(sets.iter().all(|s| s[0] == 0));
+            found.len()
+        };
+        assert_eq!(search(0.75), 8);
+        assert_eq!(search(0.5), 4);
     }
 
     #[test]
@@ -1430,6 +1468,12 @@ mod tests {
             Err(Error::InvalidParameter(_))
         ));
         assert_eq!(call(None, Some(1), 0.5).unwrap().len(), 1);
+        for bad in [f64::NAN, -1.0] {
+            assert!(matches!(
+                call(Some(bad), None, 0.5),
+                Err(Error::InvalidParameter(_))
+            ));
+        }
     }
 
     #[test]
@@ -1468,9 +1512,16 @@ mod tests {
                 .unwrap();
             assert_eq!(*r, single);
         }
-        let only_a = vec![b'A'; owned[3].0.len()];
+        let only_a = vec![b'A'; owned[1].0.len()];
+        let short = &owned[3].1[1..];
         let mut bad = structures.clone();
-        bad[3].1 = &only_a;
-        assert!(search.one_to_many(&motif, &ml, &bad, Some(2)).is_err());
+        bad[1].1 = &only_a;
+        bad[3].1 = short;
+        for threads in [Some(1), Some(4), None] {
+            assert!(matches!(
+                search.one_to_many(&motif, &ml, &bad, threads),
+                Err(Error::InvalidGroups(_))
+            ));
+        }
     }
 }

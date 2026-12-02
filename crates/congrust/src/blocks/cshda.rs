@@ -27,6 +27,13 @@ pub fn assign(
     Ok((Permutation(perm), h))
 }
 
+impl Workspace {
+    /// Target atoms used by the most recent assignment or distance call.
+    pub fn matched_target(&self) -> &[bool] {
+        &self.taken_target
+    }
+}
+
 /// The Hausdorff distance of `assign` without building the permutation, for scoring many candidates without allocating.
 pub fn distance(
     reference: &[Point],
