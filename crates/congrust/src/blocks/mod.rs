@@ -7,6 +7,7 @@ pub mod kabsch;
 pub mod labels;
 pub mod overlap;
 pub mod refine;
+pub mod refine_sub;
 pub mod rotation;
 pub mod so3;
 pub mod starts;
