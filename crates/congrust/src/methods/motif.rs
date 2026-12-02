@@ -6,11 +6,11 @@ use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, centroid, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::labels::paired;
 use crate::blocks::refine::{rotate_into, Start};
-use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub, SubWorkspace};
+use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub_about, SubWorkspace};
 use crate::blocks::rotation::{matmul, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
 use crate::methods::frame::{
@@ -240,6 +240,14 @@ impl Motif {
     }
 }
 
+fn compact<T>(v: &mut Vec<T>, keep: &[bool]) {
+    let mut k = 0;
+    v.retain(|_| {
+        k += 1;
+        keep[k - 1]
+    });
+}
+
 fn relative_to_centre(env: &Environment, out: &mut Vec<Point>) {
     out.clear();
     let c = env.positions[0];
@@ -310,9 +318,7 @@ impl MotifSearch {
         }
         let found = if candidates.is_empty() {
             if self.strict {
-                return Err(Error::Degenerate(
-                    "no frame candidates: the motif has fewer than two atoms away from its central atom or all its frame pairs are collinear with it, or no target atom with the central label has a usable atom pair around it".into(),
-                ));
+                return Err(Error::Degenerate(run.no_candidates_cause().into()));
             }
             run.fallback(ws)?
         } else {
@@ -395,21 +401,9 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
                 }
             }
         }
-        let mut k = 0;
-        env.indices.retain(|_| {
-            k += 1;
-            keep[k - 1]
-        });
-        k = 0;
-        env.positions.retain(|_| {
-            k += 1;
-            keep[k - 1]
-        });
-        k = 0;
-        env.images.retain(|_| {
-            k += 1;
-            keep[k - 1]
-        });
+        compact(&mut env.indices, &keep);
+        compact(&mut env.positions, &keep);
+        compact(&mut env.images, &keep);
     }
 
     /// Frame candidates of every target atom with the central label, best `n_frames` overall ordered by score, then centre index, then generation order.
@@ -519,6 +513,20 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
         Ok(())
     }
 
+    fn no_candidates_cause(&self) -> &'static str {
+        let m = &self.motif;
+        let usable = m.basis.iter().any(|&i| {
+            m.basis
+                .iter()
+                .any(|&j| i != j && frame(m.relative[i as usize], m.relative[j as usize]).is_some())
+        });
+        if usable {
+            "no frame candidates: no target atom with the central label has a usable atom pair of the motif labels around it"
+        } else {
+            "no frame candidates: the motif has fewer than two atoms away from its central atom or all its frame pairs are collinear with it"
+        }
+    }
+
     fn found(
         &self,
         env: &Environment,
@@ -534,7 +542,7 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
             rotation,
             inverted,
             permutation: local.iter().map(|&l| env.indices[l as usize]).collect(),
-            matched_centroid: crate::blocks::geometry::centroid(&positions),
+            matched_centroid: centroid(&positions),
             images: self
                 .cell
                 .map(|_| local.iter().map(|&l| env.images[l as usize]).collect()),
@@ -568,13 +576,14 @@ impl<L: Eq + Hash + Clone> Run<'_, L> {
                     p[2] + self.motif.offset[2],
                 ];
             }
-            let fit = iterate_sub(
+            let fit = iterate_sub_about(
                 &self.motif.centred,
                 &ws.moved,
                 &reference_groups,
                 &env_groups,
                 IDENTITY,
                 false,
+                Some([0.0; 3]),
                 self.cfg.max_iter,
                 &mut ws.sub,
             )?;
@@ -991,6 +1000,82 @@ mod tests {
             &mut MotifWorkspace::default(),
         );
         assert!(matches!(strict, Err(Error::Degenerate(_))));
+    }
+
+    #[test]
+    fn refines_through_dense_one_sided_environment() {
+        let search = MotifSearch::new();
+        for seed in 0..30u64 {
+            let mut rng = ChaCha8Rng::seed_from_u64(500 + seed);
+            let (motif, ml) = two_label_motif(&mut rng);
+            let (centred, _) = centered(&motif);
+            let central = central_atom(&centred);
+            let r_max = motif
+                .iter()
+                .map(|&p| norm(sub(p, motif[central])))
+                .fold(0.0, f64::max);
+            let mut others: Vec<(Point, u8)> = Vec::new();
+            while others.len() < 12 {
+                let p: Point = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+                let q = [
+                    motif[central][0] + 0.3 * r_max + p[0].abs() * 0.8 * r_max,
+                    motif[central][1] + p[1] * r_max,
+                    motif[central][2] + p[2] * r_max,
+                ];
+                let inside = norm(sub(q, motif[central])) <= 1.15 * r_max;
+                let clear = motif.iter().all(|&m| norm(sub(q, m)) > 0.3);
+                if inside && clear {
+                    others.push((q, b"AB"[rng.gen_range(0..2)]));
+                }
+            }
+            others.extend(far_atoms(&mut rng, 20, motif[central], b"ABC"));
+            let rotation = random_rotation(&mut rng);
+            let moved_motif = transform(&motif, &rotation, 1.0, [0.0; 3]);
+            let moved_others: Vec<(Point, u8)> = others
+                .iter()
+                .map(|(p, l)| (transform(&[*p], &rotation, 1.0, [0.0; 3])[0], *l))
+                .collect();
+            let (target, tl, planted) =
+                plant(&mut rng, &moved_motif, &ml, moved_others, 1.0, [0.0; 3]);
+            let result = search
+                .align(
+                    &motif,
+                    &ml,
+                    &target,
+                    &tl,
+                    None,
+                    &mut MotifWorkspace::default(),
+                )
+                .unwrap();
+            assert!(result.distance < 1e-8, "seed {seed}: {}", result.distance);
+            assert_eq!(result.permutation, planted, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn identical_occurrences_resolve_to_the_lower_centre() {
+        let motif: Vec<Point> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 3.0],
+        ];
+        let ml = vec![b'A'; 4];
+        let mut target = motif.clone();
+        target.extend(motif.iter().map(|p| [p[0] + 16.0, p[1], p[2]]));
+        let tl = vec![b'A'; 8];
+        let result = MotifSearch::new()
+            .align(
+                &motif,
+                &ml,
+                &target,
+                &tl,
+                None,
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap();
+        assert_eq!(result.permutation, vec![0, 1, 2, 3]);
+        assert_eq!(result.unmatched, vec![4, 5, 6, 7]);
     }
 
     #[test]

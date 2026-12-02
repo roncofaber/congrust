@@ -86,6 +86,32 @@ pub fn iterate_sub(
     max_iter: usize,
     ws: &mut SubWorkspace,
 ) -> Result<SubFit> {
+    iterate_sub_about(
+        reference,
+        target,
+        reference_groups,
+        target_groups,
+        start,
+        inverted,
+        None,
+        max_iter,
+        ws,
+    )
+}
+
+/// As `iterate_sub`, but the start rotation of the first assignment acts about `pivot` instead of the centroid of `target`, for starts that are defined about a known point.
+#[allow(clippy::too_many_arguments)]
+pub fn iterate_sub_about(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    start: Rotation,
+    inverted: bool,
+    pivot: Option<Point>,
+    max_iter: usize,
+    ws: &mut SubWorkspace,
+) -> Result<SubFit> {
     check_groups(reference, reference_groups, target_groups)?;
     let s = if inverted { -1.0 } else { 1.0 };
     let SubWorkspace {
@@ -96,7 +122,7 @@ pub fn iterate_sub(
         next,
     } = ws;
 
-    let mut about = centroid(target);
+    let mut about = pivot.unwrap_or_else(|| centroid(target));
     rotate_about_into(rotated, &start, s, target, &about);
     assign_rect_into(
         reference,
