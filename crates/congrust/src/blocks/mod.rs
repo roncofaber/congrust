@@ -8,6 +8,7 @@ pub mod groups;
 pub mod kabsch;
 pub mod labels;
 pub mod overlap;
+pub mod partial;
 pub mod refine;
 pub mod refine_sub;
 pub mod rotation;
