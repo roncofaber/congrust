@@ -9,7 +9,7 @@ use crate::blocks::rotation::{matmul, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
 use crate::{Alignment, Error, Point, Result};
 
-const MIN_RADIUS: f64 = 1e-8;
+pub(super) const MIN_RADIUS: f64 = 1e-8;
 
 /// Alignment from local atomic frames: frames built from pairs of atoms near the centroid of the reference are matched to frames of same-group atom pairs in the target, each candidate rotation is scored by the Hausdorff distance of the group-wise greedy assignment, and the best `n_frames` are refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
@@ -154,15 +154,15 @@ struct Candidate {
 }
 
 /// Target atom pairs scored per ordered reference basis pair; the pairs whose distances to the centroid and to each other deviate least from the reference basis are kept.
-const MAX_PAIRS_PER_BASIS: usize = 64;
+pub(super) const MAX_PAIRS_PER_BASIS: usize = 64;
 /// Relative slack on the near-atom cutoff, so that exact copies survive rounding at `cutoff_factor = 1`.
-const CUTOFF_SLACK: f64 = 1e-9;
+pub(super) const CUTOFF_SLACK: f64 = 1e-9;
 
-fn norm(p: Point) -> f64 {
+pub(super) fn norm(p: Point) -> f64 {
     (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
 }
 
-fn sub(a: Point, b: Point) -> Point {
+pub(super) fn sub(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -171,13 +171,45 @@ fn transposed(f: &Rotation) -> Rotation {
 }
 
 /// Maps the target frame `b` onto the reference frame `a`.
-fn proper_rotation(a: &Rotation, b: &Rotation) -> Rotation {
+pub(super) fn proper_rotation(a: &Rotation, b: &Rotation) -> Rotation {
     matmul(&transposed(a), b)
 }
 
 /// Rotation to pair with `s = -1`, so that `s * R` maps the target frame `b` onto `a` with its third axis reversed.
-fn mirror_rotation(a: &Rotation, b: &Rotation) -> Rotation {
+pub(super) fn mirror_rotation(a: &Rotation, b: &Rotation) -> Rotation {
     matmul(&transposed(a), &mirrored(b)).map(|row| row.map(|x| -x))
+}
+
+/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, best `MAX_PAIRS_PER_BASIS` first, ties by index.
+pub(super) fn ranked_pairs(
+    pairs: &mut Vec<(f64, u32, u32)>,
+    near: &[u32],
+    points: &[Point],
+    label_of: impl Fn(u32) -> u32,
+    wanted: (u32, u32),
+    (ri, rj, dij): (f64, f64, f64),
+) {
+    pairs.clear();
+    for &p in near {
+        if label_of(p) != wanted.0 {
+            continue;
+        }
+        let bp = points[p as usize];
+        let dp = (norm(bp) - ri).abs();
+        for &q in near {
+            if p == q || label_of(q) != wanted.1 {
+                continue;
+            }
+            let bq = points[q as usize];
+            let dq = (norm(bq) - rj).abs();
+            let dd = (norm(sub(bp, bq)) - dij).abs();
+            pairs.push((dp + dq + dd, p, q));
+        }
+    }
+    if pairs.len() > MAX_PAIRS_PER_BASIS {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        pairs.truncate(MAX_PAIRS_PER_BASIS);
+    }
 }
 
 impl Aligner for FrameAlign {
@@ -359,29 +391,14 @@ impl FrameAlign {
                     continue;
                 };
                 let (ri, rj, dij) = (norm(ai), norm(aj), norm(sub(ai, aj)));
-                pairs.clear();
-                for &p in near {
-                    if self.labels[p as usize] != self.labels[i as usize] {
-                        continue;
-                    }
-                    let bp = target.centred[p as usize];
-                    let dp = (norm(bp) - ri).abs();
-                    for &q in near {
-                        if p == q || self.labels[q as usize] != self.labels[j as usize] {
-                            continue;
-                        }
-                        let bq = target.centred[q as usize];
-                        let dq = (norm(bq) - rj).abs();
-                        let dd = (norm(sub(bp, bq)) - dij).abs();
-                        pairs.push((dp + dq + dd, p, q));
-                    }
-                }
-                if pairs.len() > MAX_PAIRS_PER_BASIS {
-                    pairs.sort_by(|a, b| {
-                        a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
-                    });
-                    pairs.truncate(MAX_PAIRS_PER_BASIS);
-                }
+                ranked_pairs(
+                    pairs,
+                    near,
+                    &target.centred,
+                    |p| self.labels[p as usize],
+                    (self.labels[i as usize], self.labels[j as usize]),
+                    (ri, rj, dij),
+                );
                 for &(_, p, q) in pairs.iter() {
                     let Some(fb) = frame(target.centred[p as usize], target.centred[q as usize])
                     else {

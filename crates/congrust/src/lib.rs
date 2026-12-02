@@ -10,7 +10,9 @@ pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use blocks::groups::Groups;
 pub use error::{Error, Result};
-pub use methods::{BestOf, FrameAlign, IterativeAlign, SphericalAlign};
+pub use methods::{
+    BestOf, FrameAlign, IterativeAlign, MotifSearch, MotifWorkspace, SphericalAlign,
+};
 pub use sub_alignment::SubAlignment;
 
 pub type Point = [f64; 3];

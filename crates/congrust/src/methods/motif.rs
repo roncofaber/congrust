@@ -1,0 +1,1052 @@
+use std::collections::HashMap;
+use std::hash::Hash;
+
+use crate::alignment::Source;
+use crate::blocks::cell::Cell;
+use crate::blocks::cshda;
+use crate::blocks::environment::{extract, Environment};
+use crate::blocks::frames::frame;
+use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::groups::Groups;
+use crate::blocks::labels::paired;
+use crate::blocks::refine::{rotate_into, Start};
+use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub, SubWorkspace};
+use crate::blocks::rotation::{matmul, Rotation};
+use crate::blocks::starts::{principal_axes, Axes};
+use crate::methods::frame::{
+    mirror_rotation, norm, proper_rotation, ranked_pairs, sub, CUTOFF_SLACK, MIN_RADIUS,
+};
+use crate::{Error, Point, Result, SubAlignment};
+
+/// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid; frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
+#[derive(Debug, Clone)]
+pub struct MotifSearch {
+    invert: bool,
+    k_ref: usize,
+    cutoff_factor: f64,
+    n_frames: usize,
+    n_per_centre: usize,
+    max_iter: usize,
+    strict: bool,
+}
+
+impl Default for MotifSearch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MotifSearch {
+    pub fn new() -> MotifSearch {
+        MotifSearch {
+            invert: true,
+            k_ref: 4,
+            cutoff_factor: 1.2,
+            n_frames: 8,
+            n_per_centre: 3,
+            max_iter: 50,
+            strict: false,
+        }
+    }
+
+    pub fn with_invert(mut self, invert: bool) -> Self {
+        self.invert = invert;
+        self
+    }
+
+    /// Number of motif atoms nearest the central atom whose ordered pairs define motif frames.
+    pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
+        if k_ref < 2 {
+            return Err(Error::InvalidParameter(format!(
+                "k_ref must be at least 2, got {k_ref}"
+            )));
+        }
+        self.k_ref = k_ref;
+        Ok(self)
+    }
+
+    /// Environments extend to `cutoff_factor` times the largest distance of a motif atom from its central atom.
+    pub fn with_cutoff_factor(mut self, cutoff_factor: f64) -> Result<Self> {
+        if !(cutoff_factor.is_finite() && cutoff_factor >= 1.0) {
+            return Err(Error::InvalidParameter(format!(
+                "cutoff_factor must be finite and at least 1, got {cutoff_factor}"
+            )));
+        }
+        self.cutoff_factor = cutoff_factor;
+        Ok(self)
+    }
+
+    pub fn with_n_frames(mut self, n_frames: usize) -> Result<Self> {
+        if n_frames == 0 {
+            return Err(Error::InvalidParameter(
+                "n_frames must be at least 1".into(),
+            ));
+        }
+        self.n_frames = n_frames;
+        Ok(self)
+    }
+
+    pub fn with_n_per_centre(mut self, n_per_centre: usize) -> Result<Self> {
+        if n_per_centre == 0 {
+            return Err(Error::InvalidParameter(
+                "n_per_centre must be at least 1".into(),
+            ));
+        }
+        self.n_per_centre = n_per_centre;
+        Ok(self)
+    }
+
+    pub fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
+        if max_iter == 0 {
+            return Err(Error::InvalidParameter(
+                "max_iter must be at least 1".into(),
+            ));
+        }
+        self.max_iter = max_iter;
+        Ok(self)
+    }
+
+    /// With `strict`, a search with no frame candidates is an `Error::Degenerate` instead of principal-axes starts tagged `Source::Fallback`.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub fn invert(&self) -> bool {
+        self.invert
+    }
+
+    pub fn k_ref(&self) -> usize {
+        self.k_ref
+    }
+
+    pub fn cutoff_factor(&self) -> f64 {
+        self.cutoff_factor
+    }
+
+    pub fn n_frames(&self) -> usize {
+        self.n_frames
+    }
+
+    pub fn n_per_centre(&self) -> usize {
+        self.n_per_centre
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.max_iter
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct MotifWorkspace {
+    env: Environment,
+    sub: SubWorkspace,
+    cshda: cshda::Workspace,
+    relative: Vec<Point>,
+    moved: Vec<Point>,
+    rotated: Vec<Point>,
+    env_ids: Vec<u32>,
+    pairs: Vec<(f64, u32, u32)>,
+    near: Vec<u32>,
+}
+
+const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+const UNBOUNDED_RADIUS: f64 = 1e150;
+
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    score: f64,
+    centre: usize,
+    rotation: Rotation,
+    inverted: bool,
+}
+
+struct Found {
+    distance: f64,
+    rotation: Rotation,
+    inverted: bool,
+    permutation: Vec<u32>,
+    matched_centroid: Point,
+    images: Option<Vec<[i32; 3]>>,
+    source: Source,
+}
+
+/// The motif seen from its central atom (for frames and scoring) and from its centroid (for refinement).
+struct Motif {
+    relative: Vec<Point>,
+    centred: Vec<Point>,
+    centroid: Point,
+    offset: Point,
+    ids: Vec<u32>,
+    basis: Vec<u32>,
+    r_max: f64,
+    axes: Axes,
+}
+
+struct Run<'a, L> {
+    cfg: &'a MotifSearch,
+    motif: Motif,
+    motif_labels: &'a [L],
+    central_label: &'a L,
+    points: &'a [Point],
+    labels: &'a [L],
+    cell: Option<&'a Cell>,
+}
+
+fn central_atom(centred: &[Point]) -> usize {
+    (0..centred.len())
+        .min_by(|&i, &j| {
+            norm(centred[i])
+                .total_cmp(&norm(centred[j]))
+                .then(i.cmp(&j))
+        })
+        .unwrap_or(0)
+}
+
+impl Motif {
+    fn new(points: &[Point], k_ref: usize, ids: Vec<u32>) -> (Motif, usize) {
+        let (centred, centroid) = centered(points);
+        let central = central_atom(&centred);
+        let c = points[central];
+        let relative: Vec<Point> = points.iter().map(|&p| sub(p, c)).collect();
+        let mut basis: Vec<u32> = (0..points.len() as u32)
+            .filter(|&i| norm(relative[i as usize]) > MIN_RADIUS)
+            .collect();
+        basis.sort_by(|&i, &j| {
+            norm(relative[i as usize])
+                .total_cmp(&norm(relative[j as usize]))
+                .then(i.cmp(&j))
+        });
+        basis.truncate(k_ref);
+        let r_max = relative.iter().map(|&p| norm(p)).fold(0.0, f64::max);
+        let axes = Axes::new(&centred);
+        (
+            Motif {
+                offset: sub(c, centroid),
+                relative,
+                centred,
+                centroid,
+                ids,
+                basis,
+                r_max,
+                axes,
+            },
+            central,
+        )
+    }
+}
+
+fn relative_to_centre(env: &Environment, out: &mut Vec<Point>) {
+    out.clear();
+    let c = env.positions[0];
+    out.extend(env.positions.iter().map(|&p| sub(p, c)));
+}
+
+impl MotifSearch {
+    /// Finds the smaller of the two structures inside the larger one. The smaller is the motif and `swapped` is set when it is `b`; a cell describes `b` and is only allowed when `b` is the larger. Labels pair atoms of the two structures, and target atoms whose label is not in the motif are never matched.
+    pub fn align<L: Eq + Hash + Clone>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        b: &[Point],
+        b_labels: &[L],
+        cell_b: Option<&Cell>,
+        ws: &mut MotifWorkspace,
+    ) -> Result<SubAlignment> {
+        for (points, labels) in [(a, a_labels), (b, b_labels)] {
+            if points.len() != labels.len() {
+                return Err(Error::ShapeMismatch {
+                    expected: points.len(),
+                    found: labels.len(),
+                });
+            }
+            if points.is_empty() {
+                return Err(Error::Empty);
+            }
+            check_finite(points)?;
+        }
+        let swapped = b.len() < a.len();
+        let ((motif_points, motif_labels), (points, labels)) = if swapped {
+            ((b, b_labels), (a, a_labels))
+        } else {
+            ((a, a_labels), (b, b_labels))
+        };
+        if swapped && cell_b.is_some() {
+            return Err(Error::InvalidParameter(
+                "the cell must belong to the larger structure".into(),
+            ));
+        }
+        for p in [motif_points, points] {
+            let (centred, centroid) = centered(p);
+            check_magnitude(&centred, &centroid)?;
+        }
+        let (motif_groups, _) = paired(motif_labels, labels)?;
+        let mut ids = vec![0u32; motif_points.len()];
+        for (g, members) in motif_groups.iter().enumerate() {
+            for &i in members {
+                ids[i as usize] = g as u32;
+            }
+        }
+        let (motif, central) = Motif::new(motif_points, self.k_ref, ids);
+        let run = Run {
+            cfg: self,
+            motif,
+            motif_labels,
+            central_label: &motif_labels[central],
+            points,
+            labels,
+            cell: cell_b,
+        };
+
+        let mut widen = false;
+        let mut candidates = run.collect(false, ws)?;
+        if candidates.is_empty() {
+            widen = true;
+            candidates = run.collect(true, ws)?;
+        }
+        let found = if candidates.is_empty() {
+            if self.strict {
+                return Err(Error::Degenerate(
+                    "no frame candidates: the motif has fewer than two atoms away from its central atom or all its frame pairs are collinear with it, or no target atom with the central label has a usable atom pair around it".into(),
+                ));
+            }
+            run.fallback(ws)?
+        } else {
+            run.refine(&candidates, widen, ws)?
+        };
+
+        let mut unmatched: Vec<u32> = (0..points.len() as u32).collect();
+        let mut matched = found.permutation.clone();
+        matched.sort_unstable();
+        unmatched.retain(|j| matched.binary_search(j).is_err());
+        Ok(SubAlignment {
+            distance: found.distance,
+            rotation: found.rotation,
+            inverted: found.inverted,
+            translation: run.motif.centroid,
+            matched_centroid: found.matched_centroid,
+            permutation: found.permutation,
+            unmatched,
+            images: found.images,
+            swapped,
+            source: found.source,
+        })
+    }
+}
+
+impl<L: Eq + Hash + Clone> Run<'_, L> {
+    /// Fills `env` with the atoms around `centre` and returns the paired motif and environment groups, or `None` when the environment lacks atoms of a motif label. Widened environments keep only the `n_m` atoms nearest the centre for each motif label.
+    fn environment(
+        &self,
+        centre: usize,
+        widen: bool,
+        env: &mut Environment,
+    ) -> Result<Option<(Groups, Groups)>> {
+        let radius = match (widen, self.cell) {
+            (false, _) => (self.cfg.cutoff_factor + CUTOFF_SLACK) * self.motif.r_max,
+            (true, Some(cell)) => cell.max_radius(),
+            (true, None) => UNBOUNDED_RADIUS,
+        };
+        extract(self.points, centre, radius, self.cell, env)?;
+        if widen {
+            self.keep_nearest(env);
+        }
+        let labels: Vec<L> = env
+            .indices
+            .iter()
+            .map(|&j| self.labels[j as usize].clone())
+            .collect();
+        match paired(self.motif_labels, &labels) {
+            Ok(groups) => Ok(Some(groups)),
+            Err(Error::InvalidGroups(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn keep_nearest(&self, env: &mut Environment) {
+        let n_m = self.motif.centred.len();
+        let slot: HashMap<&L, usize> = {
+            let mut slot = HashMap::new();
+            for label in self.motif_labels {
+                let next = slot.len();
+                slot.entry(label).or_insert(next);
+            }
+            slot
+        };
+        let c = env.positions[0];
+        let d2 = |i: usize| {
+            let d = sub(env.positions[i], c);
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        };
+        let mut order: Vec<usize> = (1..env.len()).collect();
+        order.sort_by(|&i, &j| d2(i).total_cmp(&d2(j)).then(i.cmp(&j)));
+        let mut taken = vec![0usize; slot.len()];
+        let mut keep = vec![false; env.len()];
+        keep[0] = true;
+        for i in order {
+            if let Some(&g) = slot.get(&self.labels[env.indices[i] as usize]) {
+                if taken[g] < n_m {
+                    taken[g] += 1;
+                    keep[i] = true;
+                }
+            }
+        }
+        let mut k = 0;
+        env.indices.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+        k = 0;
+        env.positions.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+        k = 0;
+        env.images.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+    }
+
+    /// Frame candidates of every target atom with the central label, best `n_frames` overall ordered by score, then centre index, then generation order.
+    fn collect(&self, widen: bool, ws: &mut MotifWorkspace) -> Result<Vec<Candidate>> {
+        let mut top: Vec<Candidate> = Vec::new();
+        for centre in 0..self.points.len() {
+            if self.labels[centre] != *self.central_label {
+                continue;
+            }
+            let Some((reference_groups, env_groups)) =
+                self.environment(centre, widen, &mut ws.env)?
+            else {
+                continue;
+            };
+            self.score_environment(centre, &reference_groups, &env_groups, ws, &mut top)?;
+        }
+        Ok(top)
+    }
+
+    fn score_environment(
+        &self,
+        centre: usize,
+        reference_groups: &Groups,
+        env_groups: &Groups,
+        ws: &mut MotifWorkspace,
+        top: &mut Vec<Candidate>,
+    ) -> Result<()> {
+        let MotifWorkspace {
+            env,
+            cshda: cshda_ws,
+            relative,
+            rotated,
+            env_ids,
+            pairs,
+            near,
+            ..
+        } = ws;
+        relative_to_centre(env, relative);
+        env_ids.clear();
+        env_ids.resize(env.len(), 0);
+        for (g, members) in env_groups.iter().enumerate() {
+            for &i in members {
+                env_ids[i as usize] = g as u32;
+            }
+        }
+        near.clear();
+        near.extend((1..env.len() as u32).filter(|&p| norm(relative[p as usize]) > MIN_RADIUS));
+        let motif = &self.motif;
+        let orientations: &[bool] = if self.cfg.invert {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &i in &motif.basis {
+            for &j in &motif.basis {
+                if i == j {
+                    continue;
+                }
+                let (ai, aj) = (motif.relative[i as usize], motif.relative[j as usize]);
+                let Some(fa) = frame(ai, aj) else {
+                    continue;
+                };
+                ranked_pairs(
+                    pairs,
+                    near,
+                    relative,
+                    |p| env_ids[p as usize],
+                    (motif.ids[i as usize], motif.ids[j as usize]),
+                    (norm(ai), norm(aj), norm(sub(ai, aj))),
+                );
+                for &(_, p, q) in pairs.iter() {
+                    let Some(fb) = frame(relative[p as usize], relative[q as usize]) else {
+                        continue;
+                    };
+                    for &inverted in orientations {
+                        let rotation = if inverted {
+                            mirror_rotation(&fa, &fb)
+                        } else {
+                            proper_rotation(&fa, &fb)
+                        };
+                        let s = if inverted { -1.0 } else { 1.0 };
+                        rotate_into(rotated, &rotation, s, relative);
+                        let score = cshda::distance(
+                            &motif.relative,
+                            rotated,
+                            reference_groups,
+                            env_groups,
+                            cshda_ws,
+                        )?;
+                        let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
+                        if at < self.cfg.n_frames {
+                            top.insert(
+                                at,
+                                Candidate {
+                                    score,
+                                    centre,
+                                    rotation,
+                                    inverted,
+                                },
+                            );
+                            top.truncate(self.cfg.n_frames);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn found(
+        &self,
+        env: &Environment,
+        local: &[u32],
+        distance: f64,
+        rotation: Rotation,
+        inverted: bool,
+        source: Source,
+    ) -> Found {
+        let positions: Vec<Point> = local.iter().map(|&l| env.positions[l as usize]).collect();
+        Found {
+            distance,
+            rotation,
+            inverted,
+            permutation: local.iter().map(|&l| env.indices[l as usize]).collect(),
+            matched_centroid: crate::blocks::geometry::centroid(&positions),
+            images: self
+                .cell
+                .map(|_| local.iter().map(|&l| env.images[l as usize]).collect()),
+            source,
+        }
+    }
+
+    /// Refines each candidate against its own environment. The environment is first moved by the candidate frame rotation onto the motif, so the refinement starts from the identity and its rotation is composed back afterwards.
+    fn refine(
+        &self,
+        candidates: &[Candidate],
+        widen: bool,
+        ws: &mut MotifWorkspace,
+    ) -> Result<Found> {
+        let mut best: Option<Found> = None;
+        for (rank, c) in candidates.iter().enumerate() {
+            let Some((reference_groups, env_groups)) =
+                self.environment(c.centre, widen, &mut ws.env)?
+            else {
+                return Err(Error::Degenerate(
+                    "a scored environment lost atoms of a motif label".into(),
+                ));
+            };
+            relative_to_centre(&ws.env, &mut ws.relative);
+            let s = if c.inverted { -1.0 } else { 1.0 };
+            rotate_into(&mut ws.moved, &c.rotation, s, &ws.relative);
+            for p in ws.moved.iter_mut() {
+                *p = [
+                    p[0] + self.motif.offset[0],
+                    p[1] + self.motif.offset[1],
+                    p[2] + self.motif.offset[2],
+                ];
+            }
+            let fit = iterate_sub(
+                &self.motif.centred,
+                &ws.moved,
+                &reference_groups,
+                &env_groups,
+                IDENTITY,
+                false,
+                self.cfg.max_iter,
+                &mut ws.sub,
+            )?;
+            if best.as_ref().is_none_or(|b| fit.distance < b.distance) {
+                best = Some(self.found(
+                    &ws.env,
+                    &fit.permutation,
+                    fit.distance,
+                    matmul(&fit.rotation, &c.rotation),
+                    c.inverted,
+                    Source::Frame { rank: rank as u32 },
+                ));
+            }
+        }
+        best.ok_or_else(|| Error::Degenerate("no candidate could be refined".into()))
+    }
+
+    /// Principal-axes starts of the motif against the widened environment of every centre.
+    fn fallback(&self, ws: &mut MotifWorkspace) -> Result<Found> {
+        let mut best: Option<Found> = None;
+        for centre in 0..self.points.len() {
+            if self.labels[centre] != *self.central_label {
+                continue;
+            }
+            let Some((reference_groups, env_groups)) =
+                self.environment(centre, true, &mut ws.env)?
+            else {
+                continue;
+            };
+            let (env_centred, _) = centered(&ws.env.positions);
+            let mut starts = principal_axes(&self.motif.axes, &Axes::new(&env_centred));
+            if self.cfg.invert {
+                let proper = starts.clone();
+                starts.extend(proper.into_iter().map(|s| Start {
+                    inverted: true,
+                    ..s
+                }));
+            }
+            let (fit, _) = best_of_sub_starts(
+                &self.motif.centred,
+                &ws.env.positions,
+                &reference_groups,
+                &env_groups,
+                &starts,
+                self.cfg.max_iter,
+                &mut ws.sub,
+            )?;
+            if best.as_ref().is_none_or(|b| fit.distance < b.distance) {
+                best = Some(self.found(
+                    &ws.env,
+                    &fit.permutation,
+                    fit.distance,
+                    fit.rotation,
+                    fit.inverted,
+                    Source::Fallback,
+                ));
+            }
+        }
+        best.ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::seq::SliceRandom;
+    use rand::{Rng, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    fn random_rotation(rng: &mut ChaCha8Rng) -> Rotation {
+        let q = loop {
+            let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+            let n2: f64 = q.iter().map(|x| x * x).sum();
+            if n2 > 0.01 && n2 <= 1.0 {
+                let n = n2.sqrt();
+                break q.map(|x| x / n);
+            }
+        };
+        let [w, x, y, z] = q;
+        [
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - w * z),
+                2.0 * (x * z + w * y),
+            ],
+            [
+                2.0 * (x * y + w * z),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - w * x),
+            ],
+            [
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
+        ]
+    }
+
+    fn transform(points: &[Point], r: &Rotation, s: f64, shift: Point) -> Vec<Point> {
+        points
+            .iter()
+            .map(|p| {
+                std::array::from_fn(|k| {
+                    s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]) + shift[k]
+                })
+            })
+            .collect()
+    }
+
+    fn random_points(rng: &mut ChaCha8Rng, n: usize, half: f64) -> Vec<Point> {
+        (0..n)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-half..half)))
+            .collect()
+    }
+
+    fn rms(a: &[Point], b: &[Point]) -> f64 {
+        a.iter()
+            .zip(b)
+            .flat_map(|(x, y)| (0..3).map(move |k| (x[k] - y[k]).powi(2)))
+            .sum::<f64>()
+            .sqrt()
+    }
+
+    /// Plants `motif` (moved by a random rotation, optional inversion and shift) at shuffled positions of a target whose other atoms come from `others`; returns the target, its labels and the target index of each motif atom.
+    fn plant(
+        rng: &mut ChaCha8Rng,
+        motif: &[Point],
+        motif_labels: &[u8],
+        others: Vec<(Point, u8)>,
+        s: f64,
+        shift: Point,
+    ) -> (Vec<Point>, Vec<u8>, Vec<u32>) {
+        let moved = transform(motif, &random_rotation(rng), s, shift);
+        let n = motif.len() + others.len();
+        let mut slots: Vec<u32> = (0..n as u32).collect();
+        slots.shuffle(rng);
+        let mut target = vec![[0.0; 3]; n];
+        let mut labels = vec![0u8; n];
+        let mut planted = Vec::new();
+        for (i, p) in moved.iter().enumerate() {
+            let j = slots[i] as usize;
+            target[j] = *p;
+            labels[j] = motif_labels[i];
+            planted.push(slots[i]);
+        }
+        for (k, (p, l)) in others.into_iter().enumerate() {
+            let j = slots[motif.len() + k] as usize;
+            target[j] = p;
+            labels[j] = l;
+        }
+        (target, labels, planted)
+    }
+
+    fn far_atoms(rng: &mut ChaCha8Rng, n: usize, centre: Point, labels: &[u8]) -> Vec<(Point, u8)> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            let p: Point = std::array::from_fn(|k| rng.gen_range(-6.0..6.0) + centre[k]);
+            let d = norm(sub(p, centre));
+            if d > 2.5 {
+                out.push((p, labels[rng.gen_range(0..labels.len())]));
+            }
+        }
+        out
+    }
+
+    fn two_label_motif(rng: &mut ChaCha8Rng) -> (Vec<Point>, Vec<u8>) {
+        (
+            random_points(rng, 8, 1.2),
+            vec![b'A', b'B', b'A', b'B', b'A', b'B', b'A', b'B'],
+        )
+    }
+
+    fn sorted_complement(n: usize, taken: &[u32]) -> Vec<u32> {
+        (0..n as u32).filter(|i| !taken.contains(i)).collect()
+    }
+
+    #[test]
+    fn finds_planted_motif_in_cluster() {
+        let mut rng = ChaCha8Rng::seed_from_u64(401);
+        let search = MotifSearch::new();
+        for s in [1.0, -1.0] {
+            let (motif, ml) = two_label_motif(&mut rng);
+            let centre = [0.5, -1.0, 2.0];
+            let others = far_atoms(&mut rng, 52, centre, b"ABC");
+            let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, centre);
+            let result = search
+                .align(
+                    &motif,
+                    &ml,
+                    &target,
+                    &tl,
+                    None,
+                    &mut MotifWorkspace::default(),
+                )
+                .unwrap();
+            assert!(result.distance < 1e-8, "{}", result.distance);
+            assert_eq!(result.permutation, planted);
+            assert_eq!(result.unmatched, sorted_complement(60, &planted));
+            assert_eq!(result.inverted, s < 0.0);
+            assert!(!result.swapped && result.images.is_none());
+            assert!(matches!(result.source, Source::Frame { .. }));
+            let placed = result.matched_positions(&target, None).unwrap();
+            assert!(rms(&placed, &motif) < 1e-8);
+        }
+    }
+
+    #[test]
+    fn finds_motif_with_missing_atoms_anywhere() {
+        let mut rng = ChaCha8Rng::seed_from_u64(402);
+        let motif = random_points(&mut rng, 4, 1.0);
+        let ml = vec![b'o'; 4];
+        let search = MotifSearch::new();
+        for at in 0..=4 {
+            let moved = transform(&motif, &random_rotation(&mut rng), 1.0, [1.0, 2.0, 3.0]);
+            let mut target = moved.clone();
+            let mut labels = vec![b'o'; 4];
+            target.insert(at, [1.3, 2.4, 2.5]);
+            labels.insert(at, b'o');
+            let planted: Vec<u32> = (0..5u32).filter(|&i| i as usize != at).collect();
+            let result = search
+                .align(
+                    &motif,
+                    &ml,
+                    &target,
+                    &labels,
+                    None,
+                    &mut MotifWorkspace::default(),
+                )
+                .unwrap();
+            assert!(result.distance < 1e-8, "at {at}: {}", result.distance);
+            assert_eq!(result.permutation, planted);
+            assert_eq!(result.unmatched, vec![at as u32]);
+        }
+    }
+
+    fn wrap(cell: &Cell, p: Point) -> Point {
+        let l = cell.lattice();
+        let mut frac = [0.0; 3];
+        let (a, b, c) = (l[0], l[1], l[2]);
+        let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        let cols = [
+            [
+                (b[1] * c[2] - b[2] * c[1]) / det,
+                (a[2] * c[1] - a[1] * c[2]) / det,
+                (a[1] * b[2] - a[2] * b[1]) / det,
+            ],
+            [
+                (b[2] * c[0] - b[0] * c[2]) / det,
+                (a[0] * c[2] - a[2] * c[0]) / det,
+                (a[2] * b[0] - a[0] * b[2]) / det,
+            ],
+            [
+                (b[0] * c[1] - b[1] * c[0]) / det,
+                (a[1] * c[0] - a[0] * c[1]) / det,
+                (a[0] * b[1] - a[1] * b[0]) / det,
+            ],
+        ];
+        for (k, f) in frac.iter_mut().enumerate() {
+            *f = cols[0][k] * p[0] + cols[1][k] * p[1] + cols[2][k] * p[2];
+            *f -= f.floor();
+        }
+        std::array::from_fn(|k| (0..3).map(|a| frac[a] * l[a][k]).sum())
+    }
+
+    fn periodic_case(lattice: [[f64; 3]; 3], seed: u64, s: f64) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let cell = Cell::new(lattice).unwrap();
+        let (motif, ml) = two_label_motif(&mut rng);
+        let moved = transform(&motif, &random_rotation(&mut rng), s, [0.0; 3]);
+        let mut slots: Vec<u32> = (0..40).collect();
+        slots.shuffle(&mut rng);
+        let mut target = vec![[0.0; 3]; 40];
+        let mut tl = vec![b'C'; 40];
+        for (i, p) in moved.iter().enumerate() {
+            let j = slots[i] as usize;
+            target[j] = wrap(&cell, *p);
+            tl[j] = ml[i];
+        }
+        for &j in &slots[8..] {
+            let q = loop {
+                let p: Point = std::array::from_fn(|_| rng.gen_range(0.0..1.0));
+                let l = cell.lattice();
+                let q: Point = std::array::from_fn(|k| (0..3).map(|a| p[a] * l[a][k]).sum());
+                if norm(cell.min_image(q).0) > 3.5 {
+                    break q;
+                }
+            };
+            target[j as usize] = q;
+            tl[j as usize] = b"ABC"[rng.gen_range(0..3)];
+        }
+        let planted: Vec<u32> = slots[..8].to_vec();
+        let result = MotifSearch::new()
+            .align(
+                &motif,
+                &ml,
+                &target,
+                &tl,
+                Some(&cell),
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap();
+        assert!(result.distance < 1e-8, "{}", result.distance);
+        assert_eq!(result.permutation, planted);
+        assert!(result.images.as_ref().unwrap().iter().any(|i| *i != [0; 3]));
+        let placed = result.matched_positions(&target, Some(&cell)).unwrap();
+        assert!(rms(&placed, &motif) < 1e-8, "{}", rms(&placed, &motif));
+        assert!(result.apply(&target).is_err());
+    }
+
+    #[test]
+    fn finds_motif_across_periodic_boundary() {
+        periodic_case(
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            403,
+            1.0,
+        );
+        periodic_case(
+            [[10.0, 0.0, 0.0], [3.0, 9.0, 0.0], [2.0, 1.5, 11.0]],
+            404,
+            1.0,
+        );
+        periodic_case(
+            [[10.0, 0.0, 0.0], [3.0, 9.0, 0.0], [2.0, 1.5, 11.0]],
+            405,
+            -1.0,
+        );
+    }
+
+    #[test]
+    fn larger_first_sets_swapped() {
+        let mut rng = ChaCha8Rng::seed_from_u64(406);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let others = far_atoms(&mut rng, 30, [0.0; 3], b"ABC");
+        let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, 1.0, [0.0; 3]);
+        let search = MotifSearch::new();
+        let mut ws = MotifWorkspace::default();
+        let straight = search
+            .align(&motif, &ml, &target, &tl, None, &mut ws)
+            .unwrap();
+        let flipped = search
+            .align(&target, &tl, &motif, &ml, None, &mut ws)
+            .unwrap();
+        assert!(flipped.swapped && !straight.swapped);
+        assert!(flipped.distance < 1e-8);
+        assert_eq!(flipped.permutation, planted);
+        assert!((flipped.distance - straight.distance).abs() < 1e-8);
+    }
+
+    #[test]
+    fn cell_on_smaller_is_rejected() {
+        let mut rng = ChaCha8Rng::seed_from_u64(407);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let big = random_points(&mut rng, 20, 3.0);
+        let bl = vec![b'A'; 20];
+        let cell = Cell::new([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]).unwrap();
+        let r = MotifSearch::new().align(
+            &big,
+            &bl,
+            &motif,
+            &ml,
+            Some(&cell),
+            &mut MotifWorkspace::default(),
+        );
+        assert!(matches!(r, Err(Error::InvalidParameter(_))));
+    }
+
+    #[test]
+    fn rejects_missing_labels_and_small_cells() {
+        let mut rng = ChaCha8Rng::seed_from_u64(408);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let big = random_points(&mut rng, 20, 3.0);
+        let search = MotifSearch::new();
+        let mut ws = MotifWorkspace::default();
+        let only_a = vec![b'A'; 20];
+        assert!(matches!(
+            search.align(&motif, &ml, &big, &only_a, None, &mut ws),
+            Err(Error::InvalidGroups(_))
+        ));
+        let mixed: Vec<u8> = (0..20)
+            .map(|i| if i % 2 == 0 { b'A' } else { b'B' })
+            .collect();
+        let tiny = Cell::new([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]]).unwrap();
+        assert!(matches!(
+            search.align(&motif, &ml, &big, &mixed, Some(&tiny), &mut ws),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
+    fn collinear_motif_falls_back_visibly_or_strict_errors() {
+        let mut rng = ChaCha8Rng::seed_from_u64(409);
+        let line: Vec<Point> = (0..4).map(|i| [i as f64, 0.0, 0.0]).collect();
+        let ll = vec![b'A'; 4];
+        let others = far_atoms(&mut rng, 10, [1.5, 0.0, 0.0], b"A");
+        let (target, tl, _) = plant(&mut rng, &line, &ll, others, 1.0, [1.0, 1.0, 1.0]);
+        let lax = MotifSearch::new()
+            .align(
+                &line,
+                &ll,
+                &target,
+                &tl,
+                None,
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap();
+        assert_eq!(lax.source, Source::Fallback);
+        let strict = MotifSearch::new().with_strict(true).align(
+            &line,
+            &ll,
+            &target,
+            &tl,
+            None,
+            &mut MotifWorkspace::default(),
+        );
+        assert!(matches!(strict, Err(Error::Degenerate(_))));
+    }
+
+    #[test]
+    fn rejects_bad_settings() {
+        let g = MotifSearch::new;
+        assert!(matches!(g().with_k_ref(1), Err(Error::InvalidParameter(_))));
+        for factor in [0.99, f64::NAN, f64::INFINITY, -1.0] {
+            assert!(matches!(
+                g().with_cutoff_factor(factor),
+                Err(Error::InvalidParameter(_))
+            ));
+        }
+        assert!(matches!(
+            g().with_n_frames(0),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            g().with_n_per_centre(0),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            g().with_max_iter(0),
+            Err(Error::InvalidParameter(_))
+        ));
+        let ok = g()
+            .with_k_ref(2)
+            .unwrap()
+            .with_cutoff_factor(1.0)
+            .unwrap()
+            .with_n_frames(1)
+            .unwrap()
+            .with_n_per_centre(1)
+            .unwrap()
+            .with_invert(false);
+        assert_eq!(
+            (
+                ok.k_ref(),
+                ok.cutoff_factor(),
+                ok.n_frames(),
+                ok.n_per_centre(),
+                ok.invert()
+            ),
+            (2, 1.0, 1, 1, false)
+        );
+        let d = g();
+        assert_eq!(
+            (
+                d.invert(),
+                d.k_ref(),
+                d.cutoff_factor(),
+                d.n_frames(),
+                d.n_per_centre(),
+                d.max_iter(),
+                d.strict()
+            ),
+            (true, 4, 1.2, 8, 3, 50, false)
+        );
+    }
+}
