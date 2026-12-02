@@ -1,3 +1,4 @@
+use crate::blocks::cell::Cell;
 use crate::{Error, Point, Result, Source};
 
 /// Result of matching a smaller structure (the reference) inside a larger one (the target).
@@ -34,11 +35,7 @@ impl SubAlignment {
     }
 
     /// The aligned matched atoms, in the order of the motif, unwrapped with `images` when the match is periodic.
-    pub fn matched_positions(
-        &self,
-        target: &[Point],
-        lattice: Option<&[[f64; 3]; 3]>,
-    ) -> Result<Vec<Point>> {
+    pub fn matched_positions(&self, target: &[Point], cell: Option<&Cell>) -> Result<Vec<Point>> {
         if let Some(images) = &self.images {
             if images.len() != self.permutation.len() {
                 return Err(Error::InvalidParameter(
@@ -56,11 +53,12 @@ impl SubAlignment {
             };
             let mut p = p;
             if let Some(images) = &self.images {
-                let Some(lattice) = lattice else {
+                let Some(cell) = cell else {
                     return Err(Error::InvalidParameter(
                         "a periodic match needs the cell to unwrap its atoms".into(),
                     ));
                 };
+                let lattice = cell.lattice();
                 for (k, pk) in p.iter_mut().enumerate() {
                     *pk += (0..3)
                         .map(|a| f64::from(images[i][a]) * lattice[a][k])
@@ -153,7 +151,7 @@ mod tests {
     #[test]
     fn sub_alignment_periodic_images_unwrap_and_block_apply() {
         let (mut sub, mut target) = build(false);
-        let lattice = [[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]];
+        let cell = Cell::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]]).unwrap();
         target[3][0] -= 20.0;
         sub.images = Some(vec![[1, 0, 0], [0, 0, 0], [0, 0, 0]]);
         sub.matched_centroid = {
@@ -164,7 +162,7 @@ mod tests {
             ];
             centroid(&m)
         };
-        let matched = sub.matched_positions(&target, Some(&lattice)).unwrap();
+        let matched = sub.matched_positions(&target, Some(&cell)).unwrap();
         for (m, r) in matched.iter().zip(MOTIF.iter()) {
             for k in 0..3 {
                 assert_abs_diff_eq!(m[k], r[k], epsilon = 1e-12);

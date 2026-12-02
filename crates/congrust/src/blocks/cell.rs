@@ -1,0 +1,163 @@
+use crate::{Error, Point, Result};
+
+const SINGULAR_TOL: f64 = 1e-9;
+
+/// Periodic cell whose rows are the lattice vectors, so that `pos = frac @ lattice`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    lattice: [[f64; 3]; 3],
+    inverse: [[f64; 3]; 3],
+    widths: [f64; 3],
+}
+
+fn cross(a: &Point, b: &Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm(a: &Point) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+impl Cell {
+    pub fn new(lattice: [[f64; 3]; 3]) -> Result<Self> {
+        if lattice.iter().flatten().any(|x| !x.is_finite()) {
+            return Err(Error::InvalidParameter(
+                "cell contains NaN or infinity".into(),
+            ));
+        }
+        let [a, b, c] = &lattice;
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+        let scale = norm(a) * norm(b) * norm(c);
+        if !det.is_finite() || det.abs() <= SINGULAR_TOL * scale {
+            return Err(Error::InvalidParameter(
+                "cell is singular or nearly singular".into(),
+            ));
+        }
+        // Columns of the inverse are the cross products divided by the determinant.
+        let mut inverse = [[0.0; 3]; 3];
+        for k in 0..3 {
+            inverse[k] = [bc[k] / det, ca[k] / det, ab[k] / det];
+        }
+        let volume = det.abs();
+        let widths = [volume / norm(&bc), volume / norm(&ca), volume / norm(&ab)];
+        Ok(Self {
+            lattice,
+            inverse,
+            widths,
+        })
+    }
+
+    pub fn lattice(&self) -> &[[f64; 3]; 3] {
+        &self.lattice
+    }
+
+    /// Perpendicular width of the cell along each lattice vector.
+    pub fn widths(&self) -> [f64; 3] {
+        self.widths
+    }
+
+    /// Half the shortest perpendicular width; the largest radius for which `min_image` is exact.
+    pub fn max_radius(&self) -> f64 {
+        0.5 * self.widths.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    /// Minimum-image displacement and the integer image `n` with `result = d + n @ lattice`.
+    pub fn min_image(&self, d: Point) -> (Point, [i32; 3]) {
+        let mut image = [0i32; 3];
+        let mut out = d;
+        for (a, im) in image.iter_mut().enumerate() {
+            let f =
+                d[0] * self.inverse[0][a] + d[1] * self.inverse[1][a] + d[2] * self.inverse[2][a];
+            *im = -(f.round() as i32);
+            for (k, o) in out.iter_mut().enumerate() {
+                *o += f64::from(*im) * self.lattice[a][k];
+            }
+        }
+        (out, image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+
+    fn brute(cell: &Cell, d: Point) -> f64 {
+        let l = cell.lattice();
+        let mut best = f64::INFINITY;
+        let mut base = [0i32; 3];
+        for i in -3..=3 {
+            for j in -3..=3 {
+                for k in -3..=3 {
+                    base = [i, j, k];
+                    let mut v = d;
+                    for (a, &n) in base.iter().enumerate() {
+                        for (c, vc) in v.iter_mut().enumerate() {
+                            *vc += f64::from(n) * l[a][c];
+                        }
+                    }
+                    best = best.min(norm(&v));
+                }
+            }
+        }
+        let _ = base;
+        best
+    }
+
+    #[test]
+    fn min_image_orthorhombic_and_triclinic() {
+        let cells = [
+            [[4.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 6.0]],
+            [[5.0, 0.0, 0.0], [1.5, 4.5, 0.0], [-1.0, 2.0, 5.5]],
+        ];
+        for lattice in cells {
+            let cell = Cell::new(lattice).unwrap();
+            let r = cell.max_radius();
+            let mut state = 12345u64;
+            let mut next = || {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((state >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+            };
+            for _ in 0..500 {
+                let d = [next() * 15.0, next() * 15.0, next() * 15.0];
+                let (m, image) = cell.min_image(d);
+                let mut back = d;
+                for (a, &n) in image.iter().enumerate() {
+                    for (c, bc) in back.iter_mut().enumerate() {
+                        *bc += f64::from(n) * lattice[a][c];
+                    }
+                }
+                for c in 0..3 {
+                    assert_abs_diff_eq!(m[c], back[c], epsilon = 1e-12);
+                }
+                let b = brute(&cell, d);
+                if b <= r {
+                    assert_abs_diff_eq!(norm(&m), b, epsilon = 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_rejects_singular() {
+        let flat = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+        assert!(matches!(Cell::new(flat), Err(Error::InvalidParameter(_))));
+        let nan = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(matches!(Cell::new(nan), Err(Error::InvalidParameter(_))));
+        let zero = [[0.0; 3]; 3];
+        assert!(matches!(Cell::new(zero), Err(Error::InvalidParameter(_))));
+    }
+
+    #[test]
+    fn max_radius_triclinic_is_half_shortest_width() {
+        let cell = Cell::new([[4.0, 0.0, 0.0], [2.0, 3.0, 0.0], [0.0, 0.0, 5.0]]).unwrap();
+        assert_abs_diff_eq!(cell.max_radius(), 1.5, epsilon = 1e-12);
+    }
+}
