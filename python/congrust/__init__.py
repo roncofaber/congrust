@@ -760,29 +760,32 @@ class CommonAlignment:
     """Largest common part of two structures A and B found by `CommonSearch`.
 
     `pairs_a[k]` and `pairs_b[k]` are the matched atoms (`pairs_a` is sorted); `unmatched_a` and
-    `unmatched_b` list the others. With `b_u` the atoms of B unwrapped by `images` (the raw
-    positions for a cluster) and `c = matched_centroid`, the matched atoms of B move onto
+    `unmatched_b` list the others. With `a_u` and `b_u` the atoms of A and B, those of the
+    periodic structure (`periodic`) unwrapped as `x_u[pairs[k]] = x[pairs[k]] + images[k] @ cell`
+    and those of a cluster unchanged, and `c = matched_centroid`, the matched atoms of B move onto
     those of A as `aligned[k] = s * rotation @ (b_u[pairs_b[k]] - c) + translation`, with
     `s = -1` if `inverted` else 1 and `translation` the centroid of the matched atoms of A.
     Every matched pair lies within `tolerance` after the motion; `distance` is the Euclidean norm
     of the pair distances and `rmsd = distance / sqrt(n_matched)`.
 
     `images` is `None` for a cluster, else an integer array of shape `(n_matched, 3)` with
-    the lattice shift of each matched atom of the periodic structure. `source` and
+    the lattice shift of each matched atom of the periodic structure, which `periodic` names
+    (`'a'` or `'b'`, `None` for a cluster). `source` and
     `source_rank` are as in `Alignment`. The exact method sets `upper_bound`, a proven
     bound on the size of the common part, and `exact_completed`; `certified` is true when the
-    match reaches the bound.
+    match reaches the bound. A result of the exact method that is not certified may come from the
+    frames search that follows it (`source` `'frame'`, `exact_completed` true, `upper_bound` set).
     """
 
     __slots__ = (
         "distance", "rotation", "translation", "matched_centroid", "inverted", "pairs_a",
         "pairs_b", "unmatched_a", "unmatched_b", "images", "tolerance", "source", "source_rank",
-        "upper_bound", "exact_completed",
+        "upper_bound", "exact_completed", "periodic",
     )
 
     def __init__(self, distance, rotation, translation, matched_centroid, inverted, pairs_a,
                  pairs_b, unmatched_a, unmatched_b, images, tolerance, source="direct",
-                 source_rank=-1, upper_bound=None, exact_completed=False):
+                 source_rank=-1, upper_bound=None, exact_completed=False, periodic=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -798,6 +801,7 @@ class CommonAlignment:
         self.source_rank = source_rank
         self.upper_bound = upper_bound
         self.exact_completed = exact_completed
+        self.periodic = periodic
 
     @property
     def n_matched(self) -> int:
@@ -812,9 +816,9 @@ class CommonAlignment:
         return self.upper_bound is not None and self.upper_bound == len(self.pairs_a)
 
     def apply(self, b) -> np.ndarray:
-        """Moves every atom of B; not available for periodic matches."""
-        if self.images is not None:
-            raise ValueError("apply is not defined for a periodic match, unwrap the atoms with images")
+        """Moves every atom of B; not available when B is the periodic structure."""
+        if self.periodic == "b":
+            raise ValueError("apply is not defined when b is the periodic structure, unwrap its atoms with images")
         sign = -1.0 if self.inverted else 1.0
         b = _points(b, "b")
         return sign * ((b - self.matched_centroid) @ self.rotation.T) + self.translation
@@ -835,13 +839,13 @@ def _common_alignment(raw) -> CommonAlignment | None:
     if raw is None:
         return None
     ((distance, rotation, translation, centroid, inverted, tolerance),
-     (pairs_a, pairs_b, unmatched_a, unmatched_b, images),
+     (pairs_a, pairs_b, unmatched_a, unmatched_b, images, periodic),
      (source, source_rank, upper_bound, completed)) = raw
     return CommonAlignment(
         distance, rotation, translation, centroid, inverted,
         pairs_a.astype(np.int64), pairs_b.astype(np.int64),
         unmatched_a.astype(np.int64), unmatched_b.astype(np.int64), images, tolerance,
-        SOURCES[source], source_rank, upper_bound, completed,
+        SOURCES[source], source_rank, upper_bound, completed, periodic,
     )
 
 
@@ -875,23 +879,28 @@ class CommonSearch:
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
     `k_ref` atoms nearest the centre, scores them by a greedy count within the tolerance and
     refines the best `n_frames` (`max_iter` rounds); it also handles periodic structures.
-    `method="exact"` searches a consistency graph of at most `max_pairs` candidate pairs per
-    atom, with at most `max_nodes` nodes and `max_expansions` expansions, and reports a proven
-    `upper_bound`; it does not support a cell. When a guard is reached the frames result is
+    `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
+    most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique
+    search and 1000 per clique visited (each visit runs two refinements; the default is at most
+    about a thousand visits, a few seconds on clusters of tens of atoms). It reports a proven
+    `upper_bound` and does not support a cell. When a guard is reached the frames result is
     returned with `exact_completed=False`, or with `strict=True` `ValueError` is raised.
     `invert` also tries mirror images.
 
-    The smaller structure is the reference, `b` when the sizes are equal. A `cell` is a (3, 3)
+    The smaller structure is the reference; equal sizes without a cell are searched with both roles
+    and the better result kept, so the order of the arguments does not matter. A `cell` is a (3, 3)
     array of lattice rows or a length-3 diagonal; it is the cell of the larger structure (of
-    `b` when equal), and `images` of the result belong to its atoms. The extraction radius must
-    not exceed half the shortest perpendicular width of the cell. Settings are fixed at
+    `b` when equal), and `images` of the result belong to its atoms, `periodic` naming that
+    side. Centres whose environment (the extent of the smaller structure around the atom plus twice
+    the tolerance) exceeds half the shortest perpendicular width of the cell are skipped; if none
+    fits, `ValueError` names the supercell needed. Settings are fixed at
     construction. Arrays are read without holding the GIL, so they must not be modified from
     another thread while a call runs.
     """
 
     def __init__(self, tolerance, method: str = "frames", invert: bool = True, k_ref: int = 4,
                  n_frames: int = 16, max_pairs: int = 64, min_matched: int = 3,
-                 max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 10_000_000,
+                 max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 1_000_000,
                  strict: bool = False):
         tolerance = _real(tolerance, "tolerance")
         if not (np.isfinite(tolerance) and tolerance > 0.0):

@@ -9,6 +9,8 @@ use crate::{Point, Result};
 
 const COLLINEAR: f64 = 1e-3;
 const MIN_AXIS: f64 = 1e-12;
+/// The assignment first settles within this multiple of the tolerance, which keeps noisy starts from freezing in a smaller set.
+const LOOSE: f64 = 2.0;
 
 #[derive(Debug, Default)]
 pub struct CommonWorkspace {
@@ -141,7 +143,7 @@ fn residual2(a: &[Point], b: &[Point], pair: (u32, u32), placed: &Placed, s: f64
         .sum()
 }
 
-/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned within `tolerance` until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends.
+/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate(
     a: &[Point],
@@ -175,25 +177,31 @@ pub fn iterate(
         }));
     };
 
-    transform(&placed, rotated);
-    let mut pairs = assign(a, rotated, a_groups, b_groups, tolerance, partial)?.0;
-    let mut iteration = 0;
-    while !pairs.is_empty() {
-        placed = place(
-            a,
-            b,
-            &pairs,
-            &placed.rotation,
-            inverted,
-            (a_centred, b_centred),
-        );
-        iteration += 1;
+    let mut pairs = Vec::new();
+    for tol_k in [LOOSE * tolerance, tolerance] {
         transform(&placed, rotated);
-        let next = assign(a, rotated, a_groups, b_groups, tolerance, partial)?.0;
-        if next == pairs || iteration >= max_iter {
+        pairs = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
+        let mut iteration = 0;
+        while !pairs.is_empty() {
+            placed = place(
+                a,
+                b,
+                &pairs,
+                &placed.rotation,
+                inverted,
+                (a_centred, b_centred),
+            );
+            iteration += 1;
+            transform(&placed, rotated);
+            let next = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
+            if next == pairs || iteration >= max_iter {
+                break;
+            }
+            pairs = next;
+        }
+        if pairs.is_empty() {
             break;
         }
-        pairs = next;
     }
     if pairs.is_empty() {
         return Ok(CommonFit {
@@ -430,8 +438,8 @@ mod tests {
         let mut b = a.clone();
         b[8][0] += 0.29;
         b[9][0] -= 0.29;
-        b[10][2] += 0.31;
-        b[11][2] -= 0.31;
+        b[10][2] += 0.45;
+        b[11][2] -= 0.45;
         let g = Groups::single(12);
         let fit = iterate(
             &a,

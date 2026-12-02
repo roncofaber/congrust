@@ -106,7 +106,7 @@ _CommonResult = tuple[
     tuple[float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool, float],
     tuple[
         NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32],
-        NDArray[np.int32] | None,
+        NDArray[np.int32] | None, str | None,
     ],
     tuple[int, int, int | None, bool],
 ]

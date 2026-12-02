@@ -72,15 +72,17 @@ struct Search<'a, F> {
     largest: usize,
     expansions: usize,
     max_expansions: usize,
+    visit_cost: usize,
     stopped: bool,
     clique: Vec<usize>,
 }
 
-/// Visits cliques larger than `bound`, not in size order, by branch and bound with greedy colouring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the colouring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. At most `max_expansions` branch nodes are expanded.
+/// Visits cliques larger than `bound`, not in size order, by branch and bound with greedy colouring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the colouring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. The budget `max_expansions` is spent one unit per branch node expanded and `visit_cost` units per clique passed to `visit`, so callers whose visits are expensive bound their work too.
 pub fn search_cliques<F>(
     graph: &Graph,
     bound: usize,
     max_expansions: usize,
+    visit_cost: usize,
     mut visit: F,
 ) -> Result<SearchOutcome>
 where
@@ -111,6 +113,7 @@ where
         largest: 0,
         expansions: 0,
         max_expansions,
+        visit_cost,
         stopped: false,
         clique: Vec::new(),
     };
@@ -202,6 +205,10 @@ impl<F: FnMut(&[usize]) -> Result<Prune>> Search<'_, F> {
         if let Prune::AtMost(b) = (self.visit)(&vertices)? {
             self.bound = self.bound.max(b);
         }
+        self.expansions = self.expansions.saturating_add(self.visit_cost);
+        if self.expansions > self.max_expansions {
+            self.stopped = true;
+        }
         Ok(())
     }
 }
@@ -255,7 +262,7 @@ mod tests {
             let omega = maximal.iter().map(Vec::len).max().unwrap();
 
             let mut seen = Vec::new();
-            let outcome = search_cliques(&g, 0, usize::MAX, |c| {
+            let outcome = search_cliques(&g, 0, usize::MAX, 0, |c| {
                 assert!(is_clique(&g, c), "seed {seed}");
                 seen.push(c.to_vec());
                 Ok(Prune::Keep)
@@ -271,7 +278,7 @@ mod tests {
             }
 
             let mut sizes = Vec::new();
-            let outcome = search_cliques(&g, 0, usize::MAX, |c| {
+            let outcome = search_cliques(&g, 0, usize::MAX, 0, |c| {
                 sizes.push(c.len());
                 Ok(Prune::AtMost(c.len()))
             })
@@ -287,7 +294,7 @@ mod tests {
             );
             assert_eq!(sizes.last(), Some(&omega), "seed {seed}");
 
-            let again = search_cliques(&g, omega, usize::MAX, |_| panic!("seed {seed}"));
+            let again = search_cliques(&g, omega, usize::MAX, 0, |_| panic!("seed {seed}"));
             assert_eq!(again.unwrap(), SearchOutcome::Complete { largest: 0 });
         }
     }
@@ -302,7 +309,34 @@ mod tests {
                 }
             }
         }
-        let outcome = search_cliques(&g, 0, 2, |_| Ok(Prune::Keep)).unwrap();
+        let outcome = search_cliques(&g, 0, 2, 0, |_| Ok(Prune::Keep)).unwrap();
         assert_eq!(outcome, SearchOutcome::Incomplete);
+    }
+
+    #[test]
+    fn clique_search_charges_visits_to_the_budget() {
+        let mut g = Graph::new(12);
+        for u in 0..12 {
+            for v in u + 1..12 {
+                if (u + v) % 3 != 0 {
+                    g.add_edge(u, v);
+                }
+            }
+        }
+        let mut free = 0;
+        search_cliques(&g, 0, usize::MAX, 0, |_| {
+            free += 1;
+            Ok(Prune::Keep)
+        })
+        .unwrap();
+        assert!(free > 3);
+        let mut charged = 0;
+        let outcome = search_cliques(&g, 0, 1000, 400, |_| {
+            charged += 1;
+            Ok(Prune::Keep)
+        })
+        .unwrap();
+        assert_eq!(outcome, SearchOutcome::Incomplete);
+        assert!(charged <= 3, "{charged}");
     }
 }

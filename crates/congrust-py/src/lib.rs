@@ -6,7 +6,7 @@ use congrust::methods::AnyAligner;
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
     Aligner, Alignment, BestOf, CommonAlignment, Error, FrameAlign, IterativeAlign, MotifSearch,
-    MotifWorkspace, Point, SphericalAlign, SubAlignment,
+    MotifWorkspace, Point, Side, SphericalAlign, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -903,6 +903,7 @@ type CommonPairs<'py> = (
     Bound<'py, PyArray1<u32>>,
     Bound<'py, PyArray1<u32>>,
     Option<Bound<'py, PyArray2<i32>>>,
+    Option<&'static str>,
 );
 
 type CommonArrays<'py> = (
@@ -941,6 +942,10 @@ fn common_arrays<'py>(
             PyArray1::from_vec(py, a.unmatched_a),
             PyArray1::from_vec(py, a.unmatched_b),
             images,
+            a.periodic.map(|side| match side {
+                Side::A => "a",
+                Side::B => "b",
+            }),
         ),
         (
             a.source.code(),

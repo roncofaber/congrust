@@ -18,12 +18,14 @@ use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::refine_common::{best_of, iterate, CommonFit, CommonWorkspace};
 use crate::blocks::rotation::Rotation;
 use crate::methods::frame::{candidate_rotations, norm, sub, PairLimits, RefBasis, MIN_RADIUS};
-use crate::{CommonAlignment, Error, Point, Result};
+use crate::{CommonAlignment, Error, Point, Result, Side};
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const UNBOUNDED_RADIUS: f64 = 1e150;
 /// Frame candidates from pairs of basis atoms are enough when one of them matches this many atoms; otherwise single-vector candidates are added.
 const ENOUGH_MATCHED: usize = 3;
+/// Expansions charged to the budget for every clique the exact search visits: a visit runs two refinements, each costing about as much as a few hundred branch nodes on clusters of tens of atoms.
+const VISIT_COST: usize = 1000;
 
 /// How the common part is searched.
 #[non_exhaustive]
@@ -80,7 +82,7 @@ impl CommonSearch {
             min_matched: 3,
             max_iter: 50,
             max_nodes: 4000,
-            max_expansions: 10_000_000,
+            max_expansions: 1_000_000,
             strict: false,
         })
     }
@@ -133,12 +135,13 @@ impl CommonSearch {
         Ok(self)
     }
 
+    /// Budget of the exact search, in units of one branch node of the clique search; every clique visited, which costs two refinements, is charged 1000 units. At the default of one million that is at most about a thousand visited cliques, a few seconds on clusters of tens of atoms; the cost grows with the number of atoms. The budget is a count, not a clock, so results are deterministic.
     pub fn with_max_expansions(mut self, max_expansions: usize) -> Result<Self> {
         self.max_expansions = at_least_one(max_expansions, "max_expansions")?;
         Ok(self)
     }
 
-    /// With `strict`, a search with no frame candidates anywhere is an `Error::Degenerate` instead of translation-only starts tagged `Source::Fallback`.
+    /// With `strict`, a search with no frame candidates anywhere is an `Error::Degenerate` instead of translation-only starts tagged `Source::Fallback`, and the exact method returns `Error::InvalidParameter` when `max_nodes` or `max_expansions` is reached instead of the frames result.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
@@ -318,7 +321,9 @@ struct Run<'a> {
 }
 
 impl CommonSearch {
-    /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target, `b` when the sizes are equal; `cell` describes the target, and `images` in the result belong to its atoms. Only labels present in both structures can match. Ties are broken by candidate generation order, so results are deterministic.
+    /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target; `cell` describes the larger structure (`b` when the sizes are equal), and `images` in the result belong to its atoms, `periodic` naming which side that is. Without a cell, equal sizes are searched with both roles and the better result kept (more pairs, then smaller distance, then the order of the arguments). Only labels present in both structures can match. Ties are broken by candidate generation order, so results are deterministic.
+    ///
+    /// With the exact method, a result that does not reach `upper_bound` may come from the frames search that runs when the bound is not met: its `source` is then `Source::Frame`, `exact_completed` is true and `upper_bound` is set.
     pub fn align<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
@@ -348,6 +353,34 @@ impl CommonSearch {
             check_magnitude(&centred, &centroid)?;
         }
         let swapped = b.len() < a.len();
+        let first = self.solve(a, a_labels, b, b_labels, cell, swapped, ws)?;
+        if a.len() != b.len() || cell.is_some() {
+            return Ok(first);
+        }
+        let second = self.solve(a, a_labels, b, b_labels, None, true, ws)?;
+        Ok(match (first, second) {
+            (Some(f), Some(s)) => {
+                let slack = 1e-9 * f.distance.max(1.0);
+                let second_wins = s.n_matched() > f.n_matched()
+                    || (s.n_matched() == f.n_matched() && s.distance < f.distance - slack);
+                Some(if second_wins { s } else { f })
+            }
+            (f, s) => f.or(s),
+        })
+    }
+
+    /// One role assignment: the reference is `b` when `swapped`, else `a`.
+    #[allow(clippy::too_many_arguments)]
+    fn solve<L: Eq + Hash + Clone + Debug>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        b: &[Point],
+        b_labels: &[L],
+        cell: Option<&Cell>,
+        swapped: bool,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<Option<CommonAlignment>> {
         let ((rp, rl), (tp, tl)) = if swapped {
             ((b, b_labels), (a, a_labels))
         } else {
@@ -495,7 +528,33 @@ impl<'a> Run<'a> {
         extract(&self.target, j, radius, self.cell, env)
     }
 
+    fn fits(&self, r_all: f64) -> bool {
+        self.cell
+            .is_none_or(|cell| r_all + 2.0 * self.cfg.tolerance <= cell.max_radius())
+    }
+
+    /// Centres whose environment does not fit the cell are skipped; with a cell too small for every centre, the error names the supercell the smallest one needs.
+    fn check_cell(&self, ws: &mut CommonSearchWorkspace) -> Result<()> {
+        if self.cell.is_none() {
+            return Ok(());
+        }
+        let reach = |i: usize| {
+            self.reference
+                .iter()
+                .map(|&p| norm(sub(p, self.reference[i])))
+                .fold(0.0, f64::max)
+        };
+        let smallest = (0..self.reference.len())
+            .map(reach)
+            .fold(f64::INFINITY, f64::min);
+        if self.fits(smallest) {
+            return Ok(());
+        }
+        self.environment(0, smallest, &mut ws.env)
+    }
+
     fn search(&self, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
+        self.check_cell(ws)?;
         let mut top: Vec<Candidate> = Vec::new();
         self.collect(false, &mut top, ws)?;
         if top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
@@ -598,6 +657,7 @@ impl<'a> Run<'a> {
             &graph,
             self.cfg.min_matched - 1,
             self.cfg.max_expansions,
+            VISIT_COST,
             |clique| {
                 let a_pts: Vec<Point> = clique
                     .iter()
@@ -679,7 +739,7 @@ impl<'a> Run<'a> {
         };
         for i in 0..self.reference.len() {
             let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
-            if centre.basis.is_empty() && centre.axis.is_none() {
+            if !self.fits(centre.r_all) || (centre.basis.is_empty() && centre.axis.is_none()) {
                 continue;
             }
             for j in 0..self.target.len() {
@@ -758,6 +818,9 @@ impl<'a> Run<'a> {
         };
         for i in 0..self.reference.len() {
             let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
+            if !self.fits(centre.r_all) {
+                continue;
+            }
             for j in 0..self.target.len() {
                 if self.target_ids[j] != self.ref_ids[i] {
                     continue;
@@ -938,6 +1001,7 @@ impl<'a> Run<'a> {
             pairs_a,
             pairs_b,
             images: self.cell.map(|_| rows.iter().map(|r| r.2).collect()),
+            periodic: self.cell.map(|_| if swapped { Side::A } else { Side::B }),
             tolerance: self.cfg.tolerance,
             source,
             upper_bound: None,
@@ -1401,6 +1465,297 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A planted cluster (label 0) spread over `radius` and a periodic structure of `width` holding the rotated copy across a boundary plus fillers of an unrelated label.
+    fn periodic_pair(seed: u64, n: usize, radius: f64, width: f64) -> (Vec<Point>, Vec<Point>) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let rotation = random_rotation(&mut rng);
+        let mut taken = Vec::new();
+        let small = separated(&mut rng, n, (0.0, radius), 1.0, &mut taken);
+        let anchor = [width - 0.4, width / 2.0, 0.3];
+        let wrap = |p: Point| -> Point { std::array::from_fn(|k| p[k].rem_euclid(width)) };
+        let mut big: Vec<Point> = small
+            .iter()
+            .map(|&p| {
+                let mut q = move_point(p, &rotation, 1.0, anchor);
+                for c in &mut q {
+                    *c += rng.gen_range(-0.05..0.05);
+                }
+                wrap(q)
+            })
+            .collect();
+        let cell = cubic(width);
+        while big.len() < n + 20 {
+            let p: Point = std::array::from_fn(|_| rng.gen_range(0.0..width));
+            if big
+                .iter()
+                .all(|&q| norm(cell.min_image(sub(p, q)).0) >= 1.5)
+            {
+                big.push(p);
+            }
+        }
+        (small, big)
+    }
+
+    fn big_labels(n_small: usize, n_big: usize) -> Vec<u8> {
+        (0..n_big)
+            .map(|k| if k < n_small { 0 } else { 7 })
+            .collect()
+    }
+
+    fn unwrap_side(
+        points: &[Point],
+        pairs: &[u32],
+        images: &[[i32; 3]],
+        cell: &Cell,
+    ) -> Vec<Point> {
+        let lattice = cell.lattice();
+        pairs
+            .iter()
+            .zip(images)
+            .map(|(&p, image)| {
+                std::array::from_fn(|c| {
+                    points[p as usize][c]
+                        + (0..3).map(|m| image[m] as f64 * lattice[m][c]).sum::<f64>()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn periodic_side_is_named_and_the_reconstruction_holds_for_both() {
+        let width = 14.0;
+        let cell = cubic(width);
+        let (small, big) = periodic_pair(7, 8, 2.0, width);
+        let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
+        for big_first in [false, true] {
+            let r = if big_first {
+                search().align(
+                    &big,
+                    &lb,
+                    &small,
+                    &ls,
+                    Some(&cell),
+                    &mut CommonSearchWorkspace::default(),
+                )
+            } else {
+                search().align(
+                    &small,
+                    &ls,
+                    &big,
+                    &lb,
+                    Some(&cell),
+                    &mut CommonSearchWorkspace::default(),
+                )
+            }
+            .unwrap()
+            .unwrap();
+            assert_eq!(r.n_matched(), 8, "big_first {big_first}");
+            let expected = if big_first { Side::A } else { Side::B };
+            assert_eq!(r.periodic, Some(expected));
+            let images = r.images.as_ref().unwrap();
+            assert!(images.iter().any(|i| *i != [0; 3]));
+            let (a_pts, b_pts) = if big_first {
+                (&big, &small)
+            } else {
+                (&small, &big)
+            };
+            let a_u = if big_first {
+                unwrap_side(a_pts, &r.pairs_a, images, &cell)
+            } else {
+                r.pairs_a.iter().map(|&i| a_pts[i as usize]).collect()
+            };
+            let b_u = if big_first {
+                r.pairs_b.iter().map(|&j| b_pts[j as usize]).collect()
+            } else {
+                unwrap_side(b_pts, &r.pairs_b, images, &cell)
+            };
+            let s = if r.inverted { -1.0 } else { 1.0 };
+            for (k, (pa, pb)) in a_u.iter().zip(&b_u).enumerate() {
+                let d = sub(*pb, r.matched_centroid);
+                let moved: Point = std::array::from_fn(|c| {
+                    s * (0..3).map(|m| r.rotation[c][m] * d[m]).sum::<f64>() + r.translation[c]
+                });
+                assert!(
+                    dist(moved, *pa) <= TOL + 1e-8,
+                    "big_first {big_first} pair {k}"
+                );
+            }
+            if big_first {
+                let moved = r.apply(&small).unwrap();
+                for (k, (&i, &j)) in r.pairs_a.iter().zip(&r.pairs_b).enumerate() {
+                    let _ = i;
+                    assert!(dist(moved[j as usize], a_u[k]) <= TOL + 1e-8);
+                }
+            } else {
+                assert!(matches!(r.apply(&big), Err(Error::InvalidParameter(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn centres_that_overflow_the_cell_are_skipped() {
+        let width = 12.0;
+        let cell = cubic(width);
+        let (small, big) = periodic_pair(3, 11, 3.5, width);
+        let reach: Vec<f64> = small
+            .iter()
+            .map(|&p| small.iter().map(|&q| dist(p, q)).fold(0.0, f64::max))
+            .collect();
+        let limit = cell.max_radius() - 2.0 * TOL;
+        assert!(reach.iter().any(|&r| r > limit) && reach.iter().any(|&r| r <= limit));
+        let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
+        let r = search()
+            .align(
+                &small,
+                &ls,
+                &big,
+                &lb,
+                Some(&cell),
+                &mut CommonSearchWorkspace::default(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.n_matched(), 11);
+
+        let tiny = cubic(6.0);
+        let err = search()
+            .align(
+                &small,
+                &ls,
+                &big,
+                &lb,
+                Some(&tiny),
+                &mut CommonSearchWorkspace::default(),
+            )
+            .unwrap_err();
+        match err {
+            Error::InvalidParameter(msg) => assert!(msg.contains("repeat the cell"), "{msg}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn equal_sizes_are_searched_with_both_roles() {
+        for seed in 0..400u64 {
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let a: Vec<Point> = (0..9)
+                .map(|_| std::array::from_fn(|_| rng.gen_range(-3.0..3.0)))
+                .collect();
+            let labels: Vec<u8> = (0..9).map(|k| (k % 3 == 1) as u8).collect();
+            let rotation = random_rotation(&mut rng);
+            let mut b: Vec<Point> = a
+                .iter()
+                .map(|&p| move_point(p, &rotation, 1.0, [0.0; 3]))
+                .collect();
+            for (k, p) in b.iter_mut().enumerate() {
+                let spread = if k < 3 { 2.0 } else { 0.15 };
+                for c in p.iter_mut() {
+                    *c += rng.gen_range(-spread..spread);
+                }
+            }
+            let ab = align(&search(), &a, &labels, &b, &labels);
+            let ba = align(&search(), &b, &labels, &a, &labels);
+            let n = |r: &Option<CommonAlignment>| r.as_ref().map_or(0, |r| r.n_matched());
+            assert_eq!(n(&ab), n(&ba), "seed {seed}");
+            if let (Some(x), Some(y)) = (&ab, &ba) {
+                assert!((x.distance - y.distance).abs() < 1e-6, "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_rarely_trail_the_exact_search_on_noisy_environments() {
+        let mut base: Vec<Point> = vec![[0.0; 3]];
+        for axis in 0..3 {
+            for sign in [2.5, -2.5] {
+                let mut p = [0.0; 3];
+                p[axis] = sign;
+                base.push(p);
+            }
+        }
+        base.extend([
+            [2.0, 2.0, 1.5],
+            [-2.0, 2.0, -1.5],
+            [2.0, -2.0, -1.5],
+            [-2.0, -2.0, 1.5],
+            [3.4, 0.5, 0.3],
+            [-0.4, 3.3, -0.8],
+            [0.2, -0.7, 3.5],
+        ]);
+        let labels: Vec<u8> = (0..base.len())
+            .map(|k| (k > 0) as u8 + (k > 6) as u8)
+            .collect();
+        let keep: Vec<usize> = (0..base.len()).filter(|k| ![6, 12].contains(k)).collect();
+        let tol = 0.5;
+        let frames = CommonSearch::new(tol).unwrap();
+        let exact = frames.clone().with_method(CommonMethod::Exact);
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let noisy = |p: Point, rng: &mut ChaCha8Rng| -> Point {
+            std::array::from_fn(|k| p[k] + rng.gen_range(-0.3..0.3))
+        };
+        let mut trailing = 0;
+        for _ in 0..60 {
+            let a: Vec<Point> = base.iter().map(|&p| noisy(p, &mut rng)).collect();
+            let mut b: Vec<Point> = keep.iter().map(|&k| noisy(base[k], &mut rng)).collect();
+            let mut lb: Vec<u8> = keep.iter().map(|&k| labels[k]).collect();
+            b.push([1.8, 1.8, -1.8]);
+            lb.push(1);
+            let rotation = random_rotation(&mut rng);
+            let b: Vec<Point> = b
+                .iter()
+                .map(|&p| move_point(p, &rotation, 1.0, [0.0; 3]))
+                .collect();
+            let n = |c: &CommonSearch| align(c, &a, &labels, &b, &lb).map_or(0, |r| r.n_matched());
+            if n(&frames) < n(&exact) {
+                trailing += 1;
+            }
+        }
+        assert!(trailing <= 15, "{trailing} of 60");
+    }
+
+    #[test]
+    fn exact_visits_are_charged_to_the_budget() {
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let mut lattice: Vec<Point> = Vec::new();
+        for i in 0..5 {
+            for j in 0..5 {
+                for k in 0..5 {
+                    lattice.push([i as f64 * 2.5, j as f64 * 2.5, k as f64 * 2.5]);
+                }
+            }
+        }
+        let centre = [5.0, 5.0, 5.0];
+        lattice.sort_by(|p, q| dist(*p, centre).total_cmp(&dist(*q, centre)));
+        lattice.truncate(60);
+        let mut jitter =
+            |p: &Point| -> Point { std::array::from_fn(|k| p[k] + rng.gen_range(-0.1..0.1)) };
+        let a: Vec<Point> = lattice.iter().map(&mut jitter).collect();
+        let b: Vec<Point> = lattice[3..].iter().map(&mut jitter).collect();
+        let (la, lb) = (vec![0u8; a.len()], vec![0u8; b.len()]);
+        let capped = CommonSearch::new(1.0)
+            .unwrap()
+            .with_method(CommonMethod::Exact)
+            .with_max_expansions(5_000)
+            .unwrap()
+            .with_strict(true);
+        let started = std::time::Instant::now();
+        let err = capped
+            .align(
+                &a,
+                &la,
+                &b,
+                &lb,
+                None,
+                &mut CommonSearchWorkspace::default(),
+            )
+            .unwrap_err();
+        match err {
+            Error::InvalidParameter(msg) => assert!(msg.contains("max_expansions"), "{msg}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 
     #[test]

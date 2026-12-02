@@ -1,8 +1,15 @@
 use crate::{Error, Point, Result, Source};
 
-/// Largest-common-part result: matched atom pairs of structure A (the reference) and B, with the rigid motion that brings the B atoms onto the A atoms.
+/// One of the two structures of a common-part search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    A,
+    B,
+}
+
+/// Largest-common-part result: matched atom pairs of structures A and B, with the rigid motion that brings the B atoms onto the A atoms.
 ///
-/// `aligned_b[k] = s * R @ (b[pairs_b[k]] - matched_centroid) + translation`, with `s = -1` when `inverted`.
+/// With `a_u` and `b_u` the atoms of A and B, those of the periodic side (`periodic`) unwrapped by `images` as `unwrapped[pairs[k]] = original[pairs[k]] + images[k] @ lattice` and the other side unchanged, `aligned_b[k] = s * R @ (b_u[pairs_b[k]] - matched_centroid) + translation` lies within `tolerance` of `a_u[pairs_a[k]]`, with `s = -1` when `inverted`. Only the periodic side needs unwrapping: the other side is a cluster.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CommonAlignment {
@@ -16,6 +23,8 @@ pub struct CommonAlignment {
     pub unmatched_a: Vec<u32>,
     pub unmatched_b: Vec<u32>,
     pub images: Option<Vec<[i32; 3]>>,
+    /// The structure `images` belong to, `None` for a cluster match.
+    pub periodic: Option<Side>,
     pub tolerance: f64,
     pub source: Source,
     pub upper_bound: Option<usize>,
@@ -36,11 +45,11 @@ impl CommonAlignment {
         self.upper_bound == Some(self.n_matched())
     }
 
-    /// Moves every B atom with the rigid transform; not defined for periodic matches, whose atoms need unwrapping first.
+    /// Moves every B atom with the rigid transform; not defined when B is the periodic side, whose atoms need unwrapping first.
     pub fn apply(&self, b: &[Point]) -> Result<Vec<Point>> {
-        if self.images.is_some() {
+        if self.periodic == Some(Side::B) {
             return Err(Error::InvalidParameter(
-                "apply is not defined for a periodic match".into(),
+                "apply is not defined when b is the periodic structure".into(),
             ));
         }
         let s = if self.inverted { -1.0 } else { 1.0 };
@@ -107,6 +116,7 @@ mod tests {
                 unmatched_a: vec![3],
                 unmatched_b: vec![0, 2],
                 images: None,
+                periodic: None,
                 tolerance: 0.1,
                 source: Source::Direct,
                 upper_bound: Some(3),
@@ -128,6 +138,9 @@ mod tests {
             common.upper_bound = None;
             assert!(!common.certified());
             common.images = Some(vec![[0; 3]; 3]);
+            common.periodic = Some(Side::A);
+            assert!(common.apply(&b).is_ok());
+            common.periodic = Some(Side::B);
             assert!(matches!(common.apply(&b), Err(Error::InvalidParameter(_))));
         }
     }

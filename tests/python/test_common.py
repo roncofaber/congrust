@@ -102,6 +102,7 @@ def test_periodic_common_part_across_boundary(rng):
     result = congrust.CommonSearch(TOL).align(a, b, SYMBOLS, SYMBOLS, cell=CELL)
     assert result.n_matched == 5 and result.rmsd < 1e-8
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
+    assert result.periodic == "b"
     sign = -1.0 if result.inverted else 1.0
     unwrapped = b[result.pairs_b] + result.images @ CELL
     moved = sign * (unwrapped - result.matched_centroid) @ result.rotation.T + result.translation
@@ -110,6 +111,23 @@ def test_periodic_common_part_across_boundary(rng):
         result.apply(b)
     with pytest.raises(ValueError, match="cell"):
         congrust.CommonSearch(TOL, method="exact").align(a, b, SYMBOLS, SYMBOLS, cell=CELL)
+
+
+def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
+    centre = np.array([0.2, 0.1, 12.8])
+    cluster = COMMON.copy()
+    wrapped = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    big = np.vstack([wrapped, [[6.0, 6.0, 6.0], [3.0, 9.0, 5.0]]])
+    big_symbols = [*SYMBOLS, "X", "X"]
+    result = congrust.CommonSearch(TOL).align(big, cluster, big_symbols, SYMBOLS, cell=CELL)
+    assert result.n_matched == 5 and result.periodic == "a"
+    assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
+    sign = -1.0 if result.inverted else 1.0
+    unwrapped = big[result.pairs_a] + result.images @ CELL
+    moved = sign * (cluster[result.pairs_b] - result.matched_centroid) @ result.rotation.T
+    np.testing.assert_allclose(moved + result.translation, unwrapped, atol=1e-8)
+    np.testing.assert_allclose(result.apply(cluster)[result.pairs_b], unwrapped, atol=1e-8)
+    assert congrust.CommonSearch(TOL).align(cluster, cluster, SYMBOLS, SYMBOLS).periodic is None
 
 
 def test_one_to_many_ragged_and_thread_independent(rng):
@@ -176,7 +194,7 @@ def test_settings_pickle_and_read_only(rng):
         "frames", True, 4, 16,
     )
     assert (defaults.max_pairs, defaults.min_matched, defaults.max_iter) == (64, 3, 50)
-    assert (defaults.max_nodes, defaults.max_expansions, defaults.strict) == (4000, 10_000_000, False)
+    assert (defaults.max_nodes, defaults.max_expansions, defaults.strict) == (4000, 1_000_000, False)
 
     a, b, sa, sb, _ = pair(rng)
     result = congrust.CommonSearch(TOL).align(a, b, sa, sb)
