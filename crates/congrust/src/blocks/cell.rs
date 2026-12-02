@@ -73,7 +73,8 @@ impl Cell {
         for (a, im) in image.iter_mut().enumerate() {
             let f =
                 d[0] * self.inverse[0][a] + d[1] * self.inverse[1][a] + d[2] * self.inverse[2][a];
-            *im = -(f.round() as i32);
+            let shift = f.round().clamp(-f64::from(i32::MAX), f64::from(i32::MAX));
+            *im = -(shift as i32);
             for (k, o) in out.iter_mut().enumerate() {
                 *o += f64::from(*im) * self.lattice[a][k];
             }
@@ -86,6 +87,16 @@ impl Cell {
 mod tests {
     use super::*;
     use approx::assert_abs_diff_eq;
+
+    #[test]
+    fn min_image_saturates_instead_of_overflowing() {
+        let cell = Cell::new([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]).unwrap();
+        for sign in [-1.0, 1.0] {
+            let (out, image) = cell.min_image([sign * 3e10, 0.0, 0.0]);
+            assert_eq!(image[0], -(sign as i32) * i32::MAX);
+            assert!(out[0].is_finite() && out[0].abs() > 1e9);
+        }
+    }
 
     fn brute(cell: &Cell, d: Point) -> f64 {
         let l = cell.lattice();

@@ -26,7 +26,6 @@ __all__ = [
 ]
 
 __version__ = _core.__version__
-
 _MAX_COST = 1e150
 
 SOURCES = (
@@ -328,8 +327,8 @@ class SphericalAlign(_Method):
             raise ValueError(f"scale must be a number, got {scale!r}") from None
         self._core = _core.Spherical(
             scale, _count(lmax, "lmax", 0), _groups(groups), bool(invert),
-            _count(n_peaks, "n_peaks", 0),
-            _count(n_refine_peaks, "n_refine_peaks", 0), _count(max_iter, "max_iter", 0),
+            _count(n_peaks, "n_peaks", 1),
+            _count(n_refine_peaks, "n_refine_peaks", 0), _count(max_iter, "max_iter", 1),
             bool(strict),
         )
 
@@ -462,7 +461,7 @@ class BestOf(_Method):
 
 
 def kabsch(reference, target, inverted: bool = False) -> Alignment:
-    """Best rotation, optionally with inversion, for atoms already in matching order."""
+    """Best rotation for atoms already in matching order; with ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise), and the two orientations are never compared."""
     reference = _points(reference, "reference")
     target = _points(target, "target")
     if reference.shape != target.shape:
@@ -736,6 +735,15 @@ class MotifSearch:
         if cells is None:
             lattices = [None] * len(structures)
         else:
+            try:
+                two_d = np.ndim(cells) == 2
+            except ValueError:
+                two_d = False
+            if two_d:
+                raise ValueError(
+                    "cells must be a sequence with one cell per structure (or None), not a "
+                    "single 2-D array; pass [cell] * len(structures) to share one cell"
+                )
             lattices = [_cell(c) for c in cells]
             if len(lattices) != len(structures):
                 raise ValueError(f"cells has {len(lattices)} entries for {len(structures)} structures")
@@ -751,3 +759,6 @@ def groups_from_labels(labels) -> list[np.ndarray]:
     for i, label in enumerate(labels):
         slots.setdefault(label, []).append(i)
     return [np.asarray(members, dtype=np.int64) for members in slots.values()]
+
+
+from . import ase  # noqa: E402,F401

@@ -266,10 +266,11 @@ fn check_set<A: Aligner>(m: &A, set: &StructureSet) -> Result<()> {
 }
 
 fn prepare_all<A: Aligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>> {
-    (0..set.len())
+    let prepared: Vec<Result<A::Prepared>> = (0..set.len())
         .into_par_iter()
         .map(|i| m.prepare(set.get(i)))
-        .collect()
+        .collect();
+    prepared.into_iter().collect()
 }
 
 fn run_grid<A: Aligner>(

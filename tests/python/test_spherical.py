@@ -106,3 +106,9 @@ def test_integer_settings_beyond_the_native_range_are_value_errors():
     for kw in ({"lmax": 2**70}, {"n_peaks": 2**70}, {"max_iter": 2**70}):
         with pytest.raises(ValueError):
             congrust.SphericalAlign(**kw)
+
+
+def test_peak_and_iteration_counts_must_be_positive():
+    for kw in ({"n_peaks": 0}, {"max_iter": 0}):
+        with pytest.raises(ValueError, match="at least 1"):
+            congrust.SphericalAlign(**kw)

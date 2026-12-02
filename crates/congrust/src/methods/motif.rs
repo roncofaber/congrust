@@ -275,12 +275,15 @@ fn compact<T>(v: &mut Vec<T>, keep: &[bool]) {
     });
 }
 
-/// Minimal rotation taking the direction of `u` onto the direction of `v`.
+/// Minimal rotation taking the direction of `u` onto the direction of `v`, built as a product of two reflections so it is orthogonal to rounding for every angle.
 fn rotation_between(u: Point, v: Point) -> Rotation {
     let (nu, nv) = (norm(u), norm(v));
     let (u, v) = (u.map(|x| x / nu), v.map(|x| x / nv));
-    let c = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    if c < -1.0 + 1e-12 {
+    let d = [u[0] + v[0], u[1] + v[1], u[2] + v[2]];
+    let nd = norm(d);
+    let m = if nd > 1e-8 {
+        d.map(|x| x / nd)
+    } else {
         let e = if u[0].abs() <= u[1].abs() && u[0].abs() <= u[2].abs() {
             [1.0, 0.0, 0.0]
         } else if u[1].abs() <= u[2].abs() {
@@ -294,22 +297,17 @@ fn rotation_between(u: Point, v: Point) -> Rotation {
             u[0] * e[1] - u[1] * e[0],
         ];
         let nw = norm(w);
-        let w = w.map(|x| x / nw);
         return std::array::from_fn(|i| {
-            std::array::from_fn(|j| 2.0 * w[i] * w[j] - if i == j { 1.0 } else { 0.0 })
+            std::array::from_fn(|j| 2.0 * w[i] * w[j] / (nw * nw) - if i == j { 1.0 } else { 0.0 })
         });
-    }
-    let k = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let cross = [[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]];
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            (if i == j { c } else { 0.0 }) + cross[i][j] + k[i] * k[j] / (1.0 + c)
+    };
+    let reflect = |a: Point| -> Rotation {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 } - 2.0 * a[i] * a[j])
         })
-    })
+    };
+    let (hm, hv) = (reflect(m), reflect(v));
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| hv[i][k] * hm[k][j]).sum()))
 }
 
 fn relative_to_centre(env: &Environment, out: &mut Vec<Point>) {
@@ -971,6 +969,39 @@ mod tests {
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn rotation_between_is_orthogonal_near_antiparallel() {
+        let mut rng = ChaCha8Rng::seed_from_u64(61);
+        for trial in 0..4000 {
+            let u: Point = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+            let delta = match trial % 4 {
+                0 => 1.0,
+                1 => 1e-4,
+                2 => 1e-6,
+                _ => 1e-9,
+            };
+            let sign = if trial % 8 < 4 { 1.0 } else { -1.0 };
+            let v: Point = std::array::from_fn(|i| sign * u[i] + delta * rng.gen_range(-1.0..1.0));
+            let r = rotation_between(u, v);
+            for i in 0..3 {
+                for j in 0..3 {
+                    let dot: f64 = (0..3).map(|k| r[k][i] * r[k][j]).sum();
+                    assert!((dot - f64::from(i == j)).abs() < 1e-12, "trial {trial}");
+                }
+            }
+            let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+                - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+                + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+            assert!((det - 1.0).abs() < 1e-12, "trial {trial}");
+            let (nu, nv) = (norm(u), norm(v));
+            let image: Point =
+                std::array::from_fn(|i| (0..3).map(|k| r[i][k] * u[k]).sum::<f64>() / nu);
+            for i in 0..3 {
+                assert!((image[i] - v[i] / nv).abs() < 1e-7, "trial {trial}");
+            }
+        }
+    }
 
     fn random_rotation(rng: &mut ChaCha8Rng) -> Rotation {
         let q = loop {

@@ -475,6 +475,24 @@ fn best_of_rejects_mismatched_prepared_and_workspace() {
 }
 
 #[test]
+fn prepare_error_is_the_lowest_index_at_any_thread_count() {
+    let m = method();
+    let mut coords = clusters(300, 77);
+    coords[40 * N_ATOMS][0] = 1e160;
+    coords[41 * N_ATOMS][1] = f64::NAN;
+    let set = StructureSet::new(&coords, N_ATOMS).unwrap();
+    let reference = clusters(1, 78);
+    for threads in [Some(1), Some(2), Some(8), Some(31), None] {
+        for _ in 0..20 {
+            assert_eq!(
+                one_to_many(&m, &reference, &set, Output::Full, threads).unwrap_err(),
+                Error::OutOfRange
+            );
+        }
+    }
+}
+
+#[test]
 fn best_of_batch_is_thread_independent() {
     let refs: Vec<Point> = (0..5).flat_map(|s| random_cloud(9, 40 + s)).collect();
     let tgts: Vec<Point> = (0..4).flat_map(|s| random_cloud(9, 50 + s)).collect();

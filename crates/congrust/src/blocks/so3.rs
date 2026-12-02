@@ -119,7 +119,7 @@ impl Grid {
         }
     }
 
-    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true. The even-`l` and odd-`l` spectra are built once; as both outputs are real, one column FFT of `(E + O) + i (E - O)` yields them as real and imaginary parts.
+    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true. The even-`l` and odd-`l` spectra are built once; as both outputs are real, one column FFT of `(E + O) + i (E - O)` yields them as real and imaginary parts. This requires every `l` block of `c` to be Hermitian, as the blocks from `overlap::coefficients` are; only then are both 2D transforms real.
     pub fn evaluate_pair(
         &self,
         c: &Coefficients,

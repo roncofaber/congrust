@@ -209,6 +209,39 @@ def test_settings_and_pickle(rng):
     np.testing.assert_array_equal(again.permutation, result.permutation)
 
 
+def test_cells_rejects_a_single_two_dimensional_array(rng):
+    structures = np.stack([plant(rng, np.zeros(3))[0] for _ in range(3)])
+    search = congrust.MotifSearch()
+    with pytest.raises(ValueError, match="cells"):
+        search.one_to_many(MOTIF, structures, SYMBOLS, [SYMBOLS] * 3, cells=CELL)
+    found = search.one_to_many(MOTIF, structures, SYMBOLS, [SYMBOLS] * 3, cells=[CELL] * 3)
+    assert len(found) == 3
+
+
+def test_collinear_motif_rotation_stays_orthogonal(rng):
+    motif = np.array([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    symbols = ["A", "B", "A"]
+    off_axis = np.array([[1.0, 2.0, 0.5], [-1.5, 1.0, -2.0]])
+    for delta in (1.5e-6, 1e-5, 1e-7):
+        angle = np.pi - delta
+        c, s = np.cos(angle), np.sin(angle)
+        spin = np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+        target = np.concatenate([motif @ spin.T + [2.0, -1.0, 4.0], off_axis + 6.0])
+        result = congrust.MotifSearch().align(motif, target, symbols, symbols + ["C", "C"])
+        rot = np.asarray(result.rotation)
+        assert np.abs(rot.T @ rot - np.eye(3)).max() < 1e-12
+        assert abs(np.linalg.det(rot) - 1.0) < 1e-12
+        moved = result.apply(target)
+        np.testing.assert_allclose(
+            np.linalg.norm(moved[3] - moved[4]), np.linalg.norm(off_axis[0] - off_axis[1]),
+            atol=1e-10,
+        )
+
+
+def test_ase_submodule_is_available_after_import():
+    assert congrust.ase.motif_inputs is not None
+
+
 def test_ase_motif_inputs():
     ase = pytest.importorskip("ase")
     from congrust import ase as congrust_ase
