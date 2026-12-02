@@ -19,9 +19,9 @@ pub fn assign(
     tolerance: f64,
     ws: &mut Workspace,
 ) -> Result<(Vec<(u32, u32)>, f64)> {
-    if !(tolerance.is_finite() && tolerance > 0.0) {
+    if !(tolerance.is_finite() && tolerance > 0.0 && (tolerance * tolerance).is_normal()) {
         return Err(Error::InvalidParameter(
-            "tolerance must be finite and positive".into(),
+            "tolerance must be finite and positive, with a normal square".into(),
         ));
     }
     for (len, expected) in [
@@ -212,5 +212,8 @@ mod tests {
         assert!((total - expected).abs() < 1e-12);
         assert!(assign(&r, &t, &g, &gt, f64::NAN, &mut Workspace::default()).is_err());
         assert!(assign(&r, &t, &g, &gt, 0.0, &mut Workspace::default()).is_err());
+        for bad in [1e-200, 1e160] {
+            assert!(assign(&r, &t, &g, &gt, bad, &mut Workspace::default()).is_err());
+        }
     }
 }

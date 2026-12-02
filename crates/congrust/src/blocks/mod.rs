@@ -10,6 +10,7 @@ pub mod labels;
 pub mod overlap;
 pub mod partial;
 pub mod refine;
+pub mod refine_common;
 pub mod refine_sub;
 pub mod rotation;
 pub mod so3;
