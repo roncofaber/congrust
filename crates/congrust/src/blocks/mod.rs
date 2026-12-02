@@ -4,6 +4,7 @@ pub mod frames;
 pub mod geometry;
 pub mod groups;
 pub mod kabsch;
+pub mod labels;
 pub mod overlap;
 pub mod refine;
 pub mod rotation;

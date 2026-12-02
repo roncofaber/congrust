@@ -4,11 +4,13 @@ pub mod batch;
 pub mod blocks;
 pub mod error;
 pub mod methods;
+pub mod sub_alignment;
 
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use blocks::groups::Groups;
 pub use error::{Error, Result};
 pub use methods::{BestOf, FrameAlign, IterativeAlign, SphericalAlign};
+pub use sub_alignment::SubAlignment;
 
 pub type Point = [f64; 3];

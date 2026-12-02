@@ -57,9 +57,9 @@ fn run(
             });
         }
     }
-    if reference_groups.iter().count() != target_groups.iter().count() {
+    if reference_groups.iter().count() > target_groups.iter().count() {
         return Err(Error::InvalidGroups(
-            "reference and target have different numbers of groups".into(),
+            "the target has fewer groups than the reference".into(),
         ));
     }
     for (g, (rm, tm)) in reference_groups
@@ -232,6 +232,28 @@ mod tests {
         assert_eq!(seen.len(), 5);
         assert!(perm.0.iter().all(|&j| j < 8));
         assert!(h <= 1.1 + 1e-12);
+    }
+
+    #[test]
+    fn cshda_accepts_extra_target_groups() {
+        let reference = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        let target = [
+            [5.1, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [1.1, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [7.0, 0.0, 0.0],
+        ];
+        let rg = Groups::from_labels(&[0, 0, 1]);
+        let tg = Groups::new(vec![vec![1, 2], vec![0], vec![3, 4]], 5).unwrap();
+        let (perm, h) = assign(&reference, &target, &rg, &tg, &mut Workspace::default()).unwrap();
+        assert_eq!(perm.0, vec![1, 2, 0]);
+        assert!((h - 0.1).abs() < 1e-12);
+        let short = Groups::from_labels(&[0, 0, 0, 0, 0]);
+        assert!(matches!(
+            assign(&reference, &target, &rg, &short, &mut Workspace::default()),
+            Err(Error::InvalidGroups(_))
+        ));
     }
 
     #[test]
