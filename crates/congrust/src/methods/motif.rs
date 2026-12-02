@@ -15,11 +15,10 @@ use crate::blocks::groups::Groups;
 use crate::blocks::labels::paired;
 use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub_about, SubWorkspace};
-use crate::blocks::rotation::{matmul, rotation_between, Rotation};
+use crate::blocks::rotation::{matmul, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
 use crate::methods::frame::{
-    mirror_rotation, norm, proper_rotation, ranked_pairs, sub, CUTOFF_SLACK, MAX_PAIRS_PER_BASIS,
-    MIN_RADIUS,
+    candidate_rotations, norm, sub, PairLimits, RefBasis, CUTOFF_SLACK, MIN_RADIUS,
 };
 use crate::{Error, Point, Result, SubAlignment};
 
@@ -710,7 +709,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Candidate rotations of one environment (target atoms relative to the centre) in generation order. A motif with two independent directions yields one rotation per matched pair of basis atoms and target atoms; a collinear motif only has its axis, which is mapped onto the best matching target directions, the rotation about the axis being irrelevant.
     fn rotations(
         &self,
         near: &[u32],
@@ -719,65 +717,23 @@ impl Run<'_> {
         pairs: &mut Vec<(f64, u32, u32)>,
         out: &mut Vec<(Rotation, bool)>,
     ) {
-        out.clear();
         let motif = &self.motif;
-        let orientations: &[bool] = if self.cfg.invert {
-            &[false, true]
-        } else {
-            &[false]
+        let reference = RefBasis {
+            relative: &motif.relative,
+            ids: &motif.ids,
+            basis: &motif.basis,
+            axis: motif.axis,
         };
-        if let Some((axis, atom)) = motif.axis {
-            let wanted = motif.ids[atom as usize];
-            let radius = norm(axis);
-            pairs.clear();
-            pairs.extend(
-                near.iter()
-                    .filter(|&&p| env_ids[p as usize] == wanted)
-                    .map(|&p| ((norm(relative[p as usize]) - radius).abs(), p, 0)),
-            );
-            pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            pairs.truncate(MAX_PAIRS_PER_BASIS);
-            for &(_, p, _) in pairs.iter() {
-                let target = relative[p as usize];
-                for &inverted in orientations {
-                    let goal = if inverted { axis.map(|x| -x) } else { axis };
-                    out.push((rotation_between(target, goal), inverted));
-                }
-            }
-            return;
-        }
-        for &i in &motif.basis {
-            for &j in &motif.basis {
-                if i == j {
-                    continue;
-                }
-                let (ai, aj) = (motif.relative[i as usize], motif.relative[j as usize]);
-                let Some(fa) = frame(ai, aj) else {
-                    continue;
-                };
-                ranked_pairs(
-                    pairs,
-                    near,
-                    relative,
-                    |p| env_ids[p as usize],
-                    (motif.ids[i as usize], motif.ids[j as usize]),
-                    (norm(ai), norm(aj), norm(sub(ai, aj))),
-                );
-                for &(_, p, q) in pairs.iter() {
-                    let Some(fb) = frame(relative[p as usize], relative[q as usize]) else {
-                        continue;
-                    };
-                    for &inverted in orientations {
-                        let rotation = if inverted {
-                            mirror_rotation(&fa, &fb)
-                        } else {
-                            proper_rotation(&fa, &fb)
-                        };
-                        out.push((rotation, inverted));
-                    }
-                }
-            }
-        }
+        candidate_rotations(
+            &reference,
+            self.cfg.invert,
+            PairLimits::UNBOUNDED,
+            near,
+            relative,
+            env_ids,
+            pairs,
+            out,
+        );
     }
 
     fn no_candidates_cause(&self) -> &'static str {

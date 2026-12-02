@@ -1,0 +1,1247 @@
+use std::collections::{HashMap, HashSet};
+use std::fmt::Debug;
+use std::hash::Hash;
+
+use crate::alignment::Source;
+use crate::blocks::cell::Cell;
+use crate::blocks::environment::{extract, Environment};
+use crate::blocks::frames::frame;
+use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::groups::Groups;
+use crate::blocks::refine::{rotate_into, Start};
+use crate::blocks::refine_common::{best_of, CommonFit, CommonWorkspace};
+use crate::blocks::rotation::Rotation;
+use crate::methods::frame::{candidate_rotations, norm, sub, PairLimits, RefBasis, MIN_RADIUS};
+use crate::{CommonAlignment, Error, Point, Result};
+
+const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+const UNBOUNDED_RADIUS: f64 = 1e150;
+/// Frame candidates from pairs of basis atoms are enough when one of them matches this many atoms; otherwise single-vector candidates are added.
+const ENOUGH_MATCHED: usize = 3;
+
+/// How the common part is searched.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonMethod {
+    /// Local frames around same-label centre pairs, refined by truncated least squares.
+    Frames,
+    /// Exact search over the consistency graph.
+    Exact,
+}
+
+/// Largest set of same-label atom pairs of two structures that one rigid motion (rotation, optional inversion, translation) brings within a tolerance.
+///
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i, compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it suits clusters and environments of tens to a few hundred atoms.
+#[derive(Debug, Clone)]
+pub struct CommonSearch {
+    tolerance: f64,
+    method: CommonMethod,
+    invert: bool,
+    k_ref: usize,
+    n_frames: usize,
+    max_pairs: usize,
+    min_matched: usize,
+    max_iter: usize,
+    max_nodes: usize,
+    max_expansions: usize,
+    strict: bool,
+}
+
+fn at_least_one(value: usize, name: &str) -> Result<usize> {
+    if value == 0 {
+        return Err(Error::InvalidParameter(format!(
+            "{name} must be at least 1"
+        )));
+    }
+    Ok(value)
+}
+
+impl CommonSearch {
+    /// `tolerance` is in the length unit of the coordinates and must be finite and positive, with a normal square.
+    pub fn new(tolerance: f64) -> Result<CommonSearch> {
+        if !(tolerance.is_finite() && tolerance > 0.0 && (tolerance * tolerance).is_normal()) {
+            return Err(Error::InvalidParameter(
+                "tolerance must be finite and positive, with a normal square".into(),
+            ));
+        }
+        Ok(CommonSearch {
+            tolerance,
+            method: CommonMethod::Frames,
+            invert: true,
+            k_ref: 4,
+            n_frames: 16,
+            max_pairs: 64,
+            min_matched: 3,
+            max_iter: 50,
+            max_nodes: 4000,
+            max_expansions: 10_000_000,
+            strict: false,
+        })
+    }
+
+    pub fn with_method(mut self, method: CommonMethod) -> Self {
+        self.method = method;
+        self
+    }
+
+    pub fn with_invert(mut self, invert: bool) -> Self {
+        self.invert = invert;
+        self
+    }
+
+    /// Number of atoms nearest a centre whose ordered pairs define reference frames.
+    pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
+        if k_ref < 2 {
+            return Err(Error::InvalidParameter(format!(
+                "k_ref must be at least 2, got {k_ref}"
+            )));
+        }
+        self.k_ref = k_ref;
+        Ok(self)
+    }
+
+    pub fn with_n_frames(mut self, n_frames: usize) -> Result<Self> {
+        self.n_frames = at_least_one(n_frames, "n_frames")?;
+        Ok(self)
+    }
+
+    /// Candidate atom pairs kept per reference basis pair.
+    pub fn with_max_pairs(mut self, max_pairs: usize) -> Result<Self> {
+        self.max_pairs = at_least_one(max_pairs, "max_pairs")?;
+        Ok(self)
+    }
+
+    /// Smallest common part worth reporting; `align` returns `None` below it.
+    pub fn with_min_matched(mut self, min_matched: usize) -> Result<Self> {
+        self.min_matched = at_least_one(min_matched, "min_matched")?;
+        Ok(self)
+    }
+
+    pub fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
+        self.max_iter = at_least_one(max_iter, "max_iter")?;
+        Ok(self)
+    }
+
+    pub fn with_max_nodes(mut self, max_nodes: usize) -> Result<Self> {
+        self.max_nodes = at_least_one(max_nodes, "max_nodes")?;
+        Ok(self)
+    }
+
+    pub fn with_max_expansions(mut self, max_expansions: usize) -> Result<Self> {
+        self.max_expansions = at_least_one(max_expansions, "max_expansions")?;
+        Ok(self)
+    }
+
+    /// With `strict`, a search with no frame candidates anywhere is an `Error::Degenerate` instead of translation-only starts tagged `Source::Fallback`.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    pub fn method(&self) -> CommonMethod {
+        self.method
+    }
+
+    pub fn invert(&self) -> bool {
+        self.invert
+    }
+
+    pub fn k_ref(&self) -> usize {
+        self.k_ref
+    }
+
+    pub fn n_frames(&self) -> usize {
+        self.n_frames
+    }
+
+    pub fn max_pairs(&self) -> usize {
+        self.max_pairs
+    }
+
+    pub fn min_matched(&self) -> usize {
+        self.min_matched
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.max_iter
+    }
+
+    pub fn max_nodes(&self) -> usize {
+        self.max_nodes
+    }
+
+    pub fn max_expansions(&self) -> usize {
+        self.max_expansions
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CommonSearchWorkspace {
+    env: Environment,
+    common: CommonWorkspace,
+    relative: Vec<Point>,
+    rotated: Vec<Point>,
+    env_ids: Vec<u32>,
+    near: Vec<u32>,
+    pairs: Vec<(f64, u32, u32)>,
+    rotations: Vec<(Rotation, bool)>,
+    more: Vec<(Rotation, bool)>,
+    counting: Counting,
+}
+
+#[derive(Debug, Default)]
+struct Counting {
+    hits: Vec<(f64, u32, u32)>,
+    taken_reference: Vec<bool>,
+    taken_target: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    count: usize,
+    sum: f64,
+    centre: (u32, u32),
+    rotation: Rotation,
+    inverted: bool,
+}
+
+impl Candidate {
+    fn beats(&self, other: &Candidate) -> bool {
+        self.count > other.count || (self.count == other.count && self.sum < other.sum)
+    }
+}
+
+struct Found {
+    fit: CommonFit,
+    source: Source,
+    reference_atom: Point,
+    env: Environment,
+}
+
+/// The reference atoms around one centre: positions relative to it and the basis for frames.
+struct RefCentre {
+    relative: Vec<Point>,
+    basis: Vec<u32>,
+    axis: Option<(Point, u32)>,
+    r_nbr: f64,
+    r_all: f64,
+}
+
+impl RefCentre {
+    fn new(points: &[Point], centre: usize, k_ref: usize) -> RefCentre {
+        let c = points[centre];
+        let relative: Vec<Point> = points.iter().map(|&p| sub(p, c)).collect();
+        let mut order: Vec<u32> = (0..points.len() as u32)
+            .filter(|&i| norm(relative[i as usize]) > MIN_RADIUS)
+            .collect();
+        order.sort_by(|&i, &j| {
+            norm(relative[i as usize])
+                .total_cmp(&norm(relative[j as usize]))
+                .then(i.cmp(&j))
+        });
+        let usable = |basis: &[u32]| {
+            basis.iter().any(|&i| {
+                basis
+                    .iter()
+                    .any(|&j| i != j && frame(relative[i as usize], relative[j as usize]).is_some())
+            })
+        };
+        let mut basis: Vec<u32> = order.iter().copied().take(k_ref).collect();
+        let mut axis = None;
+        if !usable(&basis) {
+            let widened = order.first().and_then(|&u| {
+                order
+                    .iter()
+                    .copied()
+                    .find(|&v| {
+                        v != u && frame(relative[u as usize], relative[v as usize]).is_some()
+                    })
+                    .map(|v| vec![u, v])
+            });
+            match widened {
+                Some(w) => basis = w,
+                None => {
+                    axis = order.last().map(|&far| (relative[far as usize], far));
+                }
+            }
+        }
+        let r_nbr = basis
+            .iter()
+            .map(|&i| norm(relative[i as usize]))
+            .fold(0.0, f64::max);
+        let r_all = relative.iter().map(|&p| norm(p)).fold(0.0, f64::max);
+        RefCentre {
+            relative,
+            basis,
+            axis,
+            r_nbr,
+            r_all,
+        }
+    }
+}
+
+struct Run<'a> {
+    cfg: &'a CommonSearch,
+    reference: Vec<Point>,
+    ref_ids: Vec<u32>,
+    ref_orig: Vec<u32>,
+    target: Vec<Point>,
+    target_ids: Vec<u32>,
+    target_orig: Vec<u32>,
+    n_ids: usize,
+    cell: Option<&'a Cell>,
+    ref_len: usize,
+    target_len: usize,
+}
+
+impl CommonSearch {
+    /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target, `b` when the sizes are equal; `cell` describes the target, and `images` in the result belong to its atoms. Only labels present in both structures can match. Ties are broken by candidate generation order, so results are deterministic.
+    pub fn align<L: Eq + Hash + Clone + Debug>(
+        &self,
+        a: &[Point],
+        a_labels: &[L],
+        b: &[Point],
+        b_labels: &[L],
+        cell: Option<&Cell>,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<Option<CommonAlignment>> {
+        if self.method == CommonMethod::Exact {
+            return Err(Error::InvalidParameter(
+                "the exact method is not available yet".into(),
+            ));
+        }
+        for (points, labels) in [(a, a_labels), (b, b_labels)] {
+            if points.len() != labels.len() {
+                return Err(Error::ShapeMismatch {
+                    expected: points.len(),
+                    found: labels.len(),
+                });
+            }
+            if points.is_empty() {
+                return Err(Error::Empty);
+            }
+            check_finite(points)?;
+            let (centred, centroid) = centered(points);
+            check_magnitude(&centred, &centroid)?;
+        }
+        let swapped = b.len() < a.len();
+        let ((rp, rl), (tp, tl)) = if swapped {
+            ((b, b_labels), (a, a_labels))
+        } else {
+            ((a, a_labels), (b, b_labels))
+        };
+        let Some(run) = Run::new(self, rp, rl, tp, tl, cell) else {
+            return Ok(None);
+        };
+        let found = run.search(ws)?;
+        let result = found
+            .filter(|f| f.fit.pairs.len() >= self.min_matched)
+            .map(|f| run.finish(f, swapped));
+        Ok(result)
+    }
+}
+
+impl<'a> Run<'a> {
+    /// `None` when the structures share no label.
+    fn new<L: Eq + Hash + Clone + Debug>(
+        cfg: &'a CommonSearch,
+        rp: &[Point],
+        rl: &[L],
+        tp: &[Point],
+        tl: &[L],
+        cell: Option<&'a Cell>,
+    ) -> Option<Run<'a>> {
+        let target_labels: HashSet<&L> = tl.iter().collect();
+        let mut id_of: HashMap<&L, u32> = HashMap::new();
+        let (mut reference, mut ref_ids, mut ref_orig) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, label) in rl.iter().enumerate() {
+            if !target_labels.contains(label) {
+                continue;
+            }
+            let next = id_of.len() as u32;
+            let id = *id_of.entry(label).or_insert(next);
+            reference.push(rp[i]);
+            ref_ids.push(id);
+            ref_orig.push(i as u32);
+        }
+        if reference.is_empty() {
+            return None;
+        }
+        let (mut target, mut target_ids, mut target_orig) = (Vec::new(), Vec::new(), Vec::new());
+        for (j, label) in tl.iter().enumerate() {
+            if let Some(&id) = id_of.get(label) {
+                target.push(tp[j]);
+                target_ids.push(id);
+                target_orig.push(j as u32);
+            }
+        }
+        Some(Run {
+            cfg,
+            reference,
+            ref_ids,
+            ref_orig,
+            target,
+            target_ids,
+            target_orig,
+            n_ids: id_of.len(),
+            cell,
+            ref_len: rp.len(),
+            target_len: tp.len(),
+        })
+    }
+
+    fn environment(&self, j: usize, r_all: f64, env: &mut Environment) -> Result<()> {
+        let radius = match self.cell {
+            Some(_) => r_all + 2.0 * self.cfg.tolerance,
+            None => UNBOUNDED_RADIUS,
+        };
+        extract(&self.target, j, radius, self.cell, env)
+    }
+
+    fn search(&self, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
+        let mut top: Vec<Candidate> = Vec::new();
+        self.collect(false, &mut top, ws)?;
+        if top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
+            self.collect(true, &mut top, ws)?;
+        }
+        let fallback = top.is_empty();
+        if fallback {
+            if self.cfg.strict {
+                return Err(Error::Degenerate(
+                    "no frame candidates: no centre pair has an atom pair of consistent distances"
+                        .into(),
+                ));
+            }
+            self.collect_fallback(&mut top, ws)?;
+        }
+        let mut best: Option<Found> = None;
+        for (rank, c) in top.iter().enumerate() {
+            let source = if fallback {
+                Source::Fallback
+            } else {
+                Source::Frame { rank: rank as u32 }
+            };
+            let found = self.refine_one(c, source, ws)?;
+            let better = match (&found, &best) {
+                (None, _) => false,
+                (Some(f), Some(held)) => {
+                    f.fit.pairs.len() > held.fit.pairs.len()
+                        || (f.fit.pairs.len() == held.fit.pairs.len()
+                            && f.fit.distance < held.fit.distance)
+                }
+                (Some(_), None) => true,
+            };
+            if better {
+                best = found;
+            }
+        }
+        Ok(best)
+    }
+
+    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`). With `one_vector`, each basis atom alone defines a rotation mapping it onto the candidate target atoms.
+    fn collect(
+        &self,
+        one_vector: bool,
+        top: &mut Vec<Candidate>,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<()> {
+        let limits = PairLimits {
+            max_pairs: self.cfg.max_pairs,
+            slack: 2.0 * self.cfg.tolerance,
+        };
+        for i in 0..self.reference.len() {
+            let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
+            if centre.basis.is_empty() && centre.axis.is_none() {
+                continue;
+            }
+            for j in 0..self.target.len() {
+                if self.target_ids[j] != self.ref_ids[i] {
+                    continue;
+                }
+                self.prepare_environment(j, &centre, ws)?;
+                let CommonSearchWorkspace {
+                    relative,
+                    env_ids,
+                    near,
+                    pairs,
+                    rotations,
+                    more,
+                    ..
+                } = ws;
+                if one_vector {
+                    rotations.clear();
+                    for &u in &centre.basis {
+                        let reference = RefBasis {
+                            relative: &centre.relative,
+                            ids: &self.ref_ids,
+                            basis: &[],
+                            axis: Some((centre.relative[u as usize], u)),
+                        };
+                        candidate_rotations(
+                            &reference,
+                            self.cfg.invert,
+                            limits,
+                            near,
+                            relative,
+                            env_ids,
+                            pairs,
+                            more,
+                        );
+                        rotations.append(more);
+                    }
+                } else {
+                    let reference = RefBasis {
+                        relative: &centre.relative,
+                        ids: &self.ref_ids,
+                        basis: &centre.basis,
+                        axis: centre.axis,
+                    };
+                    candidate_rotations(
+                        &reference,
+                        self.cfg.invert,
+                        limits,
+                        near,
+                        relative,
+                        env_ids,
+                        pairs,
+                        rotations,
+                    );
+                }
+                let rotations = std::mem::take(&mut ws.rotations);
+                for &(rotation, inverted) in &rotations {
+                    self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
+                }
+                ws.rotations = rotations;
+            }
+        }
+        Ok(())
+    }
+
+    /// Translation-only starts of every centre pair, for when no frame exists anywhere.
+    fn collect_fallback(
+        &self,
+        top: &mut Vec<Candidate>,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<()> {
+        let orientations: &[bool] = if self.cfg.invert {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for i in 0..self.reference.len() {
+            let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
+            for j in 0..self.target.len() {
+                if self.target_ids[j] != self.ref_ids[i] {
+                    continue;
+                }
+                self.prepare_environment(j, &centre, ws)?;
+                for &inverted in orientations {
+                    self.score((i as u32, j as u32), &centre, IDENTITY, inverted, top, ws);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Extracts the environment of target atom `j` and fills the workspace with its relative positions, label ids and the atoms near enough to take part in a frame.
+    fn prepare_environment(
+        &self,
+        j: usize,
+        centre: &RefCentre,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<()> {
+        self.environment(j, centre.r_all, &mut ws.env)?;
+        let env = &ws.env;
+        ws.relative.clear();
+        let c = env.positions[0];
+        ws.relative.extend(env.positions.iter().map(|&p| sub(p, c)));
+        ws.env_ids.clear();
+        ws.env_ids
+            .extend(env.indices.iter().map(|&k| self.target_ids[k as usize]));
+        let reach = centre.r_nbr + 2.0 * self.cfg.tolerance;
+        ws.near.clear();
+        ws.near.extend((1..env.len() as u32).filter(|&p| {
+            let r = norm(ws.relative[p as usize]);
+            r > MIN_RADIUS && r <= reach
+        }));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score(
+        &self,
+        centre_pair: (u32, u32),
+        centre: &RefCentre,
+        rotation: Rotation,
+        inverted: bool,
+        top: &mut Vec<Candidate>,
+        ws: &mut CommonSearchWorkspace,
+    ) {
+        let s = if inverted { -1.0 } else { 1.0 };
+        rotate_into(&mut ws.rotated, &rotation, s, &ws.relative);
+        let (count, sum) = count_within(
+            &centre.relative,
+            &self.ref_ids,
+            &ws.rotated,
+            &ws.env_ids,
+            self.cfg.tolerance,
+            &mut ws.counting,
+        );
+        let candidate = Candidate {
+            count,
+            sum,
+            centre: centre_pair,
+            rotation,
+            inverted,
+        };
+        let at = top.partition_point(|c| !candidate.beats(c));
+        if at < self.cfg.n_frames {
+            top.insert(at, candidate);
+            top.truncate(self.cfg.n_frames);
+        }
+    }
+
+    /// Refines one candidate in the environment of its target centre, keeping only the reference atoms whose label occurs there.
+    fn refine_one(
+        &self,
+        c: &Candidate,
+        source: Source,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<Option<Found>> {
+        let (i, j) = (c.centre.0 as usize, c.centre.1 as usize);
+        let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
+        self.environment(j, centre.r_all, &mut ws.env)?;
+        let env = ws.env.clone();
+        let mut present = vec![false; self.n_ids];
+        for &k in &env.indices {
+            present[self.target_ids[k as usize] as usize] = true;
+        }
+        let kept: Vec<u32> = (0..self.reference.len() as u32)
+            .filter(|&a| present[self.ref_ids[a as usize] as usize])
+            .collect();
+        let a_rel: Vec<Point> = kept.iter().map(|&a| centre.relative[a as usize]).collect();
+        let mut ref_members: Vec<Vec<u32>> = vec![Vec::new(); self.n_ids];
+        for (r, &a) in kept.iter().enumerate() {
+            ref_members[self.ref_ids[a as usize] as usize].push(r as u32);
+        }
+        let mut env_members: Vec<Vec<u32>> = vec![Vec::new(); self.n_ids];
+        for (e, &k) in env.indices.iter().enumerate() {
+            env_members[self.target_ids[k as usize] as usize].push(e as u32);
+        }
+        let (ref_members, env_members): (Vec<_>, Vec<_>) = ref_members
+            .into_iter()
+            .zip(env_members)
+            .filter(|(r, _)| !r.is_empty())
+            .unzip();
+        let ref_groups = Groups::new(ref_members, kept.len())?;
+        let env_groups = Groups::new(env_members, env.len())?;
+        let start = Start {
+            rotation: c.rotation,
+            inverted: c.inverted,
+            source,
+        };
+        let pivot = env.positions[0];
+        let fit = best_of(
+            &a_rel,
+            &env.positions,
+            &ref_groups,
+            &env_groups,
+            self.cfg.tolerance,
+            &[(start, pivot)],
+            self.cfg.max_iter,
+            &mut ws.common,
+        )?;
+        Ok(fit.map(|(mut fit, source)| {
+            for p in fit.pairs.iter_mut() {
+                p.0 = kept[p.0 as usize];
+            }
+            Found {
+                fit,
+                source,
+                reference_atom: self.reference[i],
+                env,
+            }
+        }))
+    }
+
+    /// Converts to the original indices and, when the target is `a`, to the transform taking `b` onto `a`.
+    fn finish(&self, found: Found, swapped: bool) -> CommonAlignment {
+        let Found {
+            fit,
+            source,
+            reference_atom,
+            env,
+        } = found;
+        let mut rows: Vec<(u32, u32, [i32; 3])> = fit
+            .pairs
+            .iter()
+            .map(|&(r, e)| {
+                (
+                    self.ref_orig[r as usize],
+                    self.target_orig[env.indices[e as usize] as usize],
+                    env.images[e as usize],
+                )
+            })
+            .collect();
+        let ref_centroid = [0, 1, 2].map(|k| fit.a_centroid[k] + reference_atom[k]);
+        let (rotation, translation, matched_centroid) = if swapped {
+            rows.iter_mut().for_each(|row| *row = (row.1, row.0, row.2));
+            let transposed = std::array::from_fn(|r| std::array::from_fn(|c| fit.rotation[c][r]));
+            (transposed, fit.matched_centroid, ref_centroid)
+        } else {
+            (fit.rotation, ref_centroid, fit.matched_centroid)
+        };
+        rows.sort_unstable_by_key(|row| row.0);
+        let (len_a, len_b) = if swapped {
+            (self.target_len, self.ref_len)
+        } else {
+            (self.ref_len, self.target_len)
+        };
+        let pairs_a: Vec<u32> = rows.iter().map(|r| r.0).collect();
+        let pairs_b: Vec<u32> = rows.iter().map(|r| r.1).collect();
+        CommonAlignment {
+            distance: fit.distance,
+            rotation,
+            inverted: fit.inverted,
+            translation,
+            matched_centroid,
+            unmatched_a: complement(&pairs_a, len_a),
+            unmatched_b: complement(&pairs_b, len_b),
+            pairs_a,
+            pairs_b,
+            images: self.cell.map(|_| rows.iter().map(|r| r.2).collect()),
+            tolerance: self.cfg.tolerance,
+            source,
+            upper_bound: None,
+            exact_completed: false,
+        }
+    }
+}
+
+fn complement(sorted_or_not: &[u32], len: usize) -> Vec<u32> {
+    let mut taken = vec![false; len];
+    for &i in sorted_or_not {
+        taken[i as usize] = true;
+    }
+    (0..len as u32).filter(|&i| !taken[i as usize]).collect()
+}
+
+/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index; returns the number of pairs and the sum of their squared distances.
+fn count_within(
+    reference: &[Point],
+    ref_ids: &[u32],
+    target: &[Point],
+    target_ids: &[u32],
+    tolerance: f64,
+    scratch: &mut Counting,
+) -> (usize, f64) {
+    let Counting {
+        hits,
+        taken_reference: taken_ref,
+        taken_target,
+    } = scratch;
+    let tol2 = tolerance * tolerance;
+    hits.clear();
+    for (a, r) in reference.iter().enumerate() {
+        for (e, t) in target.iter().enumerate() {
+            if ref_ids[a] != target_ids[e] {
+                continue;
+            }
+            let d2: f64 = (0..3).map(|k| (r[k] - t[k]).powi(2)).sum();
+            if d2 <= tol2 {
+                hits.push((d2, a as u32, e as u32));
+            }
+        }
+    }
+    hits.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    taken_ref.clear();
+    taken_ref.resize(reference.len(), false);
+    taken_target.clear();
+    taken_target.resize(target.len(), false);
+    let (mut count, mut sum) = (0, 0.0);
+    for &(d2, a, e) in hits.iter() {
+        if taken_ref[a as usize] || taken_target[e as usize] {
+            continue;
+        }
+        taken_ref[a as usize] = true;
+        taken_target[e as usize] = true;
+        count += 1;
+        sum += d2;
+    }
+    (count, sum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::in_pool;
+    use rand::seq::SliceRandom;
+    use rand::{Rng, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    const TOL: f64 = 0.3;
+
+    fn random_rotation(rng: &mut ChaCha8Rng) -> Rotation {
+        let q = loop {
+            let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+            let n2: f64 = q.iter().map(|x| x * x).sum();
+            if n2 > 0.01 && n2 <= 1.0 {
+                let n = n2.sqrt();
+                break q.map(|x| x / n);
+            }
+        };
+        let [w, x, y, z] = q;
+        [
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - w * z),
+                2.0 * (x * z + w * y),
+            ],
+            [
+                2.0 * (x * y + w * z),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - w * x),
+            ],
+            [
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
+        ]
+    }
+
+    fn move_point(p: Point, r: &Rotation, s: f64, shift: Point) -> Point {
+        std::array::from_fn(|k| s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]) + shift[k])
+    }
+
+    fn dist(a: Point, b: Point) -> f64 {
+        norm(sub(a, b))
+    }
+
+    fn separated(
+        rng: &mut ChaCha8Rng,
+        n: usize,
+        radius: (f64, f64),
+        gap: f64,
+        taken: &mut Vec<Point>,
+    ) -> Vec<Point> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            let p: Point = std::array::from_fn(|_| rng.gen_range(-radius.1..radius.1));
+            let r = norm(p);
+            if r >= radius.0 && r <= radius.1 && taken.iter().all(|&q| dist(p, q) >= gap) {
+                taken.push(p);
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    struct Case {
+        a: Vec<Point>,
+        la: Vec<u8>,
+        b: Vec<Point>,
+        lb: Vec<u8>,
+        expected: Vec<(u32, u32)>,
+    }
+
+    /// Ten common atoms in two labels, one displaced by 0.2 (within the tolerance) and one by 0.55 (beyond it), extras on both sides including labels the other side lacks, noise and a random rigid motion.
+    fn planted(seed: u64, extras_a: usize, extras_b: usize, inverted: bool) -> Case {
+        let s = if inverted { -1.0 } else { 1.0 };
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let rotation = random_rotation(&mut rng);
+        let shift: Point = std::array::from_fn(|_| rng.gen_range(-5.0..5.0));
+        let mut taken = Vec::new();
+        let common = separated(&mut rng, 10, (0.0, 2.2), 1.0, &mut taken);
+        let xa = separated(&mut rng, extras_a, (3.2, 5.0), 1.0, &mut taken);
+        let xb = separated(&mut rng, extras_b, (3.2, 5.0), 1.0, &mut taken);
+        let mut a: Vec<(u8, Point, Option<usize>)> = Vec::new();
+        let mut b: Vec<(u8, Point, Option<usize>)> = Vec::new();
+        for (k, &p) in common.iter().enumerate() {
+            a.push(((k % 2) as u8, p, Some(k)));
+            let mut q = move_point(p, &rotation, s, shift);
+            for c in &mut q {
+                *c += rng.gen_range(-0.05..0.05);
+            }
+            let push = match k {
+                0 => 0.2,
+                1 => 0.55,
+                _ => 0.0,
+            };
+            q[0] += push;
+            b.push(((k % 2) as u8, q, (k != 1).then_some(k)));
+        }
+        for (k, &p) in xa.iter().enumerate() {
+            a.push((if k == 0 { 7 } else { (k % 2) as u8 }, p, None));
+        }
+        for (k, &p) in xb.iter().enumerate() {
+            let q = move_point(p, &rotation, s, shift);
+            b.push((if k == 0 { 9 } else { (k % 2) as u8 }, q, None));
+        }
+        a.shuffle(&mut rng);
+        b.shuffle(&mut rng);
+        let mut expected = Vec::new();
+        for (i, ea) in a.iter().enumerate() {
+            if let Some(k) = ea.2 {
+                if let Some(j) = b.iter().position(|eb| eb.2 == Some(k)) {
+                    expected.push((i as u32, j as u32));
+                }
+            }
+        }
+        Case {
+            a: a.iter().map(|e| e.1).collect(),
+            la: a.iter().map(|e| e.0).collect(),
+            b: b.iter().map(|e| e.1).collect(),
+            lb: b.iter().map(|e| e.0).collect(),
+            expected,
+        }
+    }
+
+    fn pairs_of(r: &CommonAlignment) -> Vec<(u32, u32)> {
+        r.pairs_a
+            .iter()
+            .copied()
+            .zip(r.pairs_b.iter().copied())
+            .collect()
+    }
+
+    fn search() -> CommonSearch {
+        CommonSearch::new(TOL).unwrap()
+    }
+
+    fn align(
+        c: &CommonSearch,
+        a: &[Point],
+        la: &[u8],
+        b: &[Point],
+        lb: &[u8],
+    ) -> Option<CommonAlignment> {
+        c.align(a, la, b, lb, None, &mut CommonSearchWorkspace::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn finds_planted_common_part_in_clusters() {
+        for seed in 0..20u64 {
+            let (extras_a, extras_b) = if seed % 2 == 0 { (5, 3) } else { (3, 5) };
+            let inverted = seed % 3 == 0;
+            let case = planted(seed, extras_a, extras_b, inverted);
+            let r = align(&search(), &case.a, &case.la, &case.b, &case.lb)
+                .unwrap_or_else(|| panic!("seed {seed}: no common part"));
+            assert_eq!(pairs_of(&r), case.expected, "seed {seed}");
+            assert_eq!(r.inverted, inverted, "seed {seed}");
+            let moved = r.apply(&case.b).unwrap();
+            let mut sum = 0.0;
+            for (&i, &j) in r.pairs_a.iter().zip(&r.pairs_b) {
+                let d = dist(moved[j as usize], case.a[i as usize]);
+                assert!(d <= TOL, "seed {seed}: pair at {d}");
+                sum += d * d;
+            }
+            assert!((r.distance - f64::sqrt(sum)).abs() < 1e-9, "seed {seed}");
+            assert_eq!(r.unmatched_a.len(), case.a.len() - r.n_matched());
+            assert_eq!(r.unmatched_b.len(), case.b.len() - r.n_matched());
+            assert!(matches!(r.source, Source::Frame { .. }), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn coordination_change_between_frames() {
+        let mut a: Vec<Point> = vec![[0.0; 3]];
+        for axis in 0..3 {
+            for sign in [2.0, -2.0] {
+                let mut p = [0.0; 3];
+                p[axis] = sign;
+                a.push(p);
+            }
+        }
+        let la: Vec<u8> = std::iter::once(0)
+            .chain(std::iter::repeat_n(1, 6))
+            .collect();
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let rotation = random_rotation(&mut rng);
+        let kept: Vec<usize> = vec![0, 1, 2, 4, 5, 6];
+        let mut b: Vec<(Point, u8, bool)> = kept
+            .iter()
+            .map(|&k| {
+                (
+                    move_point(a[k], &rotation, 1.0, [3.0, -1.0, 2.0]),
+                    la[k],
+                    true,
+                )
+            })
+            .collect();
+        for extra in [[2.9, 2.9, 0.0], [-2.0, -2.0, -2.5]] {
+            b.push((
+                move_point(extra, &rotation, 1.0, [3.0, -1.0, 2.0]),
+                1,
+                false,
+            ));
+        }
+        b.shuffle(&mut rng);
+        let pb: Vec<Point> = b.iter().map(|e| e.0).collect();
+        let lb: Vec<u8> = b.iter().map(|e| e.1).collect();
+        let shared_b: Vec<u32> = (0..b.len() as u32).filter(|&j| b[j as usize].2).collect();
+        for swap in [false, true] {
+            let r = if swap {
+                align(&search(), &pb, &lb, &a, &la)
+            } else {
+                align(&search(), &a, &la, &pb, &lb)
+            }
+            .unwrap();
+            let (matched_a, mut matched_b) = if swap {
+                (r.pairs_b.clone(), r.pairs_a.clone())
+            } else {
+                (r.pairs_a.clone(), r.pairs_b.clone())
+            };
+            matched_b.sort_unstable();
+            assert_eq!(r.n_matched(), 6, "swap {swap}");
+            assert!(matched_a.contains(&0), "swap {swap}");
+            assert_eq!(matched_b, shared_b, "swap {swap}");
+        }
+    }
+
+    fn cubic(width: f64) -> Cell {
+        Cell::new([[width, 0.0, 0.0], [0.0, width, 0.0], [0.0, 0.0, width]]).unwrap()
+    }
+
+    #[test]
+    fn periodic_b_across_boundary() {
+        let width = 14.0;
+        let cell = cubic(width);
+        for (seed, inverted) in [(1u64, false), (2, true), (3, false)] {
+            let s = if inverted { -1.0 } else { 1.0 };
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let rotation = random_rotation(&mut rng);
+            let mut taken = Vec::new();
+            let common = separated(&mut rng, 8, (0.0, 2.0), 1.0, &mut taken);
+            let extra_a = separated(&mut rng, 1, (3.0, 3.0001), 1.0, &mut taken)[0];
+            let anchor = [13.6, 7.0, 0.4];
+            let wrap = |p: Point| -> Point { std::array::from_fn(|k| p[k].rem_euclid(width)) };
+            let mut b: Vec<(Point, u8)> = common
+                .iter()
+                .enumerate()
+                .map(|(k, &p)| {
+                    let mut q = move_point(p, &rotation, s, anchor);
+                    for c in &mut q {
+                        *c += rng.gen_range(-0.05..0.05);
+                    }
+                    (wrap(q), (k % 2) as u8)
+                })
+                .collect();
+            let mut forbidden: Vec<Point> = common
+                .iter()
+                .chain([&extra_a])
+                .map(|&p| move_point(p, &rotation, s, anchor))
+                .collect();
+            let far_label = 5u8;
+            let mut fillers = 0;
+            while fillers < 25 {
+                let p: Point = std::array::from_fn(|_| rng.gen_range(0.0..width));
+                let apart = forbidden
+                    .iter()
+                    .all(|&q| norm(cell.min_image(sub(p, wrap(q))).0) >= 1.0);
+                let far = norm(cell.min_image(sub(p, wrap(anchor))).0) > 7.0;
+                if !apart || (fillers == 0) != far {
+                    continue;
+                }
+                forbidden.push(p);
+                b.push((
+                    p,
+                    if fillers == 0 {
+                        far_label
+                    } else {
+                        (fillers % 2) as u8
+                    },
+                ));
+                fillers += 1;
+            }
+            let mut a: Vec<(Point, u8)> = common
+                .iter()
+                .enumerate()
+                .map(|(k, &p)| (p, (k % 2) as u8))
+                .collect();
+            a.push((extra_a, far_label));
+            let order: Vec<usize> = {
+                let mut o: Vec<usize> = (0..b.len()).collect();
+                o.shuffle(&mut rng);
+                o
+            };
+            let pa: Vec<Point> = a.iter().map(|e| e.0).collect();
+            let la: Vec<u8> = a.iter().map(|e| e.1).collect();
+            let pb: Vec<Point> = order.iter().map(|&k| b[k].0).collect();
+            let lb: Vec<u8> = order.iter().map(|&k| b[k].1).collect();
+            let r = search()
+                .align(
+                    &pa,
+                    &la,
+                    &pb,
+                    &lb,
+                    Some(&cell),
+                    &mut CommonSearchWorkspace::default(),
+                )
+                .unwrap()
+                .unwrap_or_else(|| panic!("seed {seed}: no common part"));
+            assert_eq!(r.n_matched(), 8, "seed {seed}");
+            assert_eq!(r.pairs_a, (0..8).collect::<Vec<u32>>(), "seed {seed}");
+            for (k, &j) in r.pairs_b.iter().enumerate() {
+                let expected_slot = order.iter().position(|&o| o == k).unwrap();
+                assert_eq!(j as usize, expected_slot, "seed {seed}");
+            }
+            let images = r.images.as_ref().unwrap();
+            assert!(images.iter().any(|i| *i != [0; 3]), "seed {seed}");
+            let lattice = cell.lattice();
+            for (k, (&i, &j)) in r.pairs_a.iter().zip(&r.pairs_b).enumerate() {
+                let unwrapped: Point = std::array::from_fn(|c| {
+                    pb[j as usize][c]
+                        + (0..3)
+                            .map(|m| images[k][m] as f64 * lattice[m][c])
+                            .sum::<f64>()
+                });
+                let d = sub(unwrapped, r.matched_centroid);
+                let moved: Point = std::array::from_fn(|c| {
+                    let sgn = if r.inverted { -1.0 } else { 1.0 };
+                    sgn * (0..3).map(|m| r.rotation[c][m] * d[m]).sum::<f64>() + r.translation[c]
+                });
+                assert!(dist(moved, pa[i as usize]) <= TOL, "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn returns_none_below_min_matched() {
+        let case = planted(3, 4, 4, false);
+        let base = search().with_min_matched(9).unwrap();
+        assert_eq!(
+            align(&base, &case.a, &case.la, &case.b, &case.lb)
+                .unwrap()
+                .n_matched(),
+            9
+        );
+        let tight = search().with_min_matched(10).unwrap();
+        assert!(align(&tight, &case.a, &case.la, &case.b, &case.lb).is_none());
+
+        let a = [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [8.0, 3.0, 1.0]];
+        let b = [
+            [5.0, 5.0, 5.0],
+            [5.0, 5.0, 6.5],
+            [-4.0, 2.0, 9.0],
+            [0.0, 9.0, 0.0],
+        ];
+        let (la, lb) = ([0u8, 0, 0], [0u8, 0, 0, 1]);
+        assert!(align(&search(), &a, &la, &b, &lb).is_none());
+        let two = align(&search().with_min_matched(2).unwrap(), &a, &la, &b, &lb).unwrap();
+        assert_eq!(pairs_of(&two), vec![(0, 0), (1, 1)]);
+        assert!(two.rmsd() < 1e-9);
+
+        let one = [[1.0, 2.0, 3.0]];
+        let single = search().with_min_matched(1).unwrap();
+        let r = align(&single, &one, &[0u8], &[[4.0, 4.0, 4.0]], &[0u8]).unwrap();
+        assert_eq!((r.n_matched(), r.source), (1, Source::Fallback));
+        let err = single
+            .clone()
+            .with_strict(true)
+            .align(
+                &one,
+                &[0u8],
+                &[[4.0, 4.0, 4.0]],
+                &[0u8],
+                None,
+                &mut CommonSearchWorkspace::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::Degenerate(_)));
+        assert!(align(&single, &one, &[0u8], &[[4.0, 4.0, 4.0]], &[1u8]).is_none());
+    }
+
+    #[test]
+    fn invariant_to_argument_order() {
+        for seed in 0..6u64 {
+            let case = planted(100 + seed, 4, 2, seed % 2 == 0);
+            let ab = align(&search(), &case.a, &case.la, &case.b, &case.lb).unwrap();
+            let ba = align(&search(), &case.b, &case.lb, &case.a, &case.la).unwrap();
+            assert_eq!(ab.n_matched(), ba.n_matched(), "seed {seed}");
+            assert_eq!(ab.distance, ba.distance, "seed {seed}");
+            let mut flipped: Vec<(u32, u32)> =
+                pairs_of(&ba).into_iter().map(|(x, y)| (y, x)).collect();
+            flipped.sort_unstable();
+            assert_eq!(pairs_of(&ab), flipped, "seed {seed}");
+            let moved = ba.apply(&case.a).unwrap();
+            for (&i, &j) in ba.pairs_a.iter().zip(&ba.pairs_b) {
+                assert!(
+                    dist(moved[j as usize], case.b[i as usize]) <= TOL,
+                    "seed {seed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_across_threads() {
+        let case = planted(11, 3, 3, true);
+        let run = |threads| {
+            in_pool(Some(threads), || {
+                search().align(
+                    &case.a,
+                    &case.la,
+                    &case.b,
+                    &case.lb,
+                    None,
+                    &mut CommonSearchWorkspace::default(),
+                )
+            })
+            .unwrap()
+        };
+        let one = run(1);
+        assert!(one.as_ref().unwrap().is_some());
+        assert_eq!(one, run(4));
+        assert_eq!(one, run(1));
+    }
+
+    #[test]
+    fn rejects_bad_settings() {
+        for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-200] {
+            assert!(
+                matches!(
+                    CommonSearch::new(tolerance),
+                    Err(Error::InvalidParameter(_))
+                ),
+                "{tolerance}"
+            );
+        }
+        let c = search();
+        assert!(c.clone().with_k_ref(1).is_err());
+        assert!(c.clone().with_n_frames(0).is_err());
+        assert!(c.clone().with_max_pairs(0).is_err());
+        assert!(c.clone().with_min_matched(0).is_err());
+        assert!(c.clone().with_max_iter(0).is_err());
+        assert!(c.clone().with_max_nodes(0).is_err());
+        assert!(c.clone().with_max_expansions(0).is_err());
+        let p = [[0.0; 3], [1.0, 0.0, 0.0]];
+        let mut ws = CommonSearchWorkspace::default();
+        let exact = c.clone().with_method(CommonMethod::Exact);
+        assert!(matches!(
+            exact.align(&p, &[0u8, 0], &p, &[0u8, 0], None, &mut ws),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            c.align(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
+            Err(Error::ShapeMismatch { .. })
+        ));
+        assert!(matches!(
+            c.align(&p, &[0u8, 0], &[], &[], None, &mut ws),
+            Err(Error::Empty)
+        ));
+        assert!(matches!(
+            c.align(&p, &[0u8, 0], &[[f64::NAN; 3]], &[0u8], None, &mut ws),
+            Err(Error::NonFinite)
+        ));
+    }
+}

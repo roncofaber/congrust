@@ -5,7 +5,7 @@ use crate::blocks::frames::{frame, mirrored};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
-use crate::blocks::rotation::{matmul, Rotation};
+use crate::blocks::rotation::{matmul, rotation_between, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
 use crate::{Alignment, Error, Point, Result};
 
@@ -180,7 +180,7 @@ pub(super) fn mirror_rotation(a: &Rotation, b: &Rotation) -> Rotation {
     matmul(&transposed(a), &mirrored(b)).map(|row| row.map(|x| -x))
 }
 
-/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, best `MAX_PAIRS_PER_BASIS` first, ties by index.
+/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, best `limits.max_pairs` first, ties by index. Pairs with any single deviation above `limits.slack` are dropped.
 pub(super) fn ranked_pairs(
     pairs: &mut Vec<(f64, u32, u32)>,
     near: &[u32],
@@ -188,6 +188,7 @@ pub(super) fn ranked_pairs(
     label_of: impl Fn(u32) -> u32,
     wanted: (u32, u32),
     (ri, rj, dij): (f64, f64, f64),
+    limits: PairLimits,
 ) {
     pairs.clear();
     for &p in near {
@@ -196,6 +197,9 @@ pub(super) fn ranked_pairs(
         }
         let bp = points[p as usize];
         let dp = (norm(bp) - ri).abs();
+        if dp > limits.slack {
+            continue;
+        }
         for &q in near {
             if p == q || label_of(q) != wanted.1 {
                 continue;
@@ -203,12 +207,110 @@ pub(super) fn ranked_pairs(
             let bq = points[q as usize];
             let dq = (norm(bq) - rj).abs();
             let dd = (norm(sub(bp, bq)) - dij).abs();
+            if dq > limits.slack || dd > limits.slack {
+                continue;
+            }
             pairs.push((dp + dq + dd, p, q));
         }
     }
-    if pairs.len() > MAX_PAIRS_PER_BASIS {
+    if pairs.len() > limits.max_pairs {
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        pairs.truncate(MAX_PAIRS_PER_BASIS);
+        pairs.truncate(limits.max_pairs);
+    }
+}
+
+/// How many target atom pairs are kept per reference basis pair, and the largest tolerated deviation of any one invariant.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PairLimits {
+    pub max_pairs: usize,
+    pub slack: f64,
+}
+
+impl PairLimits {
+    pub(super) const UNBOUNDED: PairLimits = PairLimits {
+        max_pairs: MAX_PAIRS_PER_BASIS,
+        slack: f64::INFINITY,
+    };
+}
+
+/// The reference seen from its central atom, as far as candidate rotations need it: positions relative to the centre, label ids, the basis atoms whose ordered pairs define frames, and the axis atom when the structure is collinear with the centre.
+pub(super) struct RefBasis<'a> {
+    pub relative: &'a [Point],
+    pub ids: &'a [u32],
+    pub basis: &'a [u32],
+    pub axis: Option<(Point, u32)>,
+}
+
+/// Candidate rotations of one environment (target atoms relative to the centre, `near` listing the usable ones) in generation order, proper before mirrored for each frame. A reference with two independent directions yields one rotation per matched pair of basis atoms and target atoms; a collinear one only has its axis, which is mapped onto the best matching target directions, the rotation about the axis being irrelevant.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn candidate_rotations(
+    reference: &RefBasis<'_>,
+    invert: bool,
+    limits: PairLimits,
+    near: &[u32],
+    relative: &[Point],
+    env_ids: &[u32],
+    pairs: &mut Vec<(f64, u32, u32)>,
+    out: &mut Vec<(Rotation, bool)>,
+) {
+    out.clear();
+    let orientations: &[bool] = if invert { &[false, true] } else { &[false] };
+    if let Some((axis, atom)) = reference.axis {
+        let wanted = reference.ids[atom as usize];
+        let radius = norm(axis);
+        pairs.clear();
+        pairs.extend(
+            near.iter()
+                .filter(|&&p| env_ids[p as usize] == wanted)
+                .map(|&p| ((norm(relative[p as usize]) - radius).abs(), p, 0))
+                .filter(|t| t.0 <= limits.slack),
+        );
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        pairs.truncate(limits.max_pairs);
+        for &(_, p, _) in pairs.iter() {
+            let target = relative[p as usize];
+            for &inverted in orientations {
+                let goal = if inverted { axis.map(|x| -x) } else { axis };
+                out.push((rotation_between(target, goal), inverted));
+            }
+        }
+        return;
+    }
+    for &i in reference.basis {
+        for &j in reference.basis {
+            if i == j {
+                continue;
+            }
+            let (ai, aj) = (
+                reference.relative[i as usize],
+                reference.relative[j as usize],
+            );
+            let Some(fa) = frame(ai, aj) else {
+                continue;
+            };
+            ranked_pairs(
+                pairs,
+                near,
+                relative,
+                |p| env_ids[p as usize],
+                (reference.ids[i as usize], reference.ids[j as usize]),
+                (norm(ai), norm(aj), norm(sub(ai, aj))),
+                limits,
+            );
+            for &(_, p, q) in pairs.iter() {
+                let Some(fb) = frame(relative[p as usize], relative[q as usize]) else {
+                    continue;
+                };
+                for &inverted in orientations {
+                    let rotation = if inverted {
+                        mirror_rotation(&fa, &fb)
+                    } else {
+                        proper_rotation(&fa, &fb)
+                    };
+                    out.push((rotation, inverted));
+                }
+            }
+        }
     }
 }
 
@@ -398,6 +500,7 @@ impl FrameAlign {
                     |p| self.labels[p as usize],
                     (self.labels[i as usize], self.labels[j as usize]),
                     (ri, rj, dij),
+                    PairLimits::UNBOUNDED,
                 );
                 for &(_, p, q) in pairs.iter() {
                     let Some(fb) = frame(target.centred[p as usize], target.centred[q as usize])

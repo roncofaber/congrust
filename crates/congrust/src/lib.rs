@@ -13,7 +13,8 @@ pub use blocks::groups::Groups;
 pub use common_alignment::CommonAlignment;
 pub use error::{Error, Result};
 pub use methods::{
-    BestOf, FrameAlign, IterativeAlign, MotifSearch, MotifWorkspace, SphericalAlign,
+    BestOf, CommonMethod, CommonSearch, CommonSearchWorkspace, FrameAlign, IterativeAlign,
+    MotifSearch, MotifWorkspace, SphericalAlign,
 };
 pub use sub_alignment::SubAlignment;
 
