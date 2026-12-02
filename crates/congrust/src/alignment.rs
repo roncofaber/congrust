@@ -30,10 +30,11 @@ pub enum Source {
     Frame { rank: u32 },
     Fallback,
     Direct,
+    Clique { rank: u32 },
 }
 
 impl Source {
-    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order.
+    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order, 7 clique of the exact common part search.
     pub fn code(&self) -> u8 {
         match self {
             Source::PrincipalAxes => 0,
@@ -43,12 +44,15 @@ impl Source {
             Source::Frame { .. } => 4,
             Source::Fallback => 5,
             Source::Direct => 6,
+            Source::Clique { .. } => 7,
         }
     }
 
     pub fn rank(&self) -> Option<u32> {
         match self {
-            Source::GridPeak { rank, .. } | Source::Frame { rank } => Some(*rank),
+            Source::GridPeak { rank, .. } | Source::Frame { rank } | Source::Clique { rank } => {
+                Some(*rank)
+            }
             _ => None,
         }
     }
@@ -192,6 +196,7 @@ mod tests {
             (Source::Frame { rank: 2 }, 4, Some(2)),
             (Source::Fallback, 5, None),
             (Source::Direct, 6, None),
+            (Source::Clique { rank: 3 }, 7, Some(3)),
         ];
         for (source, code, rank) in sources {
             assert_eq!(source.code(), code);

@@ -1,5 +1,6 @@
 pub mod assignment;
 pub mod cell;
+pub mod clique;
 pub mod cshda;
 pub mod environment;
 pub mod frames;

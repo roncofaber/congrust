@@ -31,7 +31,7 @@ _MAX_COST = 1e150
 
 SOURCES = (
     "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
-    "direct",
+    "direct", "clique",
 )
 _FALLBACK = SOURCES.index("fallback")
 

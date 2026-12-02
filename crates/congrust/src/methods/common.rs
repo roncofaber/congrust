@@ -4,12 +4,14 @@ use std::hash::Hash;
 
 use crate::alignment::Source;
 use crate::blocks::cell::Cell;
+use crate::blocks::clique::{maximal_cliques_desc, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, centroid, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
+use crate::blocks::kabsch::fit_centered;
 use crate::blocks::refine::{rotate_into, Start};
-use crate::blocks::refine_common::{best_of, CommonFit, CommonWorkspace};
+use crate::blocks::refine_common::{best_of, iterate, CommonFit, CommonWorkspace};
 use crate::blocks::rotation::Rotation;
 use crate::methods::frame::{candidate_rotations, norm, sub, PairLimits, RefBasis, MIN_RADIUS};
 use crate::{CommonAlignment, Error, Point, Result};
@@ -219,6 +221,15 @@ impl Candidate {
     }
 }
 
+enum Exact {
+    Done {
+        found: Option<Box<Found>>,
+        upper_bound: usize,
+    },
+    /// The name of the guard that stopped the search.
+    Limit(&'static str),
+}
+
 struct Found {
     fit: CommonFit,
     source: Source,
@@ -313,9 +324,9 @@ impl CommonSearch {
         cell: Option<&Cell>,
         ws: &mut CommonSearchWorkspace,
     ) -> Result<Option<CommonAlignment>> {
-        if self.method == CommonMethod::Exact {
+        if self.method == CommonMethod::Exact && cell.is_some() {
             return Err(Error::InvalidParameter(
-                "the exact method is not available yet".into(),
+                "the exact method does not support a cell: minimum-image distances are not invariant under rigid motions".into(),
             ));
         }
         for (points, labels) in [(a, a_labels), (b, b_labels)] {
@@ -341,10 +352,26 @@ impl CommonSearch {
         let Some(run) = Run::new(self, rp, rl, tp, tl, cell) else {
             return Ok(None);
         };
-        let found = run.search(ws)?;
+        let (found, upper_bound) = match self.method {
+            CommonMethod::Frames => (run.search(ws)?, None),
+            CommonMethod::Exact => match run.exact(ws)? {
+                Exact::Done { found, upper_bound } => (found.map(|f| *f), Some(upper_bound)),
+                Exact::Limit(name) if self.strict => {
+                    return Err(Error::InvalidParameter(format!(
+                        "the exact search reached {name}; raise it or set strict to false for the frames result"
+                    )));
+                }
+                Exact::Limit(_) => (run.search(ws)?, None),
+            },
+        };
         let result = found
             .filter(|f| f.fit.pairs.len() >= self.min_matched)
-            .map(|f| run.finish(f, swapped));
+            .map(|f| {
+                let mut result = run.finish(f, swapped);
+                result.exact_completed = upper_bound.is_some();
+                result.upper_bound = upper_bound;
+                result
+            });
         Ok(result)
     }
 }
@@ -444,6 +471,123 @@ impl<'a> Run<'a> {
             }
         }
         Ok(best)
+    }
+
+    /// Search over the consistency graph: nodes are same-label atom pairs, edges join pairs whose distances agree within twice the tolerance. Cliques are fitted, trimmed and polished into rigid sets; the largest clique bounds the common part from above.
+    fn exact(&self, ws: &mut CommonSearchWorkspace) -> Result<Exact> {
+        let mut by_id: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); self.n_ids];
+        for (i, &id) in self.ref_ids.iter().enumerate() {
+            by_id[id as usize].0.push(i as u32);
+        }
+        for (j, &id) in self.target_ids.iter().enumerate() {
+            by_id[id as usize].1.push(j as u32);
+        }
+        let n_nodes: usize = by_id.iter().map(|(r, t)| r.len() * t.len()).sum();
+        if n_nodes > self.cfg.max_nodes {
+            return Ok(Exact::Limit("max_nodes"));
+        }
+        let mut nodes: Vec<(u32, u32)> = Vec::with_capacity(n_nodes);
+        for i in 0..self.reference.len() {
+            for &j in &by_id[self.ref_ids[i] as usize].1 {
+                nodes.push((i as u32, j));
+            }
+        }
+        let slack = 2.0 * self.cfg.tolerance;
+        let mut graph = Graph::new(n_nodes);
+        for (u, &(i, j)) in nodes.iter().enumerate() {
+            for (v, &(i2, j2)) in nodes.iter().enumerate().skip(u + 1) {
+                if i == i2 || j == j2 {
+                    continue;
+                }
+                let d_ref = norm(sub(self.reference[i as usize], self.reference[i2 as usize]));
+                let d_target = norm(sub(self.target[j as usize], self.target[j2 as usize]));
+                if (d_ref - d_target).abs() <= slack {
+                    graph.add_edge(u, v);
+                }
+            }
+        }
+        let (ref_members, target_members): (Vec<_>, Vec<_>) = by_id.into_iter().unzip();
+        let ref_groups = Groups::new(ref_members, self.reference.len())?;
+        let target_groups = Groups::new(target_members, self.target.len())?;
+        let orientations: &[bool] = if self.cfg.invert {
+            &[false, true]
+        } else {
+            &[false]
+        };
+
+        let mut best: Option<(CommonFit, u32, Point)> = None;
+        let mut visited = 0u32;
+        let mut a_rel = Vec::with_capacity(self.reference.len());
+        let outcome = maximal_cliques_desc(
+            &graph,
+            self.cfg.min_matched - 1,
+            self.cfg.max_expansions,
+            |clique| {
+                let a_pts: Vec<Point> = clique
+                    .iter()
+                    .map(|&u| self.reference[nodes[u].0 as usize])
+                    .collect();
+                let b_pts: Vec<Point> = clique
+                    .iter()
+                    .map(|&u| self.target[nodes[u].1 as usize])
+                    .collect();
+                let (a_centroid, b_centroid) = (centroid(&a_pts), centroid(&b_pts));
+                let a_centred: Vec<Point> = a_pts.iter().map(|&p| sub(p, a_centroid)).collect();
+                let b_centred: Vec<Point> = b_pts.iter().map(|&p| sub(p, b_centroid)).collect();
+                a_rel.clear();
+                a_rel.extend(self.reference.iter().map(|&p| sub(p, a_centroid)));
+                let rank = visited;
+                visited += 1;
+                for &inverted in orientations {
+                    let (start, _) = fit_centered(&a_centred, &b_centred, inverted);
+                    let fit = iterate(
+                        &a_rel,
+                        &self.target,
+                        &ref_groups,
+                        &target_groups,
+                        self.cfg.tolerance,
+                        start,
+                        inverted,
+                        b_centroid,
+                        self.cfg.max_iter,
+                        &mut ws.common,
+                    )?;
+                    let better = !fit.pairs.is_empty()
+                        && best.as_ref().is_none_or(|(held, _, _)| {
+                            fit.pairs.len() > held.pairs.len()
+                                || (fit.pairs.len() == held.pairs.len()
+                                    && fit.distance < held.distance)
+                        });
+                    if better {
+                        best = Some((fit, rank, a_centroid));
+                    }
+                }
+                Ok(Prune::AtMost(
+                    best.as_ref().map_or(0, |(f, _, _)| f.pairs.len()),
+                ))
+            },
+        )?;
+        let largest = match outcome {
+            SearchOutcome::Complete { largest } => largest,
+            SearchOutcome::Incomplete => return Ok(Exact::Limit("max_expansions")),
+        };
+        let matched = best.as_ref().map_or(0, |(f, _, _)| f.pairs.len());
+        let found = best.map(|(fit, rank, reference_atom)| {
+            Box::new(Found {
+                fit,
+                source: Source::Clique { rank },
+                reference_atom,
+                env: Environment {
+                    indices: (0..self.target.len() as u32).collect(),
+                    positions: self.target.clone(),
+                    images: vec![[0; 3]; self.target.len()],
+                },
+            })
+        });
+        Ok(Exact::Done {
+            found,
+            upper_bound: largest.max(matched),
+        })
     }
 
     /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`). With `one_vector`, each basis atom alone defines a rotation mapping it onto the candidate target atoms.
@@ -1205,6 +1349,167 @@ mod tests {
         assert_eq!(one, run(1));
     }
 
+    fn exact() -> CommonSearch {
+        search().with_method(CommonMethod::Exact)
+    }
+
+    /// Ten rigid common atoms (noise 0.05) and extras that are not distance-consistent with them.
+    fn rigid(seed: u64, inverted: bool) -> Case {
+        let s = if inverted { -1.0 } else { 1.0 };
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let rotation = random_rotation(&mut rng);
+        let shift: Point = std::array::from_fn(|_| rng.gen_range(-5.0..5.0));
+        let mut taken = Vec::new();
+        let common = separated(&mut rng, 10, (0.0, 2.2), 1.0, &mut taken);
+        let xa = separated(&mut rng, 4, (3.2, 5.0), 1.0, &mut taken);
+        let xb = separated(&mut rng, 3, (3.2, 5.0), 1.0, &mut taken);
+        let mut a: Vec<(u8, Point, Option<usize>)> = Vec::new();
+        let mut b: Vec<(u8, Point, Option<usize>)> = Vec::new();
+        for (k, &p) in common.iter().enumerate() {
+            a.push(((k % 2) as u8, p, Some(k)));
+            let mut q = move_point(p, &rotation, s, shift);
+            for c in &mut q {
+                *c += rng.gen_range(-0.05..0.05);
+            }
+            b.push(((k % 2) as u8, q, Some(k)));
+        }
+        for (k, &p) in xa.iter().enumerate() {
+            a.push(((k % 2) as u8, p, None));
+        }
+        for (k, &p) in xb.iter().enumerate() {
+            b.push(((k % 2) as u8, move_point(p, &rotation, s, shift), None));
+        }
+        a.shuffle(&mut rng);
+        b.shuffle(&mut rng);
+        let mut expected = Vec::new();
+        for (i, ea) in a.iter().enumerate() {
+            if let Some(k) = ea.2 {
+                let j = b.iter().position(|eb| eb.2 == Some(k)).unwrap();
+                expected.push((i as u32, j as u32));
+            }
+        }
+        Case {
+            a: a.iter().map(|e| e.1).collect(),
+            la: a.iter().map(|e| e.0).collect(),
+            b: b.iter().map(|e| e.1).collect(),
+            lb: b.iter().map(|e| e.0).collect(),
+            expected,
+        }
+    }
+
+    #[test]
+    fn exact_certifies_planted_common_part() {
+        for seed in 0..20u64 {
+            let case = rigid(seed, seed % 3 == 0);
+            let r = align(&exact(), &case.a, &case.la, &case.b, &case.lb)
+                .unwrap_or_else(|| panic!("seed {seed}: no common part"));
+            assert_eq!(pairs_of(&r), case.expected, "seed {seed}");
+            assert!(r.certified(), "seed {seed}: {:?}", r.upper_bound);
+            assert!(r.exact_completed, "seed {seed}");
+            assert!(matches!(r.source, Source::Clique { .. }), "seed {seed}");
+            let moved = r.apply(&case.b).unwrap();
+            for (&i, &j) in r.pairs_a.iter().zip(&r.pairs_b) {
+                assert!(
+                    dist(moved[j as usize], case.a[i as usize]) <= TOL,
+                    "seed {seed}"
+                );
+            }
+            let swapped = align(&exact(), &case.b, &case.lb, &case.a, &case.la).unwrap();
+            assert_eq!(swapped.n_matched(), r.n_matched(), "seed {seed}");
+            assert!(swapped.certified(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn exact_at_least_frames() {
+        let min2 = |c: CommonSearch| c.with_min_matched(2).unwrap();
+        for seed in 0..50u64 {
+            let (a, la, b, lb) = if seed % 5 == 4 {
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                let mut cloud = |n: usize| -> (Vec<Point>, Vec<u8>) {
+                    let mut taken = Vec::new();
+                    let p = separated(&mut rng, n, (0.0, 3.0), 0.8, &mut taken);
+                    (p, (0..n).map(|k| (k % 2) as u8).collect())
+                };
+                let (a, la) = cloud(7);
+                let (b, lb) = cloud(8);
+                (a, la, b, lb)
+            } else {
+                let case = planted(
+                    seed,
+                    (seed % 3) as usize,
+                    (seed % 4) as usize,
+                    seed % 2 == 0,
+                );
+                (case.a, case.la, case.b, case.lb)
+            };
+            let frames = align(&min2(search()), &a, &la, &b, &lb).map_or(0, |r| r.n_matched());
+            let exact = align(&min2(exact()), &a, &la, &b, &lb);
+            let found = exact.as_ref().map_or(0, |r| r.n_matched());
+            assert!(
+                found >= frames,
+                "seed {seed}: exact {found} < frames {frames}"
+            );
+            if let Some(r) = exact {
+                assert!(r.upper_bound.unwrap() >= r.n_matched(), "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn guards_are_visible() {
+        let case = planted(3, 4, 4, false);
+        let frames = align(&search(), &case.a, &case.la, &case.b, &case.lb).unwrap();
+        for limited in [
+            exact().with_max_expansions(1).unwrap(),
+            exact().with_max_nodes(5).unwrap(),
+        ] {
+            let r = align(&limited, &case.a, &case.la, &case.b, &case.lb).unwrap();
+            assert!(!r.exact_completed);
+            assert_eq!(r.upper_bound, None);
+            assert!(!r.certified());
+            assert_eq!(pairs_of(&r), pairs_of(&frames));
+            assert!(matches!(r.source, Source::Frame { .. }));
+        }
+        for (limited, name) in [
+            (exact().with_max_expansions(1).unwrap(), "max_expansions"),
+            (exact().with_max_nodes(5).unwrap(), "max_nodes"),
+        ] {
+            let err = limited
+                .with_strict(true)
+                .align(
+                    &case.a,
+                    &case.la,
+                    &case.b,
+                    &case.lb,
+                    None,
+                    &mut CommonSearchWorkspace::default(),
+                )
+                .unwrap_err();
+            match err {
+                Error::InvalidParameter(msg) => assert!(msg.contains(name), "{msg}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exact_rejects_cell() {
+        let case = planted(4, 2, 2, false);
+        let cell = cubic(30.0);
+        let err = exact()
+            .align(
+                &case.a,
+                &case.la,
+                &case.b,
+                &case.lb,
+                Some(&cell),
+                &mut CommonSearchWorkspace::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidParameter(_)));
+    }
+
     #[test]
     fn rejects_bad_settings() {
         for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-200] {
@@ -1226,11 +1531,6 @@ mod tests {
         assert!(c.clone().with_max_expansions(0).is_err());
         let p = [[0.0; 3], [1.0, 0.0, 0.0]];
         let mut ws = CommonSearchWorkspace::default();
-        let exact = c.clone().with_method(CommonMethod::Exact);
-        assert!(matches!(
-            exact.align(&p, &[0u8, 0], &p, &[0u8, 0], None, &mut ws),
-            Err(Error::InvalidParameter(_))
-        ));
         assert!(matches!(
             c.align(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
             Err(Error::ShapeMismatch { .. })
