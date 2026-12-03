@@ -64,7 +64,7 @@ pub struct BatchResult {
     pub periodic: bool,
 }
 
-fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
+pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
     let bytes = len.saturating_mul(std::mem::size_of::<T>());
     let mut v = Vec::new();
     v.try_reserve_exact(len)

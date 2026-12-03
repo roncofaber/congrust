@@ -29,7 +29,11 @@ pub enum PeriodicMethod {
     BranchBound,
 }
 
-/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within groups, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target + t)[perm]` and is applied with [`PeriodicAlign::apply`], which needs the cell.
+/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within groups, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target + t)[perm]` and is applied with [`PeriodicAlign::apply`], which needs the cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
+///
+/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per group at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. Allocation failures are reported as [`Error::OutOfMemory`].
+///
+/// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]
 pub struct PeriodicAlign {
     cell: Cell,
@@ -90,7 +94,7 @@ impl PeriodicAlign {
         if groups.n_atoms() == 0 {
             return Err(Error::Empty);
         }
-        let layout = Layout::new(&cell, default_scale(&cell, groups.n_atoms()))?;
+        let layout = Layout::for_default_scale(&cell, default_scale(&cell, groups.n_atoms()))?;
         let mut method = PeriodicAlign {
             ops: Vec::new(),
             cell,
@@ -126,14 +130,16 @@ impl PeriodicAlign {
 
     /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
     pub fn with_scale(mut self, scale: Option<f64>) -> Result<Self> {
-        let effective = match scale {
+        self.layout = match scale {
             Some(s) => {
                 check_scale(s)?;
-                s
+                Layout::new(&self.cell, s)?
             }
-            None => default_scale(&self.cell, self.groups.n_atoms()),
+            None => Layout::for_default_scale(
+                &self.cell,
+                default_scale(&self.cell, self.groups.n_atoms()),
+            )?,
         };
-        self.layout = Layout::new(&self.cell, effective)?;
         self.scale = scale;
         Ok(self)
     }
@@ -454,17 +460,31 @@ impl PeriodicAlign {
             value: f64,
             op: usize,
             index: [usize; 3],
+            fractional: [f64; 3],
         }
+        let buffers = match &mut ws.fourier {
+            Some(buffers) => buffers,
+            slot => slot.insert(FourierBuffers {
+                fft: FftWorkspace::new(&self.layout)?,
+                grid: Grid3::new(&self.layout)?,
+            }),
+        };
         let mut candidates = Vec::new();
         for (o, op) in self.ops.iter().enumerate() {
             let rotated = ws.rotated.get_or_insert_with(|| target.factors.clone());
             target.factors.rotated_into(&op.m, rotated);
-            overlap_grid(&reference.factors, rotated, &mut ws.grid, &mut ws.fft)?;
-            for (index, value) in peaks(&ws.grid, self.n_peaks) {
+            overlap_grid(
+                &reference.factors,
+                rotated,
+                &mut buffers.grid,
+                &mut buffers.fft,
+            )?;
+            for (index, value) in peaks(&buffers.grid, self.n_peaks) {
                 candidates.push(Candidate {
                     value,
                     op: o,
                     index,
+                    fractional: buffers.grid.fractional(index),
                 });
             }
         }
@@ -482,7 +502,7 @@ impl PeriodicAlign {
         for (rank, c) in candidates.iter().enumerate() {
             let op = &self.ops[c.op];
             self.move_target(c.op, &target.points, &mut moved);
-            let f = ws.grid.fractional(c.index);
+            let f = c.fractional;
             let t0: Point = std::array::from_fn(|k| {
                 f[0] * lattice[0][k] + f[1] * lattice[1][k] + f[2] * lattice[2][k]
             });
@@ -622,10 +642,15 @@ pub struct PeriodicPrepared {
 }
 
 #[derive(Debug)]
-pub struct PeriodicWorkspace {
+struct FourierBuffers {
     fft: FftWorkspace,
-    rotated: Option<Factors>,
     grid: Grid3,
+}
+
+#[derive(Debug)]
+pub struct PeriodicWorkspace {
+    fourier: Option<FourierBuffers>,
+    rotated: Option<Factors>,
     assign: assignment::Workspace,
     bounds: bnb_bounds::Workspace,
     cost: Vec<f64>,
@@ -640,8 +665,8 @@ impl Aligner for PeriodicAlign {
         &self.groups
     }
 
-    fn periodic(&self) -> bool {
-        true
+    fn periodic_cell(&self) -> Option<&Cell> {
+        Some(&self.cell)
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<PeriodicPrepared> {
@@ -661,9 +686,8 @@ impl Aligner for PeriodicAlign {
 
     fn workspace(&self) -> PeriodicWorkspace {
         PeriodicWorkspace {
-            fft: FftWorkspace::new(&self.layout),
+            fourier: None,
             rotated: None,
-            grid: Grid3::new(&self.layout),
             assign: assignment::Workspace::default(),
             bounds: bnb_bounds::Workspace::default(),
             cost: Vec::new(),
@@ -677,17 +701,19 @@ impl Aligner for PeriodicAlign {
         target: &PeriodicPrepared,
         ws: &mut PeriodicWorkspace,
     ) -> Result<Alignment> {
-        match self.method {
-            PeriodicMethod::Fourier => self.fourier(reference, target, ws),
+        let mut alignment = match self.method {
+            PeriodicMethod::Fourier => self.fourier(reference, target, ws)?,
             PeriodicMethod::BranchBound => {
                 let seed = self.fourier(reference, target, ws)?;
-                self.search(reference, target, seed, ws)
+                self.search(reference, target, seed, ws)?
             }
-        }
+        };
+        alignment.translation = self.cell.wrap_centered(alignment.translation);
+        Ok(alignment)
     }
 
     fn transposed(&self, forward: &Alignment, _reference: &[Point]) -> Result<Alignment> {
-        periodic_transposed(forward)
+        periodic_transposed(forward, &self.cell)
     }
 }
 
@@ -793,6 +819,29 @@ mod tests {
         assert!((residual(&cell, &reference, &applied) - result.distance).abs() < 1e-9);
         if noise == 0.0 {
             assert!(result.distance < 1e-9, "{}", result.distance);
+        }
+    }
+
+    #[test]
+    fn translations_are_wrapped_to_the_centred_cell_for_both_methods_and_transposed() {
+        let l = [9.0, 11.0, 13.0];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let groups = two_groups(32);
+        let reference = random_box(&mut rng, 32, l);
+        let perm = shuffled_within_groups(&mut rng, &groups);
+        let t = [0.9 * l[0], -0.8 * l[1], 0.44 * l[2]];
+        let target = make_target(&cell, &reference, &identity_op(&cell), t, &perm);
+        let expected = [-0.1 * l[0], 0.2 * l[1], 0.44 * l[2]];
+        let fourier = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let exact = fourier.clone().with_method(PeriodicMethod::BranchBound);
+        for method in [&fourier, &exact] {
+            let result = method.align(&reference, &target).unwrap();
+            let back = method.transposed(&result, &target).unwrap();
+            for k in 0..3 {
+                assert!((result.translation[k] - expected[k]).abs() < 1e-6, "{k}");
+                assert!(back.translation[k] >= -0.5 * l[k] && back.translation[k] < 0.5 * l[k]);
+            }
         }
     }
 

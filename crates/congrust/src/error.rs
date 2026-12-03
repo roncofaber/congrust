@@ -11,7 +11,7 @@ pub enum Error {
     NonFinite,
     #[error("coordinates are too large in magnitude")]
     OutOfRange,
-    #[error("cannot allocate {bytes} bytes for the batch result")]
+    #[error("cannot allocate {bytes} bytes")]
     OutOfMemory { bytes: usize },
     #[error("invalid cost: {0}")]
     InvalidCost(String),

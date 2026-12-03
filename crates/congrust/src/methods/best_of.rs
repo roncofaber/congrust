@@ -282,8 +282,8 @@ impl Aligner for BestOf {
         self.members.iter().all(AnyAligner::symmetric)
     }
 
-    fn periodic(&self) -> bool {
-        self.members[0].cell().is_some()
+    fn periodic_cell(&self) -> Option<&Cell> {
+        self.members[0].cell()
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<Vec<AnyPrepared>> {

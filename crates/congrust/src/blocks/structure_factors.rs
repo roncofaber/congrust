@@ -4,6 +4,7 @@ use std::sync::Arc;
 use num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
 
+use crate::batch::zeroed;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{check_finite, norm};
 use crate::blocks::groups::Groups;
@@ -44,6 +45,22 @@ impl std::fmt::Debug for Layout {
 
 impl Layout {
     pub fn new(cell: &Cell, sigma: f64) -> Result<Arc<Layout>> {
+        Self::build(cell, sigma, false)
+    }
+
+    /// Like `new` for a width the caller did not choose, so a grid beyond the cap reports a structure too large for the default rather than a scale too small.
+    pub fn for_default_scale(cell: &Cell, sigma: f64) -> Result<Arc<Layout>> {
+        Self::build(cell, sigma, true)
+    }
+
+    fn build(cell: &Cell, sigma: f64, default_scale: bool) -> Result<Arc<Layout>> {
+        let too_large = || {
+            Error::InvalidParameter(if default_scale {
+                "the structure is too large for the default grid; give a larger scale".into()
+            } else {
+                "scale is too small for the cell".into()
+            })
+        };
         if !sigma.is_finite() || sigma <= 0.0 {
             return Err(Error::InvalidParameter(
                 "scale must be positive and finite".into(),
@@ -56,20 +73,18 @@ impl Layout {
         for a in 0..3 {
             let n = (norm(l[a]) * kmax / (2.0 * PI) + 1e-9).floor();
             if !n.is_finite() || n > MAX_GRID as f64 {
-                return Err(Error::InvalidParameter(
-                    "scale is too small for the cell".into(),
-                ));
+                return Err(too_large());
             }
             nmax[a] = n as usize;
             total = total
                 .checked_mul(2 * nmax[a] + 1)
                 .filter(|t| *t <= MAX_GRID)
-                .ok_or_else(|| Error::InvalidParameter("scale is too small for the cell".into()))?;
+                .ok_or_else(too_large)?;
         }
         let dims = nmax.map(|n| 2 * n + 1);
         let inv = inverse(l);
         let mut modes = Vec::new();
-        let mut lookup = vec![NO_MODE; total];
+        let mut lookup = zeroed(total, NO_MODE)?;
         let wrap = |n: i32, d: usize| n.rem_euclid(d as i32) as usize;
         for i0 in 0..dims[0] {
             for i1 in 0..dims[1] {
@@ -143,6 +158,8 @@ impl Layout {
 }
 
 /// Structure factors `S_g(k) = sum_j exp(-i k . x_j)` of each group on the layout's modes.
+///
+/// Memory: 16 bytes per mode per group, about 36 modes per atom at the default scale (about 577 bytes per atom per group, 36,041 modes at 1000 atoms), held for as long as the structure stays prepared; a batch prepares every structure up front. Allocation failure is reported as `Error::OutOfMemory`.
 #[derive(Debug, Clone)]
 pub struct Factors {
     layout: Arc<Layout>,
@@ -166,7 +183,7 @@ impl Factors {
         ];
         let mut s = Vec::new();
         for group in groups.iter() {
-            let mut acc = vec![Complex64::new(0.0, 0.0); layout.modes.len()];
+            let mut acc = zeroed(layout.modes.len(), Complex64::new(0.0, 0.0))?;
             for &j in group {
                 let p = points[j as usize];
                 for a in 0..3 {
@@ -234,12 +251,12 @@ pub struct Grid3 {
 }
 
 impl Grid3 {
-    pub fn new(layout: &Layout) -> Grid3 {
+    pub fn new(layout: &Layout) -> Result<Grid3> {
         let dims = layout.dims;
-        Grid3 {
+        Ok(Grid3 {
             dims,
-            values: vec![0.0; dims[0] * dims[1] * dims[2]],
-        }
+            values: zeroed(dims[0] * dims[1] * dims[2], 0.0)?,
+        })
     }
 
     pub fn dims(&self) -> [usize; 3] {
@@ -285,7 +302,8 @@ impl std::fmt::Debug for Workspace {
 }
 
 impl Workspace {
-    pub fn new(layout: &Layout) -> Workspace {
+    /// Allocates the transform buffer, 16 bytes per grid point (up to about 400 MB per worker at the largest grid).
+    pub fn new(layout: &Layout) -> Result<Workspace> {
         let dims = layout.dims;
         let mut planner = FftPlanner::new();
         let plans = dims.map(|n| planner.plan_fft_forward(n));
@@ -295,13 +313,13 @@ impl Workspace {
             .map(|p| p.get_inplace_scratch_len())
             .max()
             .unwrap_or(0);
-        Workspace {
+        Ok(Workspace {
             dims,
             plans,
-            buf: vec![zero; dims[0] * dims[1] * dims[2]],
-            line: vec![zero; dims.into_iter().max().unwrap_or(1)],
-            scratch: vec![zero; scratch_len],
-        }
+            buf: zeroed(dims[0] * dims[1] * dims[2], zero)?,
+            line: zeroed(dims.into_iter().max().unwrap_or(1), zero)?,
+            scratch: zeroed(scratch_len, zero)?,
+        })
     }
 
     fn transform(&mut self) {
@@ -430,8 +448,8 @@ mod tests {
             Factors::new(&layout, &a, &groups).unwrap(),
             Factors::new(&layout, &b, &groups).unwrap(),
         );
-        let mut grid = Grid3::new(&layout);
-        let mut ws = Workspace::new(&layout);
+        let mut grid = Grid3::new(&layout).unwrap();
+        let mut ws = Workspace::new(&layout).unwrap();
         overlap_grid(&fa, &fb, &mut grid, &mut ws).unwrap();
         let norm = (4.0 * PI * sigma * sigma).powf(-1.5);
         let dims = grid.dims();
@@ -506,9 +524,17 @@ mod tests {
     }
 
     #[test]
+    fn oversized_allocation_is_an_error() {
+        assert!(matches!(
+            zeroed(usize::MAX / 16, Complex64::new(0.0, 0.0)),
+            Err(Error::OutOfMemory { .. })
+        ));
+    }
+
+    #[test]
     fn peak_ties_go_to_the_lower_index() {
         let layout = Layout::new(&ortho([11.0; 3]), 1.5).unwrap();
-        let mut grid = Grid3::new(&layout);
+        let mut grid = Grid3::new(&layout).unwrap();
         let [n0, n1, n2] = grid.dims();
         let at = |i: usize, j: usize, k: usize| (i * n1 + j) * n2 + k;
         assert!(n0 > 3 && n1 > 3 && n2 > 3);
@@ -529,8 +555,8 @@ mod tests {
         let layout = Layout::new(&cell, 0.6).unwrap();
         let dims = layout.dims();
         let fa = Factors::new(&layout, &a, &groups).unwrap();
-        let mut grid = Grid3::new(&layout);
-        let mut ws = Workspace::new(&layout);
+        let mut grid = Grid3::new(&layout).unwrap();
+        let mut ws = Workspace::new(&layout).unwrap();
         let target = [3usize, 5, 11];
         let offset = [0.2, -0.15, 0.1];
         let t: Point = [0, 1, 2].map(|k| (target[k] as f64 + offset[k]) / dims[k] as f64 * l[k]);

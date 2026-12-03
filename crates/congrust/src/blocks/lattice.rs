@@ -43,7 +43,7 @@ fn determinant(m: &IntMatrix) -> i32 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
-/// Integer matrices with entries in {-1, 0, 1} that preserve the row metric, identity first,
+/// Integer matrices with entries in {-1, 0, 1} (a skewed non-reduced basis of a high-symmetry lattice silently gets a subset) that preserve the row metric, identity first,
 /// then in increasing base-3 code of the entries (digits 0, 1, -1; the first entry varies fastest). Inversions (s = -1) only if `invert`.
 pub(crate) fn lattice_ops(cell: &Cell, invert: bool) -> Vec<LatticeOp> {
     let l = *cell.lattice();
@@ -98,8 +98,9 @@ pub(crate) fn lattice_ops(cell: &Cell, invert: bool) -> Vec<LatticeOp> {
 }
 
 /// Lattice symmetry operations as a proper rotation `R` and a sign `s`; the operation maps
-/// `x` to `s R x`. The identity comes first.
-pub fn symmetry_ops(cell: &Cell, invert: bool) -> Vec<(Rotation, f64)> {
+/// `x` to `s R x`. The identity comes first. Only matrix entries in {-1, 0, 1} are tried, so a skewed non-reduced basis of a high-symmetry lattice silently yields a subset of its operations.
+#[cfg(test)]
+pub(crate) fn symmetry_ops(cell: &Cell, invert: bool) -> Vec<(Rotation, f64)> {
     lattice_ops(cell, invert)
         .into_iter()
         .map(|op| (op.rotation, op.s))

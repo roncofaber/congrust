@@ -645,8 +645,8 @@ class PeriodicAlign(_Method):
 
     `cell` is the (3, 3) cell or its three lengths; only orthorhombic cells are supported. Both
     structures are wrapped into it. The alignment is a translation, with `symmetries=True` also one
-    of the lattice symmetry operations (48 for a cubic cell, 8 for an orthorhombic one, mirror images
-    only when `invert`), and a permutation within `groups` (as in `IterativeAlign`; without groups
+    of the lattice symmetry operations (48 for a cubic cell, 16 for a tetragonal one, 8 for an
+    orthorhombic one, mirror images only when `invert`), and a permutation within `groups` (as in `IterativeAlign`; without groups
     all atoms form one group). It minimises the minimum-image distance, and the result satisfies
     ``aligned = wrap(s * rotation @ target + translation)[permutation]`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. Use `apply` of the result or of this
@@ -661,7 +661,21 @@ class PeriodicAlign(_Method):
     `max_cubes` bound evaluations are used up first it returns the best alignment so far
     uncertified, or raises `ValueError` with `strict=True`. Without `symmetries` the bound covers
     translations only. Results do not depend on the number of threads; settings are fixed at
-    construction.
+    construction. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
+
+    The Fourier search is a heuristic and can miss the global optimum on unrelated configurations:
+    on 64-atom pairs with no planted match it was within about 5% of the best distance but above a
+    reference method on about a third of the pairs, and more `n_peaks` or `max_iter` did not help.
+    Use `method="branch_bound"`, or a `BestOf` containing it, for such pairs. Branch and bound
+    costs about 1 s per pair at 64 atoms and about 19 s at 256 atoms, and over 10 minutes per pair
+    at 256 atoms with `symmetries=True` at the default `max_cubes`; lower `max_cubes` to bound
+    the time at the price of uncertified results.
+
+    Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per group
+    (36,041 complex modes per group at 1000 atoms), and a batch call keeps every structure prepared
+    at once, so `n_structures * n_atoms * n_groups * 577` bytes. Each worker thread also holds an FFT
+    grid (up to about 400 MB for a very large cell or small `scale`). A failed allocation raises
+    `MemoryError`; a cell too large for the default `scale` raises `ValueError` asking for a larger one.
     """
 
     def __init__(self, cell, groups: Sequence[Sequence[int] | np.ndarray] | None = None,

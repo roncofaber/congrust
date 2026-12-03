@@ -1,3 +1,4 @@
+use crate::blocks::cell::Cell;
 use crate::blocks::geometry::centered;
 use crate::{Error, Point, Result};
 
@@ -165,14 +166,15 @@ impl Alignment {
     }
 }
 
-/// The alignment of the reference onto the target that undoes `forward`: `R^T`, `s`, `t' = -s R^T t` and the inverse permutation.
-pub(crate) fn periodic_transposed(forward: &Alignment) -> Result<Alignment> {
+/// The alignment of the reference onto the target that undoes `forward`: `R^T`, `s`, `t' = -s R^T t` wrapped to [-L/2, L/2) in `cell`, and the inverse permutation.
+pub(crate) fn periodic_transposed(forward: &Alignment, cell: &Cell) -> Result<Alignment> {
     let r = &forward.rotation;
     let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
     let s = if forward.inverted { -1.0 } else { 1.0 };
     let t = forward.translation;
-    let translation =
-        std::array::from_fn(|i| -s * (r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2]));
+    let translation = cell.wrap_centered(std::array::from_fn(|i| {
+        -s * (r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2])
+    }));
     let mut transposed = Alignment::new(
         forward.distance,
         rotation,

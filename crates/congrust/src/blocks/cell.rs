@@ -87,6 +87,21 @@ impl Cell {
         out
     }
 
+    /// The translation moved by lattice vectors so that each fractional coordinate lies in [-1/2, 1/2).
+    pub fn wrap_centered(&self, t: Point) -> Point {
+        let mut out = [0.0; 3];
+        for a in 0..3 {
+            let f =
+                t[0] * self.inverse[0][a] + t[1] * self.inverse[1][a] + t[2] * self.inverse[2][a];
+            let f = f - (f + 0.5).floor();
+            let f = if f >= 0.5 { f - 1.0 } else { f };
+            for (k, o) in out.iter_mut().enumerate() {
+                *o += f * self.lattice[a][k];
+            }
+        }
+        out
+    }
+
     /// Minimum-image displacement and the integer image `n` with `result = d + n @ lattice`.
     pub fn min_image(&self, d: Point) -> (Point, [i32; 3]) {
         let mut image = [0i32; 3];
