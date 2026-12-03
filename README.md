@@ -27,13 +27,50 @@ print(result.distance)        # ~0 for a rotated, shuffled copy
 aligned = result.apply(target)  # target moved onto reference
 ```
 
-Matching can be restricted to atoms with equal labels, for example the element: `congrust.Structure(positions, symbols)`. Every method takes a `Structure`, an (n, 3) array or an `ase.Atoms` (element symbols become labels), and `Structure` also carries `weights` and an orthorhombic `cell`. Every aligner has `align(reference, target)`, `align_many(reference, targets)` and `pairwise(structures, others=None)`; `congrust.align`, `congrust.align_many` and `congrust.pairwise` do the same with a default method (`BestOf([SphericalAlign(), FrameAlign()])`, or `PeriodicAlign()` when a cell is present).
+Matching is restricted to atoms with equal labels, for example the element: `congrust.Structure(positions, symbols)`. Every method takes a `Structure`, an (n, 3) array or an `ase.Atoms` (element symbols become labels), and `Structure` also carries `weights` and an orthorhombic `cell`. Every aligner has `align(reference, target)`, `align_many(reference, targets)` and `pairwise(structures, others=None)`, and `congrust.align`, `congrust.align_many` and `congrust.pairwise` are shortcuts that take the method as an argument.
+
+Without a method the shortcuts use `BestOf([SphericalAlign(), FrameAlign()])`, or `PeriodicAlign()` when a structure carries a cell (an `ase.Atoms` with all `pbc` true counts). The defaults do not search mirror images: `invert=False` everywhere, so pass `invert=True` to a method that should. The shortcuts keep one default aligner per kind alive; an aligner caches its tables (the rotation grid of `SphericalAlign`, the inner aligner built for each label composition), so for control over that reuse hold your own aligner object and call its methods.
+
+## Conventions
+
+- Units: coordinates, cells, `distance`, `max_deviation` and length settings such as `scale` are in the unit of the input and nothing is converted; `rmsd` is in the same unit.
+- Transform: `aligned = s * target[permutation] @ rotation.T + translation` with `s = -1` if `inverted`, so `translation` is absolute and acts on the target coordinates as given. For periodic results `aligned = wrap(...)` into the cell and the comparison with the reference is by minimum image. `result.apply(x)` does this for an array, `Structure` or `Atoms` and `result.inverse()` gives the reverse alignment. `permutation` indexes the caller's atoms of the target.
+- Metrics: `distance = sqrt(sum w_i |d_i|^2)`, `rmsd = sqrt(sum w_i |d_i|^2 / sum w_i)` and `max_deviation = max |d_i|` (unweighted), with `d_i` the displacement of atom i after alignment and `w_i = 1` without weights.
+- Labels in batches: the atoms of each structure may be listed in a different order, as long as the labels have the same counts. `align_many` and `pairwise` with differing label orders give the same results as a loop over `align` up to floating-point summation order.
+- Weights: positive and finite, equal within a label of one structure, and equal per label across two structures that both carry them. `BranchBoundAlign` rejects weights (its certificate is for the unweighted objective), and `MotifSearch` and `CommonSearch` reject them too.
+- Cells: orthorhombic, a 3x3 array of lattice rows or a length-3 diagonal. Periodic methods need the same cell on both structures and cluster methods reject a cell. `MotifSearch` and `CommonSearch` use only the cell of the larger structure (that of `b` when the sizes are equal, where both cells must then agree); a motif is always a finite set of atoms, and a cell on a structure smaller than the motif raises.
+- Errors: every input or consistency error raises `congrust.Error`, a subclass of `ValueError`.
+
+In Rust the same verbs are the `Aligner` trait on `Structure` values that borrow their positions:
+
+```rust
+use congrust::{Aligner, IterativeAlign, Structure};
+
+fn main() -> congrust::Result<()> {
+    let reference = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.5, 0.0], [0.0, 0.0, 2.0]];
+    let labels = ["O", "H", "H", "H"];
+    // The target is the reference rotated by 90 degrees about z, with its atoms listed in another order.
+    let target = [[-1.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, 0.0]];
+    let target_labels = ["H", "H", "H", "O"];
+
+    let reference = Structure::new(&reference).with_labels(&labels)?;
+    let target_structure = Structure::new(&target).with_labels(&target_labels)?;
+
+    let aligner = IterativeAlign::new().with_invert(false);
+    let alignment = aligner.align(&reference, &target_structure)?;
+    println!("distance {:.3e}, rmsd {:.3e}", alignment.distance(), alignment.rmsd());
+
+    let moved = alignment.apply(&target)?;
+    println!("first atom moved to {:?}", moved[0]);
+    Ok(())
+}
+```
 
 `congrust.SphericalAlign(scale=0.8, lmax=10)` has the same interface and finds the rotation by an FFT over the rotation group instead of principal-axis starts. `congrust.FrameAlign()` builds candidate rotations from local atomic frames, and `congrust.BestOf([congrust.SphericalAlign(), congrust.FrameAlign()])` keeps the lowest distance of several methods. `congrust.BranchBoundAlign()` searches the whole rotation ball by branch and bound and returns a proven `lower_bound` with a `certified` flag: when it is true the distance is the global minimum within `abs_tol + rel_tol * distance`, and when the `max_cubes` budget runs out first the gap stays visible (or `strict=True` raises). It suits small clusters; `BestOf` keeps its certificate when another member wins.
 
 `congrust.PeriodicAlign()` aligns two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation (`symmetries=True`), and a permutation within groups, by minimum-image distance. The default `method="fourier"` finds translation peaks of the density overlap on an FFT grid and is fast but a heuristic, so it can miss the global optimum on unrelated configurations; `method="branch_bound"` searches the translations with proven bounds and returns `lower_bound` and `certified` as above. Branch and bound costs about 1 s per pair at 64 atoms, about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`, so lower `max_cubes` for larger systems. Each prepared structure keeps about 577 bytes per atom per group of structure factors, and a batch keeps all of them in memory.
 
-`distance` is the square root of the summed squared coordinate differences; the RMSD is `distance / sqrt(n_atoms)`. Batch calls (`align_many`, `pairwise`) take a `threads` argument and give the same results for any thread count.
+Batch calls (`align_many`, `pairwise`) take a `threads` argument and give the same results for any thread count.
 
 ## Rotating angular-momentum data
 
