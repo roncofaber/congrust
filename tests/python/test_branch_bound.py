@@ -90,6 +90,11 @@ def test_batch_bounds_and_threads(rng, distances_only):
     assert set(np.unique(one.source)) <= allowed
 
 
+def test_default_tolerances():
+    method = congrust.BranchBoundAlign()
+    assert (method.abs_tol, method.rel_tol, method.max_cubes) == (1e-6, 1e-2, 200_000)
+
+
 def test_pickle_and_settings():
     method = congrust.BranchBoundAlign(
         groups=[[0, 1], [2, 3]], invert=False, abs_tol=1e-4, rel_tol=1e-2, max_cubes=50,

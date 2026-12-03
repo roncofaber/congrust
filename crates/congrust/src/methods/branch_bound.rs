@@ -47,7 +47,7 @@ impl BranchBoundAlign {
     pub fn new(groups: Groups) -> Self {
         BranchBoundAlign {
             abs_tol: 1e-6,
-            rel_tol: 1e-3,
+            rel_tol: 1e-2,
             max_cubes: 200_000,
             seed: Seed::Spherical,
             strict: false,

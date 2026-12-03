@@ -504,7 +504,7 @@ class BranchBoundAlign(_Method):
     _has_bound = True
 
     def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, abs_tol: float = 1e-6, rel_tol: float = 1e-3,
+                 invert: bool = True, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
                  max_cubes: int = 200_000, seed: str = "spherical", max_iter: int = 50,
                  strict: bool = False):
         if not isinstance(seed, str):
