@@ -157,3 +157,28 @@ def test_releases_gil(rng):
     for t in pair:
         t.join()
     assert time.perf_counter() - start < 1.6 * single
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_forked_child_can_run_batches_after_parent_used_the_pool(rng):
+    sets = np.stack([random_cluster(rng, 8) for _ in range(6)])
+    aligner = congrust.IterativeAlign()
+    aligner.many_to_many(sets, sets, threads=2, distances_only=True)
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            aligner.many_to_many(sets, sets, threads=2, distances_only=True)
+            code = 0
+        finally:
+            os._exit(code)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            assert os.waitstatus_to_exitcode(status) == 0
+            return
+        time.sleep(0.05)
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+    pytest.fail("forked child hung")

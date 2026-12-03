@@ -326,26 +326,40 @@ pub(crate) fn in_pool<T: Send>(threads: Option<usize>, f: impl FnOnce() -> T + S
     }
 }
 
-type Pools = Mutex<HashMap<usize, Vec<Arc<rayon::ThreadPool>>>>;
+type Pools = Mutex<HashMap<usize, Vec<(u32, Arc<rayon::ThreadPool>)>>>;
 
 fn pools() -> &'static Pools {
     static POOLS: OnceLock<Pools> = OnceLock::new();
     POOLS.get_or_init(Default::default)
 }
 
-/// A pool checked out for one batch call and returned on drop, so concurrent callers never share (and serialize on) one pool while sequential calls reuse it.
+/// A pool checked out for one batch call and returned on drop, so concurrent callers never share (and serialize on) one pool while sequential calls reuse it. Pools remember the process that built them: a forked child inherits the cache but not the worker threads.
 struct PooledThreads {
     n: usize,
+    pid: u32,
     pool: Option<Arc<rayon::ThreadPool>>,
 }
 
 impl PooledThreads {
     fn checkout(n: usize) -> Result<Self> {
-        let idle = pools()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_mut(&n)
-            .and_then(Vec::pop);
+        Self::checkout_as(n, std::process::id())
+    }
+
+    fn checkout_as(n: usize, pid: u32) -> Result<Self> {
+        let idle = {
+            let mut cache = pools().lock().unwrap_or_else(|p| p.into_inner());
+            let idle = cache.entry(n).or_default();
+            let mut found = None;
+            while let Some((owner, pool)) = idle.pop() {
+                if owner == pid {
+                    found = Some(pool);
+                    break;
+                }
+                // Its workers do not exist in this process; dropping would signal them.
+                std::mem::forget(pool);
+            }
+            found
+        };
         let pool = match idle {
             Some(pool) => pool,
             None => Arc::new(
@@ -357,6 +371,7 @@ impl PooledThreads {
         };
         Ok(Self {
             n,
+            pid,
             pool: Some(pool),
         })
     }
@@ -364,14 +379,17 @@ impl PooledThreads {
 
 impl Drop for PooledThreads {
     fn drop(&mut self) {
-        if let Some(pool) = self.pool.take() {
-            pools()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .entry(self.n)
-                .or_default()
-                .push(pool);
+        let Some(pool) = self.pool.take() else { return };
+        if self.pid != std::process::id() {
+            std::mem::forget(pool);
+            return;
         }
+        pools()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(self.n)
+            .or_default()
+            .push((self.pid, pool));
     }
 }
 
@@ -559,12 +577,12 @@ mod tests {
     #[test]
     fn pools_are_reused_per_thread_count_and_results_do_not_depend_on_them() {
         let first = {
-            let held = PooledThreads::checkout(3).unwrap();
+            let held = PooledThreads::checkout(7).unwrap();
             Arc::clone(held.pool.as_ref().unwrap())
         };
-        let again = PooledThreads::checkout(3).unwrap();
+        let again = PooledThreads::checkout(7).unwrap();
         assert!(Arc::ptr_eq(&first, again.pool.as_ref().unwrap()));
-        let concurrent = PooledThreads::checkout(3).unwrap();
+        let concurrent = PooledThreads::checkout(7).unwrap();
         assert!(!Arc::ptr_eq(&first, concurrent.pool.as_ref().unwrap()));
         drop((again, concurrent));
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(5);
@@ -574,11 +592,26 @@ mod tests {
         let set = StructureSet::new(&coords, 8).unwrap();
         let m = IterativeAlign::new(Groups::single(8));
         let one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
-        for threads in [Some(3), Some(2), Some(3), None] {
+        for threads in [Some(7), Some(2), Some(7), None] {
             let r = all_pairs(&m, &set, Output::Full, threads).unwrap();
             assert_eq!(r.distance, one.distance);
             assert_eq!(r.sources, one.sources);
         }
+    }
+
+    #[test]
+    fn pools_built_by_another_process_are_not_reused() {
+        let n = 11;
+        let ours = std::process::id();
+        let first = {
+            let held = PooledThreads::checkout_as(n, ours.wrapping_add(1)).unwrap();
+            Arc::clone(held.pool.as_ref().unwrap())
+        };
+        drop(first);
+        let held = PooledThreads::checkout_as(n, ours).unwrap();
+        assert_eq!(held.pid, ours);
+        let cache = pools().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(cache.get(&n).unwrap().iter().all(|(o, _)| *o == ours));
     }
 
     #[test]
