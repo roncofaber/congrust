@@ -20,8 +20,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install maturin pytest
-      - run: maturin build --release
-      - run: pip install "congrust[ase] @ file://$(ls $PWD/target/wheels/*.whl)"
+      - run: maturin build --release --out dist
+      - run: pip install "congrust[ase] @ file://$(ls $PWD/dist/*.whl)"
       - run: pytest tests/python -q -rs
 
   python-minimum:
@@ -34,6 +34,14 @@ jobs:
         with:
           python-version: "3.10"
       - run: pip install maturin pytest "numpy<2"
-      - run: maturin build --release
-      - run: pip install "congrust @ file://$(ls $PWD/target/wheels/*.whl)" "numpy<2"
+      - run: maturin build --release --out dist
+      - run: pip install "congrust @ file://$(ls $PWD/dist/*.whl)" "numpy<2"
       - run: pytest tests/python -q -rs
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +1.88 check --workspace --all-targets

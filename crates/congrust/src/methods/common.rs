@@ -2012,6 +2012,7 @@ mod tests {
     #[test]
     fn exact_falls_back_to_frames_when_uncertified() {
         let mut uncertified = 0;
+        let mut from_frames = 0;
         for seed in 0..10u64 {
             let case = planted(seed, 2, 2, seed % 2 == 0);
             let frames = align(&search(), &case.a, &case.la, &case.b, &case.lb).unwrap();
@@ -2021,9 +2022,11 @@ mod tests {
             if !r.certified() {
                 uncertified += 1;
                 assert!(r.upper_bound.unwrap() > r.n_matched(), "seed {seed}");
+                from_frames += matches!(r.source, Source::Frame { .. }) as usize;
             }
         }
         assert!(uncertified > 0);
+        assert!(from_frames > 0);
     }
 
     #[test]

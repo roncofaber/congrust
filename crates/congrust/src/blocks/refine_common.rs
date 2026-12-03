@@ -403,8 +403,9 @@ mod tests {
         }
     }
 
+    /// The exact common-part search certifies 11 as the most atoms any rigid motion matches here: moving the target by 0.06 or more would bring atom 8 within the tolerance, but then atoms 9 to 11 leave it.
     #[test]
-    fn distractors_just_beyond_tolerance_are_not_matched() {
+    fn atom_beyond_tolerance_is_left_out_of_the_largest_common_set() {
         let mut a: Vec<Point> = Vec::new();
         for sx in [-1.5, 1.5] {
             for sy in [-1.5, 1.5] {
@@ -420,17 +421,18 @@ mod tests {
             [0.0, -3.0, 0.0],
         ]);
         let mut b = a.clone();
-        b[8][0] += 0.29;
-        b[9][0] -= 0.29;
-        b[10][2] += 0.45;
-        b[11][2] -= 0.45;
+        b[8][0] += 0.259;
+        for p in &mut b[9..12] {
+            p[0] -= 0.371;
+        }
         let g = Groups::single(12);
+        let tolerance = 0.3;
         let fit = iterate(
             &a,
             &b,
             &g,
             &g,
-            0.3,
+            tolerance,
             IDENTITY,
             false,
             [0.0; 3],
@@ -438,7 +440,16 @@ mod tests {
             &mut CommonWorkspace::default(),
         )
         .unwrap();
-        assert_eq!(fit.pairs, (0..10).map(|i| (i, i)).collect::<Vec<_>>());
+        let residual = |i: usize| {
+            let moved = apply(&fit.rotation, 1.0, sub(b[i], fit.matched_centroid));
+            norm(sub(moved, sub(a[i], fit.a_centroid)))
+        };
+        assert!(residual(8) > tolerance + 0.02, "{}", residual(8));
+        for i in 9..12 {
+            assert!(residual(i) < tolerance - 0.02, "{}", residual(i));
+        }
+        let expected: Vec<_> = (0..12).filter(|&i| i != 8).map(|i| (i, i)).collect();
+        assert_eq!(fit.pairs, expected);
     }
 
     #[test]
