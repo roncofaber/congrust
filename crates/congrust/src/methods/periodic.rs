@@ -641,6 +641,16 @@ mod tests {
             .unwrap()
     }
 
+    fn first_asymmetric_op(cell: &Cell, improper: bool) -> LatticeOp {
+        *lattice_ops(cell, true)
+            .iter()
+            .find(|op| {
+                let r = op.rotation;
+                (op.s < 0.0) == improper && (0..3).any(|i| (0..3).any(|j| r[i][j] != r[j][i]))
+            })
+            .unwrap()
+    }
+
     #[test]
     fn symmetry_images_are_recovered_only_with_symmetries() {
         for l in [[10.0; 3], [9.0, 11.0, 13.0]] {
@@ -672,7 +682,11 @@ mod tests {
     }
 
     fn batch_with(seed: u64, symmetric: bool) -> (PeriodicAlign, Vec<Point>) {
-        let l = [9.0, 11.0, 13.0];
+        let l = if symmetric {
+            [10.0; 3]
+        } else {
+            [9.0, 11.0, 13.0]
+        };
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let groups = two_groups(32);
@@ -686,8 +700,8 @@ mod tests {
                 rng.gen_range(0.0..l[2]),
             ];
             let op = match (symmetric, k) {
-                (true, 1) => first_op(&cell, true),
-                (true, 2) => first_op(&cell, false),
+                (true, 1) => first_asymmetric_op(&cell, true),
+                (true, 2) => first_asymmetric_op(&cell, false),
                 _ => identity_op(&cell),
             };
             let mut s = make_target(&cell, &base, &op, t, &perm);
