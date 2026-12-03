@@ -3,6 +3,8 @@ use std::sync::Arc;
 use crate::aligner::Aligner;
 use crate::alignment::{periodic_transposed, Alignment, Permutation, Source};
 use crate::blocks::assignment;
+use crate::blocks::best_first::{self, Space};
+use crate::blocks::bnb_bounds;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{check_finite, dot, norm};
 use crate::blocks::groups::Groups;
@@ -15,6 +17,9 @@ use crate::{Error, Point, Result};
 
 const ORTHOGONAL_TOL: f64 = 1e-9;
 const MAX_FRACTIONAL: f64 = 1e9;
+
+/// A cube is pruned only when its bound exceeds the incumbent by more than this relative margin (absolute below a squared distance of 1), so that rounding in the bound cannot discard the cube holding an optimum equal to the incumbent.
+const PRUNE_MARGIN: f64 = 1e-10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodicMethod {
@@ -356,6 +361,95 @@ impl PeriodicAlign {
         best.ok_or_else(|| Error::Degenerate("the refinement produced no alignment".into()))
     }
 
+    fn tolerance(&self, distance: f64) -> f64 {
+        self.abs_tol + self.rel_tol * distance
+    }
+
+    /// The target moved by symmetry operation `op`: `s R target`.
+    fn move_target(&self, op: usize, target: &[Point], out: &mut Vec<Point>) {
+        let op = &self.ops[op];
+        out.clear();
+        out.extend(target.iter().map(|p| {
+            std::array::from_fn(|k| {
+                op.s * (op.rotation[k][0] * p[0]
+                    + op.rotation[k][1] * p[1]
+                    + op.rotation[k][2] * p[2])
+            })
+        }));
+    }
+
+    /// Lower bound on the squared distance over every translation within `radius` of `centre`, or `None` when it exceeds the incumbent distance `best`. The minimum-image distance of a pair changes by at most the translation, so each pair costs `max(0, d - radius)^2`; the cheap bound screens before the exact assignment.
+    fn bound(
+        &self,
+        reference: &[Point],
+        moved: &[Point],
+        centre: Point,
+        radius: f64,
+        best: f64,
+        ws: &mut bnb_bounds::Workspace,
+    ) -> Result<Option<f64>> {
+        let squared = best * best;
+        let threshold = squared + PRUNE_MARGIN * squared.max(1.0);
+        let cost = ws.costs_mut();
+        cost.clear();
+        for group in self.groups.iter() {
+            for &i in group {
+                for &j in group {
+                    let (a, b) = (reference[i as usize], moved[j as usize]);
+                    let (d, _) = self.cell.min_image([
+                        a[0] - b[0] - centre[0],
+                        a[1] - b[1] - centre[1],
+                        a[2] - b[2] - centre[2],
+                    ]);
+                    let gap = (norm(d) - radius).max(0.0);
+                    cost.push(gap * gap);
+                }
+            }
+        }
+        let cheap = bnb_bounds::reduce_matrix(&self.groups, false, ws)?;
+        if cheap > threshold {
+            return Ok(None);
+        }
+        let exact = bnb_bounds::reduce_matrix(&self.groups, true, ws)?;
+        Ok((exact <= threshold).then_some(exact.max(cheap)))
+    }
+
+    /// Best-first search over the fractional translations of every operation from `seed`; the result carries the proven lower bound and whether it is within tolerance.
+    fn search(
+        &self,
+        reference: &PeriodicPrepared,
+        target: &PeriodicPrepared,
+        seed: Alignment,
+        ws: &mut PeriodicWorkspace,
+    ) -> Result<Alignment> {
+        let mut space = TranslationSpace {
+            method: self,
+            reference: &reference.points,
+            target: &target.points,
+            incumbent: seed,
+            ws,
+            moved: Vec::with_capacity(target.points.len()),
+            domain: None,
+            centre: [0.0; 3],
+            radius: 0.0,
+        };
+        let outcome = best_first::search(&mut space, |d| self.tolerance(d), self.max_cubes)?;
+        let best = space.incumbent;
+        let distance = best.distance;
+        let open = outcome.open_bound.map_or(distance, |lb| lb.max(0.0).sqrt());
+        let lower = open.min(distance);
+        let gap = distance - lower;
+        let certified = gap <= self.tolerance(distance);
+        if !certified && self.strict {
+            return Err(Error::Incomplete(format!(
+                "branch and bound stopped after {} cube bounds with distance {distance:.6e} and lower bound {lower:.6e}; the gap {gap:.3e} exceeds the tolerance {:.3e}, raise max_cubes or relax abs_tol and rel_tol",
+                outcome.computed,
+                self.tolerance(distance)
+            )));
+        }
+        Ok(best.with_certificate(lower, certified))
+    }
+
     fn fourier(
         &self,
         reference: &PeriodicPrepared,
@@ -393,14 +487,7 @@ impl PeriodicAlign {
         let mut moved: Vec<Point> = Vec::with_capacity(target.points.len());
         for (rank, c) in candidates.iter().enumerate() {
             let op = &self.ops[c.op];
-            moved.clear();
-            moved.extend(target.points.iter().map(|p| {
-                std::array::from_fn(|k| {
-                    op.s * (op.rotation[k][0] * p[0]
-                        + op.rotation[k][1] * p[1]
-                        + op.rotation[k][2] * p[2])
-                })
-            }));
+            self.move_target(c.op, &target.points, &mut moved);
             let f = ws.grid.fractional(c.index);
             let t0: Point = std::array::from_fn(|k| {
                 f[0] * lattice[0][k] + f[1] * lattice[1][k] + f[2] * lattice[2][k]
@@ -424,6 +511,115 @@ impl PeriodicAlign {
     }
 }
 
+/// A box of fractional translations.
+#[derive(Debug, Clone, Copy)]
+struct TranslationCube {
+    centre: Point,
+    half: Point,
+}
+
+struct TranslationSpace<'a> {
+    method: &'a PeriodicAlign,
+    reference: &'a [Point],
+    target: &'a [Point],
+    incumbent: Alignment,
+    ws: &'a mut PeriodicWorkspace,
+    moved: Vec<Point>,
+    domain: Option<u8>,
+    centre: Point,
+    radius: f64,
+}
+
+impl Space for TranslationSpace<'_> {
+    type Cell = TranslationCube;
+
+    fn roots(&self) -> Vec<(u8, TranslationCube)> {
+        (0..self.method.ops.len() as u8)
+            .map(|d| {
+                (
+                    d,
+                    TranslationCube {
+                        centre: [0.5; 3],
+                        half: [0.5; 3],
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn children(&self, cell: &TranslationCube) -> Vec<TranslationCube> {
+        let widths = self.method.cell.widths();
+        let mut axis = 0;
+        for k in 1..3 {
+            if cell.half[k] * widths[k] > cell.half[axis] * widths[axis] {
+                axis = k;
+            }
+        }
+        let quarter = 0.5 * cell.half[axis];
+        [-quarter, quarter]
+            .into_iter()
+            .map(|shift| {
+                let mut child = *cell;
+                child.centre[axis] += shift;
+                child.half[axis] = quarter;
+                child
+            })
+            .collect()
+    }
+
+    fn enter(&mut self, domain: u8, cell: &TranslationCube) {
+        if self.domain != Some(domain) {
+            self.method
+                .move_target(usize::from(domain), self.target, &mut self.moved);
+            self.domain = Some(domain);
+        }
+        let lattice = self.method.cell.lattice();
+        let widths = self.method.cell.widths();
+        self.centre =
+            std::array::from_fn(|k| (0..3).map(|a| cell.centre[a] * lattice[a][k]).sum::<f64>());
+        self.radius = (0..3)
+            .map(|a| (cell.half[a] * widths[a]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+    }
+
+    fn lower_bound(&mut self, _: &TranslationCube) -> Result<Option<f64>> {
+        self.method.bound(
+            self.reference,
+            &self.moved,
+            self.centre,
+            self.radius,
+            self.incumbent.distance,
+            &mut self.ws.bounds,
+        )
+    }
+
+    fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
+        let value = self
+            .method
+            .assign(self.reference, &self.moved, self.centre, self.ws)?
+            .sqrt();
+        if value >= self.incumbent.distance {
+            return Ok(());
+        }
+        let (distance, t, perm) =
+            self.method
+                .refine(self.reference, &self.moved, self.centre, self.ws)?;
+        if distance < self.incumbent.distance {
+            let op = &self.method.ops[usize::from(domain)];
+            self.incumbent =
+                Alignment::new(distance, op.rotation, t, op.s < 0.0, Permutation(perm))
+                    .with_source(Source::BranchBound)
+                    .with_periodic(true);
+        }
+        Ok(())
+    }
+
+    fn incumbent_distance(&self) -> f64 {
+        self.incumbent.distance
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PeriodicPrepared {
     points: Vec<Point>,
@@ -436,6 +632,7 @@ pub struct PeriodicWorkspace {
     rotated: Option<Factors>,
     grid: Grid3,
     assign: assignment::Workspace,
+    bounds: bnb_bounds::Workspace,
     cost: Vec<f64>,
     perm: Vec<u32>,
 }
@@ -473,6 +670,7 @@ impl Aligner for PeriodicAlign {
             rotated: None,
             grid: Grid3::new(&self.layout),
             assign: assignment::Workspace::default(),
+            bounds: bnb_bounds::Workspace::default(),
             cost: Vec::new(),
             perm: Vec::new(),
         }
@@ -486,9 +684,10 @@ impl Aligner for PeriodicAlign {
     ) -> Result<Alignment> {
         match self.method {
             PeriodicMethod::Fourier => self.fourier(reference, target, ws),
-            PeriodicMethod::BranchBound => Err(Error::InvalidParameter(
-                "branch and bound is not available for periodic alignment yet".into(),
-            )),
+            PeriodicMethod::BranchBound => {
+                let seed = self.fourier(reference, target, ws)?;
+                self.search(reference, target, seed, ws)
+            }
         }
     }
 
@@ -802,6 +1001,148 @@ mod tests {
         ));
         let both = BestOf::new(vec![periodic, method.with_symmetries(true).into()]).unwrap();
         assert!(both.periodic());
+    }
+
+    fn bb(cell: &Cell, groups: Groups) -> PeriodicAlign {
+        PeriodicAlign::new(cell.clone(), groups)
+            .unwrap()
+            .with_method(PeriodicMethod::BranchBound)
+    }
+
+    #[test]
+    fn translation_bound_is_valid_against_sampling() {
+        let l = [9.0, 11.0, 13.0];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(31);
+        let groups = two_groups(8);
+        let method = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let mut ws = method.workspace();
+        let mut checked = 0;
+        for _ in 0..400 {
+            let reference = random_box(&mut rng, 8, l);
+            let moved = random_box(&mut rng, 8, l);
+            let half: Point =
+                std::array::from_fn(|k| rng.gen_range(1e-3..0.5) * [1.0, 0.3, 0.05][k]);
+            let frac: Point = std::array::from_fn(|_| rng.gen_range(0.0..1.0));
+            let at = |f: Point| -> Point { std::array::from_fn(|k| f[k] * l[k]) };
+            let radius = (0..3).map(|k| (half[k] * l[k]).powi(2)).sum::<f64>().sqrt();
+            let lb = method
+                .bound(
+                    &reference,
+                    &moved,
+                    at(frac),
+                    radius,
+                    f64::INFINITY,
+                    &mut ws.bounds,
+                )
+                .unwrap()
+                .unwrap();
+            for sample in 0..60 {
+                let f: Point = std::array::from_fn(|k| {
+                    let u = if sample < 8 {
+                        if (sample >> k) & 1 == 0 {
+                            -1.0
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        rng.gen_range(-1.0..=1.0)
+                    };
+                    frac[k] + u * half[k]
+                });
+                let truth = method.assign(&reference, &moved, at(f), &mut ws).unwrap();
+                assert!(lb <= truth * (1.0 + 1e-12) + 1e-12, "{lb} > {truth}");
+                checked += usize::from(lb > 0.0);
+            }
+        }
+        assert!(checked > 1000, "only {checked} informative bounds");
+    }
+
+    #[test]
+    fn branch_bound_finds_and_certifies_an_exact_copy_from_a_poor_seed() {
+        let l = [9.0, 11.0, 13.0];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(32);
+        let groups = two_groups(32);
+        let reference = random_box(&mut rng, 32, l);
+        let perm = shuffled_within_groups(&mut rng, &groups);
+        let target = make_target(
+            &cell,
+            &reference,
+            &identity_op(&cell),
+            [3.1, 7.7, 1.9],
+            &perm,
+        );
+        let method = bb(&cell, groups);
+        let (r, t) = (
+            method.prepare(&reference).unwrap(),
+            method.prepare(&target).unwrap(),
+        );
+        let mut ws = method.workspace();
+        let mut moved = Vec::new();
+        method.move_target(0, &t.points, &mut moved);
+        let (distance, translation, permutation) =
+            method.refine(&r.points, &moved, [0.0; 3], &mut ws).unwrap();
+        assert!(distance > 1.0);
+        let seed = Alignment::new(
+            distance,
+            identity_op(&cell).rotation,
+            translation,
+            false,
+            Permutation(permutation),
+        )
+        .with_periodic(true);
+        let found = method.search(&r, &t, seed, &mut ws).unwrap();
+        assert!(found.certified);
+        assert!(found.distance < 1e-8, "{}", found.distance);
+        assert_eq!(found.permutation, Permutation(perm));
+        assert_eq!(found.source, Source::BranchBound);
+    }
+
+    #[test]
+    fn branch_bound_is_never_worse_than_fourier_and_reports_a_bound() {
+        let l = [10.0; 3];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(33);
+        let groups = two_groups(24);
+        let fourier = PeriodicAlign::new(cell.clone(), groups.clone()).unwrap();
+        let method = bb(&cell, groups).with_max_cubes(300).unwrap();
+        for _ in 0..5 {
+            let reference = random_box(&mut rng, 24, l);
+            let target = random_box(&mut rng, 24, l);
+            let base = fourier.align(&reference, &target).unwrap();
+            let result = method.align(&reference, &target).unwrap();
+            assert!(result.distance <= base.distance);
+            assert!(result.periodic);
+            assert!(result.lower_bound.unwrap() <= result.distance);
+        }
+    }
+
+    #[test]
+    fn branch_bound_budget_exhaustion_is_visible() {
+        let l = [10.0; 3];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(34);
+        let reference = random_box(&mut rng, 24, l);
+        let target = random_box(&mut rng, 24, l);
+        let method = bb(&cell, two_groups(24)).with_max_cubes(3).unwrap();
+        let result = method.align(&reference, &target).unwrap();
+        assert!(!result.certified);
+        assert!(result.lower_bound.unwrap() < result.distance);
+        assert!(matches!(
+            method.with_strict(true).align(&reference, &target),
+            Err(Error::Incomplete(_))
+        ));
+    }
+
+    #[test]
+    fn branch_bound_batches_are_thread_independent() {
+        let (method, all) = batch_with(8, true);
+        let method = method
+            .with_method(PeriodicMethod::BranchBound)
+            .with_max_cubes(120)
+            .unwrap();
+        check_all_pairs(&method, &method, &all);
     }
 
     #[test]

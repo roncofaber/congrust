@@ -4,6 +4,8 @@ use std::collections::BinaryHeap;
 use crate::Result;
 
 /// A search space for [`search`]. Bounds are on the squared distance; the incumbent is a distance.
+///
+/// Call order: `enter` always comes first for a cell. A root gets `evaluate_upper` and then `lower_bound`, so its upper bound is already in the incumbent when the bound prunes. A child gets `lower_bound` and then `evaluate_upper` only when the bound survives, so the incumbent a bound is compared with is the one before that cell's own evaluation.
 pub trait Space {
     type Cell: Copy;
 
@@ -209,6 +211,18 @@ mod tests {
         assert!((x - 0.3137).abs() < 1e-2, "x = {x}");
         assert!((v - 0.5).abs() < 1e-5);
         assert!(out.open_bound.is_none_or(|b| b.sqrt() <= v));
+    }
+
+    #[test]
+    fn budget_stop_between_two_children_keeps_the_parent_open() {
+        let mut space = Interval {
+            target: 0.3137,
+            best: None,
+        };
+        let out = search(&mut space, |_| 0.0, 2).unwrap();
+        assert!(!out.completed);
+        assert_eq!(out.computed, 2);
+        assert_eq!(out.open_bound, Some(0.25));
     }
 
     #[test]

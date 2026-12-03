@@ -5,8 +5,8 @@ use crate::blocks::refine;
 use crate::methods::{
     BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, FrameAlign, FramePrepared,
     FrameWorkspace, HarmonicAlign, HarmonicPrepared, HarmonicWorkspace, IterativeAlign,
-    IterativePrepared, PeriodicAlign, PeriodicPrepared, PeriodicWorkspace, SphericalAlign,
-    SphericalPrepared, SphericalWorkspace,
+    IterativePrepared, PeriodicAlign, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace,
+    SphericalAlign, SphericalPrepared, SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
@@ -206,6 +206,8 @@ impl AnyAligner {
     fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
         match self {
             AnyAligner::BranchBound(m) => Some(m.abs_tol() + m.rel_tol() * distance),
+            AnyAligner::Periodic(m) => (m.method() == PeriodicMethod::BranchBound)
+                .then(|| m.abs_tol() + m.rel_tol() * distance),
             _ => None,
         }
     }

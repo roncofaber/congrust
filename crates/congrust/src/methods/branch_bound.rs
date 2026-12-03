@@ -219,6 +219,7 @@ struct CubeSpace<'a> {
     problem: &'a Problem<'a>,
     incumbent: Option<Alignment>,
     ws: &'a mut BranchBoundWorkspace,
+    rotation: Rotation,
 }
 
 impl Space for CubeSpace<'_> {
@@ -237,9 +238,10 @@ impl Space for CubeSpace<'_> {
     }
 
     fn enter(&mut self, domain: u8, cell: &Cube) {
+        self.rotation = cell.rotation();
         rotate(
             self.problem,
-            &cell.rotation(),
+            &self.rotation,
             sign(domain == 1),
             &mut self.ws.bounds,
         );
@@ -250,10 +252,10 @@ impl Space for CubeSpace<'_> {
             .bound(self.problem, cell, &self.incumbent, &mut self.ws.bounds)
     }
 
-    fn evaluate_upper(&mut self, domain: u8, cell: &Cube) -> Result<()> {
+    fn evaluate_upper(&mut self, domain: u8, _: &Cube) -> Result<()> {
         self.method.improve(
             self.problem,
-            cell.rotation(),
+            self.rotation,
             domain == 1,
             &mut self.incumbent,
             self.ws,
@@ -376,6 +378,7 @@ impl Aligner for BranchBoundAlign {
             problem: &problem,
             incumbent,
             ws,
+            rotation: Cube::root().rotation(),
         };
         let outcome = best_first::search(
             &mut space,

@@ -19,6 +19,11 @@ impl Workspace {
     pub fn permutation(&self) -> &[u32] {
         &self.perm
     }
+
+    /// The pairwise bound blocks that `reduce_matrix` reads.
+    pub fn costs_mut(&mut self) -> &mut Vec<f64> {
+        &mut self.cost
+    }
 }
 
 pub fn norms(points: &[Point]) -> Vec<f64> {
@@ -107,9 +112,14 @@ pub fn pair_costs(problem: &Problem, delta: f64, ws: &mut Workspace) {
 
 /// Lower bound from the matrix of `pair_costs`; `exact` as in `lower_bound`.
 pub fn reduce_costs(problem: &Problem, exact: bool, ws: &mut Workspace) -> Result<f64> {
+    reduce_matrix(problem.groups, exact, ws)
+}
+
+/// `reduce_costs` for blocks written into `ws.costs_mut()`, one `m x m` block per group in the order of `groups`.
+pub fn reduce_matrix(groups: &Groups, exact: bool, ws: &mut Workspace) -> Result<f64> {
     let mut total = 0.0;
     let mut offset = 0;
-    for group in problem.groups.iter() {
+    for group in groups.iter() {
         let m = group.len();
         let cost = &ws.cost[offset..offset + m * m];
         offset += m * m;
