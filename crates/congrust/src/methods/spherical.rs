@@ -41,7 +41,7 @@ pub(super) fn check_lmax(lmax: usize) -> Result<()> {
     Ok(())
 }
 
-/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (gradient ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
+/// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (quasi-Newton ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
 pub struct SphericalAlign {
     groups: Groups,
@@ -160,7 +160,7 @@ fn exp_rotation(omega: [f64; 3]) -> [[f64; 3]; 3] {
     ]
 }
 
-/// Gradient ascent of the direct overlap over rotations of `target` (scaled by `s`), starting at `start`; the first trial rotation turns by at most `max_step` radians.
+/// BFGS ascent of the direct overlap over rotations of `target` (scaled by `s`), starting at `start`, on the space-frame rotation vector; the first trial rotation turns by at most `max_step` radians. Only increases are accepted, so the result never has a lower overlap than `start`.
 #[allow(clippy::too_many_arguments)]
 fn refine_peak(
     reference: &[Point],
@@ -172,35 +172,76 @@ fn refine_peak(
     max_step: f64,
     rotated: &mut Vec<Point>,
 ) -> [[f64; 3]; 3] {
+    refine_peak_counted(
+        reference, target, groups, scale, s, start, max_step, rotated, &mut 0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_peak_counted(
+    reference: &[Point],
+    target: &[Point],
+    groups: &Groups,
+    scale: f64,
+    s: f64,
+    start: [[f64; 3]; 3],
+    max_step: f64,
+    rotated: &mut Vec<Point>,
+    evals: &mut usize,
+) -> [[f64; 3]; 3] {
+    let norm3 = |g: [f64; 3]| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
     let mut rotation = start;
     rotate_into(rotated, &rotation, s, target);
     let (mut value, mut grad) = direct_overlap(reference, rotated, groups, scale);
-    let gradient_norm = |g: [f64; 3]| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-    let mut t = scale * scale;
-    let first = gradient_norm(grad);
+    *evals += 1;
+    let mut t0 = scale * scale;
+    let first = norm3(grad);
     if first > 0.0 {
-        t = t.min(max_step / first);
+        t0 = t0.min(max_step / first);
     }
+    // Inverse Hessian approximation of the negated overlap.
+    let mut h = [[t0, 0.0, 0.0], [0.0, t0, 0.0], [0.0, 0.0, t0]];
     for _ in 0..PEAK_REFINE_ITER {
-        let norm = gradient_norm(grad);
-        let mut accepted = false;
-        while t * norm >= PEAK_REFINE_TOL {
-            let trial = matmul(&exp_rotation(grad.map(|g| t * g)), &rotation);
+        let p: [f64; 3] =
+            std::array::from_fn(|i| h[i][0] * grad[0] + h[i][1] * grad[1] + h[i][2] * grad[2]);
+        let p_norm = norm3(p);
+        let mut alpha = 1.0;
+        let mut accepted = None;
+        while alpha * p_norm >= PEAK_REFINE_TOL {
+            let step = p.map(|x| alpha * x);
+            let trial = matmul(&exp_rotation(step), &rotation);
             rotate_into(rotated, &trial, s, target);
             let (v, g) = direct_overlap(reference, rotated, groups, scale);
+            *evals += 1;
             if v > value {
-                rotation = trial;
-                value = v;
-                grad = g;
-                accepted = true;
+                accepted = Some((trial, v, g, step));
                 break;
             }
-            t *= 0.5;
+            alpha *= 0.5;
         }
-        if !accepted {
+        let Some((trial, v, g, step)) = accepted else {
+            break;
+        };
+        let y: [f64; 3] = std::array::from_fn(|i| grad[i] - g[i]);
+        let sy = step[0] * y[0] + step[1] * y[1] + step[2] * y[2];
+        rotation = trial;
+        value = v;
+        grad = g;
+        if norm3(step) < PEAK_REFINE_TOL {
             break;
         }
-        t *= 2.0;
+        if sy > 1e-300 {
+            let rho = 1.0 / sy;
+            let hy: [f64; 3] =
+                std::array::from_fn(|i| h[i][0] * y[0] + h[i][1] * y[1] + h[i][2] * y[2]);
+            let yhy = y[0] * hy[0] + y[1] * hy[1] + y[2] * hy[2];
+            for i in 0..3 {
+                for j in 0..3 {
+                    h[i][j] += (1.0 + rho * yhy) * rho * step[i] * step[j]
+                        - rho * (hy[i] * step[j] + step[i] * hy[j]);
+                }
+            }
+        }
     }
     rotation
 }
@@ -711,6 +752,169 @@ mod tests {
                 .acos();
             assert!(angle < 1e-3, "s = {s}: {angle}");
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn refine_peak_reference(
+        reference: &[Point],
+        target: &[Point],
+        groups: &Groups,
+        scale: f64,
+        s: f64,
+        start: [[f64; 3]; 3],
+        max_step: f64,
+        rotated: &mut Vec<Point>,
+        evals: &mut usize,
+    ) -> [[f64; 3]; 3] {
+        let mut rotation = start;
+        rotate_into(rotated, &rotation, s, target);
+        let (mut value, mut grad) = direct_overlap(reference, rotated, groups, scale);
+        *evals += 1;
+        let norm = |g: [f64; 3]| (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        let mut t = scale * scale;
+        let first = norm(grad);
+        if first > 0.0 {
+            t = t.min(max_step / first);
+        }
+        for _ in 0..PEAK_REFINE_ITER {
+            let n = norm(grad);
+            let mut accepted = false;
+            while t * n >= PEAK_REFINE_TOL {
+                let trial = matmul(&exp_rotation(grad.map(|g| t * g)), &rotation);
+                rotate_into(rotated, &trial, s, target);
+                let (v, g) = direct_overlap(reference, rotated, groups, scale);
+                *evals += 1;
+                if v > value {
+                    rotation = trial;
+                    value = v;
+                    grad = g;
+                    accepted = true;
+                    break;
+                }
+                t *= 0.5;
+            }
+            if !accepted {
+                break;
+            }
+            t *= 2.0;
+        }
+        rotation
+    }
+
+    fn overlap_at(
+        reference: &[Point],
+        target: &[Point],
+        groups: &Groups,
+        scale: f64,
+        s: f64,
+        rotation: &[[f64; 3]; 3],
+    ) -> f64 {
+        let mut rotated = Vec::new();
+        rotate_into(&mut rotated, rotation, s, target);
+        direct_overlap(reference, &rotated, groups, scale).0
+    }
+
+    #[test]
+    fn refine_peak_never_decreases_overlap() {
+        let mut rng = ChaCha8Rng::seed_from_u64(77);
+        let mut rotated = Vec::new();
+        for trial in 0..40 {
+            let n = 4 + (trial % 12) as u32;
+            let (reference, _) = centered(&random_cluster(&mut rng, n as usize));
+            let (target, _) = centered(&random_cluster(&mut rng, n as usize));
+            let groups =
+                Groups::new(vec![(0..n / 2).collect(), (n / 2..n).collect()], n as usize).unwrap();
+            for s in [1.0, -1.0] {
+                let start = random_rotation(&mut rng);
+                let before = overlap_at(&reference, &target, &groups, 1.0, s, &start);
+                let refined = refine_peak(
+                    &reference,
+                    &target,
+                    &groups,
+                    1.0,
+                    s,
+                    start,
+                    0.5,
+                    &mut rotated,
+                );
+                let after = overlap_at(&reference, &target, &groups, 1.0, s, &refined);
+                assert!(after >= before, "{after} < {before}");
+            }
+        }
+
+        let (reference, _) = centered(&random_cluster(&mut rng, 10));
+        let groups = Groups::single(10);
+        let truth = random_rotation(&mut rng);
+        let inv: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| truth[j][i]));
+        let target = transform(&reference, &inv, 1.0, [0.0; 3]);
+        let refined = refine_peak(
+            &reference,
+            &target,
+            &groups,
+            1.0,
+            1.0,
+            truth,
+            0.5,
+            &mut rotated,
+        );
+        let at_peak = overlap_at(&reference, &target, &groups, 1.0, 1.0, &truth);
+        assert!(overlap_at(&reference, &target, &groups, 1.0, 1.0, &refined) >= at_peak);
+
+        let far: Vec<Point> = (0..6).map(|i| [1e3 + i as f64, 0.0, 0.0]).collect();
+        let flat = refine_peak(
+            &reference[..6],
+            &far,
+            &Groups::single(6),
+            1.0,
+            1.0,
+            IDENTITY,
+            0.5,
+            &mut rotated,
+        );
+        assert_eq!(flat, IDENTITY);
+    }
+
+    #[test]
+    fn quasi_newton_needs_at_most_half_the_overlap_evaluations() {
+        let mut rng = ChaCha8Rng::seed_from_u64(91);
+        let (reference, _) = centered(&random_cluster(&mut rng, 28));
+        let groups = Groups::single(28);
+        let truth = random_rotation(&mut rng);
+        let inv: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| truth[j][i]));
+        let target = transform(&reference, &inv, 1.0, [0.0; 3]);
+        let mut rotated = Vec::new();
+        let (mut old, mut new) = (0, 0);
+        for _ in 0..10 {
+            let start = matmul(&exp_rotation([0.12, -0.1, 0.08]), &truth);
+            let a = refine_peak_reference(
+                &reference,
+                &target,
+                &groups,
+                1.0,
+                1.0,
+                start,
+                0.5,
+                &mut rotated,
+                &mut old,
+            );
+            let b = refine_peak_counted(
+                &reference,
+                &target,
+                &groups,
+                1.0,
+                1.0,
+                start,
+                0.5,
+                &mut rotated,
+                &mut new,
+            );
+            let (fa, fb) = (
+                overlap_at(&reference, &target, &groups, 1.0, 1.0, &a),
+                overlap_at(&reference, &target, &groups, 1.0, 1.0, &b),
+            );
+            assert!(fb >= fa - 1e-9);
+        }
+        assert!(2 * new <= old, "new {new}, old {old}");
     }
 
     #[test]
