@@ -14,6 +14,7 @@ pub mod lattice;
 pub mod overlap;
 pub mod partial;
 pub mod radial;
+pub mod real_wigner;
 pub mod refine;
 pub mod refine_common;
 pub mod refine_sub;
