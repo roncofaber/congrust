@@ -28,6 +28,7 @@ __all__ = [
     "groups_from_labels",
     "kabsch",
     "linear_assignment",
+    "rotation",
 ]
 
 __version__ = _core.__version__
@@ -1308,3 +1309,4 @@ def groups_from_labels(labels) -> list[np.ndarray]:
 
 
 from . import ase  # noqa: E402,F401
+from . import rotation  # noqa: E402,F401

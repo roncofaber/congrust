@@ -1,6 +1,11 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
+use congrust::blocks::real_wigner::{real_d_ordered, rotate_l_rows, RealOrder};
+use congrust::blocks::rotation::{
+    from_euler_zyz as euler_to_matrix, to_euler_zyz as matrix_to_euler,
+};
+use congrust::blocks::wigner::big_d;
 use congrust::blocks::{assignment, kabsch};
 use congrust::methods::{AnyAligner, Seed};
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
@@ -9,7 +14,7 @@ use congrust::{
     HarmonicAlign, IterativeAlign, MotifSearch, MotifWorkspace, PeriodicAlign, PeriodicMethod,
     Permutation, Point, Side, SphericalAlign, SubAlignment,
 };
-use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
@@ -1617,6 +1622,122 @@ impl Common {
     }
 }
 
+type ComplexParts<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
+fn parse_order(order: &str) -> PyResult<RealOrder> {
+    match order {
+        "standard" => Ok(RealOrder::Standard),
+        "pyscf" => Ok(RealOrder::Pyscf),
+        "qe" => Ok(RealOrder::Qe),
+        other => Err(value_error(format!(
+            "order must be one of 'standard', 'pyscf' or 'qe', got {other:?}"
+        ))),
+    }
+}
+
+fn rotation_stack(array: &PyReadonlyArray3<'_, f64>) -> PyResult<Vec<[[f64; 3]; 3]>> {
+    let flat = array.as_slice().map_err(value_error)?;
+    if array.shape()[1..] != [3, 3] {
+        return Err(value_error("rotations must have shape (n, 3, 3)"));
+    }
+    Ok(flat
+        .as_chunks::<9>()
+        .0
+        .iter()
+        .map(|c| std::array::from_fn(|i| std::array::from_fn(|j| c[3 * i + j])))
+        .collect())
+}
+
+#[pyfunction]
+fn real_wigner_d<'py>(
+    py: Python<'py>,
+    l: usize,
+    rotations: PyReadonlyArray3<'py, f64>,
+    order: &str,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let order = parse_order(order)?;
+    let rotations = rotation_stack(&rotations)?;
+    let blocks = py
+        .detach(|| {
+            rotations
+                .iter()
+                .map(|r| real_d_ordered(l, r, order).map(|mut d| d.swap_remove(l)))
+                .collect::<Result<Vec<_>, Error>>()
+        })
+        .map_err(core_error)?;
+    Ok(PyArray1::from_vec(py, blocks.concat()))
+}
+
+#[pyfunction]
+fn complex_wigner_d<'py>(
+    py: Python<'py>,
+    l: usize,
+    rotations: PyReadonlyArray3<'py, f64>,
+) -> PyResult<ComplexParts<'py>> {
+    let rotations = rotation_stack(&rotations)?;
+    let blocks = py.detach(|| {
+        rotations
+            .iter()
+            .map(|r| big_d(l, r).swap_remove(l))
+            .collect::<Vec<_>>()
+    });
+    let flat: Vec<_> = blocks.concat();
+    Ok((
+        PyArray1::from_iter(py, flat.iter().map(|z| z.re)),
+        PyArray1::from_iter(py, flat.iter().map(|z| z.im)),
+    ))
+}
+
+#[pyfunction]
+fn rotate_l<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<'py, f64>,
+    ls: Vec<usize>,
+    rotation: PyReadonlyArray2<'py, f64>,
+    inverted: bool,
+    order: &str,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let order = parse_order(order)?;
+    let r = rotation_matrix(&rotation)?;
+    let mut flat = data.as_slice().map_err(value_error)?.to_vec();
+    py.detach(|| rotate_l_rows(&mut flat, &ls, &r, inverted, order))
+        .map_err(core_error)?;
+    Ok(PyArray1::from_vec(py, flat))
+}
+
+#[pyfunction]
+fn euler_to_rotations<'py>(
+    py: Python<'py>,
+    angles: PyReadonlyArray2<'py, f64>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    if angles.shape()[1] != 3 {
+        return Err(value_error("angles must have shape (n, 3)"));
+    }
+    let flat = angles.as_slice().map_err(value_error)?;
+    let out: Vec<f64> = flat
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|a| euler_to_matrix(a[0], a[1], a[2]).into_iter().flatten())
+        .collect();
+    Ok(PyArray1::from_vec(py, out))
+}
+
+#[pyfunction]
+fn rotations_to_euler<'py>(
+    py: Python<'py>,
+    rotations: PyReadonlyArray3<'py, f64>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let out: Vec<f64> = rotation_stack(&rotations)?
+        .iter()
+        .flat_map(|r| {
+            let (a, b, g) = matrix_to_euler(r);
+            [a, b, g]
+        })
+        .collect();
+    Ok(PyArray1::from_vec(py, out))
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1627,6 +1748,11 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(one_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(real_wigner_d, m)?)?;
+    m.add_function(wrap_pyfunction!(complex_wigner_d, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_l, m)?)?;
+    m.add_function(wrap_pyfunction!(euler_to_rotations, m)?)?;
+    m.add_function(wrap_pyfunction!(rotations_to_euler, m)?)?;
     m.add_class::<Spherical>()?;
     m.add_class::<Harmonic>()?;
     m.add_class::<Frame>()?;

@@ -35,7 +35,7 @@ pub fn order_indices(order: RealOrder, l: usize) -> Result<Vec<usize>> {
 }
 
 /// Sign of the function at each position of an l block relative to the standard real harmonic at the same index: `-1` for odd `m` in the Qe order, `+1` otherwise.
-pub fn order_signs(order: RealOrder, l: usize) -> Result<Vec<f64>> {
+pub(crate) fn order_signs(order: RealOrder, l: usize) -> Result<Vec<f64>> {
     let idx = order_indices(order, l)?;
     Ok(idx
         .iter()
@@ -146,21 +146,44 @@ pub fn rotate_l_blocks(
             data.len()
         )));
     }
+    rotate_l_rows(data, layout, r, inverted, order)
+}
+
+/// Like [`rotate_l_blocks`] for several vectors stored one after another, computing D once.
+pub fn rotate_l_rows(
+    data: &mut [f64],
+    layout: &[usize],
+    r: &Rotation,
+    inverted: bool,
+    order: RealOrder,
+) -> Result<()> {
+    let total: usize = layout.iter().map(|&l| 2 * l + 1).sum();
+    if total == 0 || !data.len().is_multiple_of(total) {
+        if total == 0 && data.is_empty() {
+            return Ok(());
+        }
+        return Err(Error::InvalidParameter(format!(
+            "the l layout covers {total} values per row but the data has {}",
+            data.len()
+        )));
+    }
     let lmax = layout.iter().copied().max().unwrap_or(0);
     let d = real_d_ordered(lmax, r, order)?;
-    let mut start = 0;
     let mut tmp = Vec::new();
-    for &l in layout {
-        let w = 2 * l + 1;
-        let sign = if inverted && l % 2 == 1 { -1.0 } else { 1.0 };
-        let block = &mut data[start..start + w];
-        tmp.clear();
-        tmp.extend_from_slice(block);
-        for (i, v) in block.iter_mut().enumerate() {
-            let s: f64 = (0..w).map(|j| d[l][i * w + j] * tmp[j]).sum();
-            *v = sign * s;
+    for row in data.chunks_exact_mut(total) {
+        let mut start = 0;
+        for &l in layout {
+            let w = 2 * l + 1;
+            let sign = if inverted && l % 2 == 1 { -1.0 } else { 1.0 };
+            let block = &mut row[start..start + w];
+            tmp.clear();
+            tmp.extend_from_slice(block);
+            for (i, v) in block.iter_mut().enumerate() {
+                let s: f64 = (0..w).map(|j| d[l][i * w + j] * tmp[j]).sum();
+                *v = sign * s;
+            }
+            start += w;
         }
-        start += w;
     }
     Ok(())
 }

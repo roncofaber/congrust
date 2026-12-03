@@ -33,6 +33,22 @@ Matching can be restricted to groups of atoms, for example by element: `congrust
 
 `distance` is the square root of the summed squared coordinate differences; the RMSD is `distance / sqrt(n_atoms)`. Batch calls (`one_to_many`, `many_to_many`, `all_pairs`) take a `threads` argument and give the same results for any thread count.
 
+## Rotating angular-momentum data
+
+`congrust.rotation` gives Wigner D matrices (`wigner_d(l, rotation, order="standard"|"pyscf"|"qe")`) and rotates l-resolved real-harmonic coefficients. Data attached to the target atoms follows an alignment into the reference frame:
+
+```python
+from congrust import rotation
+
+# data: (n_atoms, sum(2 * l + 1 for l in ls)) coefficients of the target atoms
+result = congrust.IterativeAlign().align(reference, target)
+moved = rotation.rotate_l_resolved(
+    data[result.permutation], ls, result.rotation, inverted=result.inverted
+)   # coefficients in the reference frame
+```
+
+`order="qe"` follows Quantum ESPRESSO (l <= 3, odd-m functions carry the sign (-1)^m). `from_euler_zyz` and `to_euler_zyz` convert between Euler angles and rotation matrices.
+
 ## Finding a motif in a larger structure
 
 `congrust.MotifSearch` finds a smaller structure inside a larger one, a cluster or a periodic box, pairing atoms by element label:
