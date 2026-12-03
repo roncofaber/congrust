@@ -1,3 +1,4 @@
+import copy
 import pickle
 
 import numpy as np
@@ -34,6 +35,9 @@ def test_recovers_translation_and_permutation(rng, method):
     assert moved.min() >= 0.0 and moved.max() < CELL.max()
     np.testing.assert_allclose(min_image(moved, reference), 0.0, atol=1e-6)
     np.testing.assert_allclose(aligner.apply(result, target), moved)
+    for clone in (pickle.loads(pickle.dumps(result)), copy.deepcopy(result)):
+        assert clone.periodic
+        np.testing.assert_allclose(clone.apply(target), moved)
     if method == "branch_bound":
         assert result.certified and 0.0 <= result.lower_bound <= result.distance
 
@@ -73,6 +77,8 @@ def test_misuse_of_a_periodic_result_is_an_error(rng):
     assert not plain.periodic
     with pytest.raises(ValueError, match="not a periodic alignment"):
         aligner.apply(plain, target)
+    with pytest.raises(ValueError, match="different cell"):
+        congrust.PeriodicAlign(2 * CELL, groups=GROUPS).apply(aligner.align(reference, target), target)
     with pytest.raises(ValueError, match="atoms"):
         aligner.align(reference, target).apply(target[:3])
 

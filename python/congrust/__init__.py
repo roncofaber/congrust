@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import operator
 import sys
 from collections.abc import Sequence
@@ -104,8 +103,8 @@ def _groups(groups):
     return out
 
 
-def _apply_periodic(core, rotation, translation, inverted, permutation, target):
-    return core.apply(
+def _apply_periodic(method, rotation, translation, inverted, permutation, target):
+    return method._core.apply(
         np.ascontiguousarray(rotation, dtype=np.float64), np.asarray(translation).tolist(),
         bool(inverted), np.asarray(permutation, dtype=np.int64).tolist(), target,
     )
@@ -164,7 +163,7 @@ class Alignment:
     @property
     def cell(self):
         """The cell of a periodic result (a (3, 3) array), otherwise ``None``."""
-        return None if self._periodic is None else np.array(self._periodic.lattice)
+        return None if self._periodic is None else self._periodic.cell
 
     @property
     def rmsd(self) -> float:
@@ -197,11 +196,16 @@ class BatchAlignment:
     ``lower_bound`` is a float array of proven lower bounds on the best distances and
     ``certified`` a bool array saying which cells are within the method's tolerance of their
     bound, as for `Alignment`. ``lower_bound`` is NaN, and ``certified`` False, in every cell
-    where no bound is proven (every method except `BranchBoundAlign` and `BestOf` containing it,
+    where no bound is proven (every method except `BranchBoundAlign`, `PeriodicAlign` with
+    ``method="branch_bound"`` and `BestOf` containing them,
     and cells where a `BestOf` ignores the bound, see there), exactly where `align` returns a
     ``lower_bound`` of ``None``. The diagonal of `all_pairs` (a structure against itself) is
     certified for every method, with a lower bound of 0. ``lower_bound`` and ``certified`` are
     filled in ``distances_only`` runs too.
+
+    Results of `PeriodicAlign` are periodic: ``aligned = wrap(s * rotation @ target + translation)[permutation]``
+    (no centring, wrapped into the cell), compared with the reference by minimum image, and `apply`
+    uses that convention and the cell of the method that made them.
     """
 
     __slots__ = (
@@ -228,7 +232,7 @@ class BatchAlignment:
     @property
     def cell(self):
         """The cell of periodic results (a (3, 3) array), otherwise ``None``."""
-        return None if self._periodic is None else np.array(self._periodic.lattice)
+        return None if self._periodic is None else self._periodic.cell
 
     @property
     def fallbacks(self) -> int:
@@ -675,7 +679,6 @@ class PeriodicAlign(_Method):
             _count(max_iter, "max_iter", 1), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
             _count(max_cubes, "max_cubes", 1), bool(strict),
         )
-        self._periodic = self._core
 
     def __reduce__(self):
         return (PeriodicAlign, (
@@ -690,10 +693,11 @@ class PeriodicAlign(_Method):
             raise ValueError(
                 "not a periodic alignment; PeriodicAlign.apply needs a result of a periodic method"
             )
-        rebound = copy.copy(alignment)
-        rebound._periodic = self._core
-        return rebound.apply(target)
+        if not np.allclose(alignment.cell, self.cell):
+            raise ValueError("the alignment was made for a different cell than this method's")
+        return alignment.apply(target)
 
+    _periodic = property(lambda self: self)
     cell = property(lambda self: np.array(self._core.lattice))
     groups = property(lambda self: self._core.groups)
     method = property(lambda self: self._core.method_name)
@@ -762,7 +766,7 @@ class BestOf(_Method):
         self._methods = methods
         self._core = _core.Best(specs)
         self._periodic = next(
-            (m._core for m in methods if isinstance(m, PeriodicAlign)), None
+            (m for m in methods if isinstance(m, PeriodicAlign)), None
         )
 
     def __reduce__(self):
