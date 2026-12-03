@@ -489,14 +489,13 @@ class HarmonicAlign(_Method):
     to 1e-8 relative and distances to about 1e-6; near-tied grid peaks may resolve
     differently, and a smaller `points_per_sigma` (5 or fewer) breaks that accuracy. The
     coefficients of a pair cost the same for any atom count, but the refinement of the
-    starts still grows with the atoms. Measured on random 28 to 1000 atom clusters with 1 to
-    3 groups, it is 1.3 to 2.5 times slower than `SphericalAlign` at 28 atoms and about
-    equal from 60 atoms up (within roughly 15 percent either way, single pair or
-    many-to-many, one thread or 24), so it offers no speed advantage over `SphericalAlign`.
-    Each structure is projected once and the projection is reused across a batch, which
-    costs `n_groups * nodes * (lmax + 1)**2`
-    complex numbers (16 bytes each) per structure, where `nodes` is `points_per_sigma`
-    times (structure radius / `scale` + 7). A structure whose projection would exceed 1 GiB
+    starts still grows with the atoms. In timings on random 28 to 1000 atom clusters with 1
+    to 3 groups it was up to about 2.8 times slower than `SphericalAlign` at 28 atoms and
+    0.8 to 1.5 times its time from 60 atoms up, never reliably faster, so it offers no speed
+    advantage over `SphericalAlign`. Each structure is projected once and the projection is
+    reused across a batch, which costs `n_groups * nodes * (lmax + 1)**2` complex numbers
+    (16 bytes each) per structure, where `nodes` is `points_per_sigma` times (structure
+    radius / `scale` + 7). A structure whose projection would exceed 1 GiB
     (a far outlier with a small `scale`) raises `ValueError`.
 
     `points_per_sigma` (1 to 64) is the number of radial quadrature points per `scale`; the
