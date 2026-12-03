@@ -11,6 +11,7 @@ pub mod kabsch;
 pub mod labels;
 pub mod overlap;
 pub mod partial;
+pub mod radial;
 pub mod refine;
 pub mod refine_common;
 pub mod refine_sub;

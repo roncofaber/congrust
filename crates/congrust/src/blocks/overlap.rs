@@ -182,7 +182,7 @@ impl Coefficients {
         &self.data[Self::offset(l)..Self::offset(l + 1)]
     }
 
-    fn block_mut(&mut self, l: usize) -> &mut [Complex64] {
+    pub(crate) fn block_mut(&mut self, l: usize) -> &mut [Complex64] {
         &mut self.data[Self::offset(l)..Self::offset(l + 1)]
     }
 }
