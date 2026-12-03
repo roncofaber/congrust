@@ -12,7 +12,7 @@ const MAX_PROJECTION_BYTES: f64 = 1073741824.0;
 
 /// Global alignment as in `SphericalAlign`, with the overlap coefficients computed from a radial projection of each structure instead of from every atom pair.
 ///
-/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. In timings on random 28 to 1000 atom clusters with 1 to 3 groups it was up to about 2.8 times slower than `SphericalAlign` at 28 atoms and 0.8 to 1.5 times its time from 60 atoms up, never reliably faster, so it offers no speed advantage over `SphericalAlign`. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
+/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. In timings on random 28 to 1000 atom clusters it was comparable to `SphericalAlign` from about 60 atoms, slower below, and never reliably faster, so it offers no speed advantage. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
 #[derive(Debug, Clone)]
 pub struct HarmonicAlign {
     groups: Groups,
@@ -163,8 +163,13 @@ impl Aligner for HarmonicAlign {
         let n_groups = self.groups.iter().count() as f64;
         let bytes = n_groups * panels as f64 * self.points_per_sigma as f64 * width * 16.0;
         if bytes > MAX_PROJECTION_BYTES {
+            let width_text = if panels == usize::MAX {
+                "too many panels".to_string()
+            } else {
+                format!("{panels} panels wide")
+            };
             return Err(Error::InvalidParameter(format!(
-                "a structure of radius {radius:.6e} is {panels} panels wide at scale {}, and its radial projection would need {:.2} GiB (limit 1 GiB); use a larger scale or drop the far outlier",
+                "a structure of radius {radius:.6e} is {width_text} at scale {:e}, and its radial projection would need {:.2} GiB (limit 1 GiB); use a larger scale or drop the far outlier",
                 self.settings.scale,
                 bytes / MAX_PROJECTION_BYTES,
             )));
@@ -291,6 +296,23 @@ mod tests {
             let b = spherical.align(&reference, &target).unwrap();
             assert!((a.distance - b.distance).abs() < 1e-6, "{a:?} {b:?}");
             assert!(a.distance < 1e-8);
+        }
+    }
+
+    #[test]
+    fn matches_spherical_alignment_at_huge_scales() {
+        let mut rng = ChaCha8Rng::seed_from_u64(62);
+        let reference = cluster(&mut rng, 20);
+        let target = rotate_z(&reference, 1.3);
+        for scale in [1e103, 1e120] {
+            let harmonic = HarmonicAlign::new(groups(), scale, 8).unwrap();
+            let spherical = SphericalAlign::new(groups(), scale, 8).unwrap();
+            let a = harmonic.align(&reference, &target).unwrap();
+            let b = spherical.align(&reference, &target).unwrap();
+            assert!(
+                (a.distance - b.distance).abs() <= 1e-6 * b.distance.max(1e-12),
+                "scale={scale:e}: {a:?} {b:?}"
+            );
         }
     }
 

@@ -55,13 +55,13 @@ pub fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
 
 /// A Gauss-Legendre rule on [-1, 1] with `points` nodes, to build once and share between projections.
 #[derive(Debug, Clone)]
-pub struct Rule {
+pub(crate) struct Rule {
     nodes: Vec<f64>,
     weights: Vec<f64>,
 }
 
 impl Rule {
-    pub fn new(points: usize) -> Rule {
+    pub(crate) fn new(points: usize) -> Rule {
         let (nodes, weights) = gauss_legendre(points.max(1));
         Rule { nodes, weights }
     }
@@ -71,7 +71,7 @@ impl Rule {
 ///
 /// Nodes are the Gauss-Legendre points of consecutive panels of width sigma starting at 0, so the nodes of a shorter structure are a prefix of a longer one's.
 #[derive(Debug, Clone)]
-pub struct Projection {
+pub(crate) struct Projection {
     lmax: usize,
     scale: f64,
     n_groups: usize,
@@ -82,7 +82,8 @@ pub struct Projection {
 }
 
 impl Projection {
-    pub fn new(
+    #[cfg(test)]
+    pub(crate) fn new(
         centred: &[Point],
         groups: &Groups,
         scale: f64,
@@ -93,7 +94,7 @@ impl Projection {
     }
 
     /// As `new`, reusing a quadrature rule built once for many structures.
-    pub fn with_rule(
+    pub(crate) fn with_rule(
         centred: &[Point],
         groups: &Groups,
         scale: f64,
@@ -112,9 +113,9 @@ impl Projection {
         let mut weights = Vec::with_capacity(nodes);
         for panel in 0..panels {
             for (x, w) in xs.iter().zip(ws) {
-                let r = (panel as f64 + 0.5 * (x + 1.0)) * scale;
-                radial.push(r);
-                weights.push(0.5 * scale * w * r * r);
+                let t = panel as f64 + 0.5 * (x + 1.0);
+                radial.push(t * scale);
+                weights.push(0.5 * w * t * t / PI.powf(1.5));
             }
         }
         let mut values = vec![Complex64::new(0.0, 0.0); n_groups * nodes * width];
@@ -153,42 +154,37 @@ impl Projection {
         }
     }
 
-    pub fn lmax(&self) -> usize {
+    pub(crate) fn lmax(&self) -> usize {
         self.lmax
     }
 
-    pub fn scale(&self) -> f64 {
+    pub(crate) fn scale(&self) -> f64 {
         self.scale
     }
 
-    pub fn n_groups(&self) -> usize {
-        self.n_groups
-    }
-
-    pub fn points_per_sigma(&self) -> usize {
+    pub(crate) fn points_per_sigma(&self) -> usize {
         self.points
     }
 
-    pub fn n_nodes(&self) -> usize {
+    pub(crate) fn n_nodes(&self) -> usize {
         self.panels * self.points
     }
 }
 
 /// Fills `out` (up to `out.lmax()`) with the overlap coefficients of `a` with `b`, in the convention of the pairwise Gaussian-sum coefficients, integrating over the radial panels both projections cover. Both must come from the same scale, group partition and points per sigma.
-pub fn coefficients(a: &Projection, b: &Projection, out: &mut Coefficients) {
+pub(crate) fn coefficients(a: &Projection, b: &Projection, out: &mut Coefficients) {
     let lmax = out.lmax();
     assert!(a.lmax >= lmax && b.lmax >= lmax);
     assert!(a.n_groups == b.n_groups && a.points == b.points && a.scale == b.scale);
     let (na, nb) = (a.n_nodes(), b.n_nodes());
     let nodes = na.min(nb);
     let (wa, wb) = ((a.lmax + 1) * (a.lmax + 1), (b.lmax + 1) * (b.lmax + 1));
-    let inverse_constant = 1.0 / (PI * a.scale * a.scale).powf(1.5);
     for l in 0..=lmax {
         out.block_mut(l).fill(Complex64::new(0.0, 0.0));
     }
     for g in 0..a.n_groups {
         for q in 0..nodes {
-            let weight = a.weights[q] * inverse_constant;
+            let weight = a.weights[q];
             let fa = &a.values[(g * na + q) * wa..(g * na + q + 1) * wa];
             let fb = &b.values[(g * nb + q) * wb..(g * nb + q + 1) * wb];
             for l in 0..=lmax {
