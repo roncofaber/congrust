@@ -10,7 +10,7 @@ use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, centroid, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, centroid, check_finite, check_labelled, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::labels::paired;
 use crate::blocks::refine::{rotate_into, Start};
@@ -321,6 +321,9 @@ impl MotifSearch {
         max_overlap: f64,
         ws: &mut MotifWorkspace,
     ) -> Result<Vec<SubAlignment>> {
+        if top_k == Some(0) {
+            return Err(Error::InvalidParameter("top_k must be at least 1".into()));
+        }
         if max_rmsd.is_none() && top_k.is_none() {
             return Err(Error::InvalidParameter(
                 "find_all needs max_rmsd or top_k".into(),
@@ -396,6 +399,7 @@ impl MotifSearch {
         structures: &[(&[Point], &[L], Option<&Cell>)],
         threads: Option<usize>,
     ) -> Result<Vec<SubAlignment>> {
+        check_labelled(motif, motif_labels.len())?;
         let mut slots: Vec<Option<Result<SubAlignment>>> =
             (0..structures.len()).map(|_| None).collect();
         let lowest = AtomicUsize::new(usize::MAX);
@@ -420,7 +424,14 @@ impl MotifSearch {
         })?;
         slots
             .into_iter()
-            .map(|slot| slot.unwrap_or(Err(Error::Empty)))
+            .enumerate()
+            .map(|(index, slot)| {
+                slot.unwrap_or(Err(Error::Empty))
+                    .map_err(|error| Error::Structure {
+                        index,
+                        error: Box::new(error),
+                    })
+            })
             .collect()
     }
 
@@ -1513,6 +1524,10 @@ mod tests {
             call(None, Some(1), 1.5),
             Err(Error::InvalidParameter(_))
         ));
+        assert!(matches!(
+            call(None, Some(0), 0.5),
+            Err(Error::InvalidParameter(_))
+        ));
         assert_eq!(call(None, Some(1), 0.5).unwrap().len(), 1);
         for bad in [f64::NAN, -1.0] {
             assert!(matches!(
@@ -1564,10 +1579,17 @@ mod tests {
         bad[1].1 = &only_a;
         bad[3].1 = short;
         for threads in [Some(1), Some(4), None] {
-            assert!(matches!(
-                search.one_to_many(&motif, &ml, &bad, threads),
-                Err(Error::InvalidGroups(_))
-            ));
+            match search.one_to_many(&motif, &ml, &bad, threads) {
+                Err(Error::Structure { index: 1, error }) => {
+                    assert!(matches!(*error, Error::InvalidGroups(_)));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
         }
+        let far = [[1e160, 0.0, 0.0], [0.0; 3]];
+        assert_eq!(
+            search.one_to_many(&far, &ml[..2], &[], None),
+            Err(Error::OutOfRange)
+        );
     }
 }

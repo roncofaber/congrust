@@ -643,14 +643,14 @@ mod tests {
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert!(!result.inverted);
         assert!(matches!(result.source, Source::Frame { .. }));
-        assert!(rms(&result.apply(&target), &reference) < 1e-9);
+        assert!(rms(&result.apply(&target).unwrap(), &reference) < 1e-9);
 
         let mirror = scrambled_copy(&mut rng, &reference, -1.0);
         let result = aligner.align(&reference, &mirror).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert!(result.inverted);
         assert!(matches!(result.source, Source::Frame { .. }));
-        assert!(rms(&result.apply(&mirror), &reference) < 1e-9);
+        assert!(rms(&result.apply(&mirror).unwrap(), &reference) < 1e-9);
 
         let proper_only = FrameAlign::new(groups_12_12()).with_invert(false);
         let result = proper_only.align(&reference, &mirror).unwrap();

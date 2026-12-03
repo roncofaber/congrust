@@ -18,10 +18,10 @@ impl<'a> StructureSet<'a> {
             return Err(Error::Empty);
         }
         if !coords.len().is_multiple_of(n_atoms) {
-            return Err(Error::ShapeMismatch {
-                expected: n_atoms,
-                found: coords.len() % n_atoms,
-            });
+            return Err(Error::InvalidParameter(format!(
+                "{} coordinates are not a whole number of structures of {n_atoms} atoms",
+                coords.len()
+            )));
         }
         Ok(StructureSet { coords, n_atoms })
     }
@@ -244,6 +244,7 @@ fn fill<W: Send>(
 pub(crate) fn in_pool<T: Send>(threads: Option<usize>, f: impl FnOnce() -> T + Send) -> Result<T> {
     match threads {
         None => Ok(f()),
+        Some(0) => Err(Error::InvalidParameter("threads must be at least 1".into())),
         Some(n) => {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(n)
@@ -349,7 +350,7 @@ pub fn all_pairs<A: Aligner>(
                 if !symmetric {
                     let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
                     if reverse.distance < forward.distance {
-                        let back = m.transposed(&reverse, set.get(i));
+                        let back = m.transposed(&reverse, set.get(i))?;
                         slot.write(&back);
                         return Ok(());
                     }
@@ -370,7 +371,7 @@ pub fn all_pairs<A: Aligner>(
                     std::cmp::Ordering::Greater => {
                         let k = tri_index(j, i);
                         if slot.is_full() {
-                            let transposed = m.transposed(&triangle.alignment(k), set.get(i));
+                            let transposed = m.transposed(&triangle.alignment(k), set.get(i))?;
                             slot.write_with_code(&transposed, triangle.sources[k]);
                         } else {
                             slot.write_copy(&triangle, k);

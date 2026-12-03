@@ -85,7 +85,7 @@ fn direct_distance(reference: &[Point], target: &[Point], rotation: &Rot, s: f64
     sq.sqrt()
 }
 
-pub fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> (Rot, f64) {
+pub(crate) fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> (Rot, f64) {
     fit_centered_qcp(reference, target, inverted)
         .unwrap_or_else(|| fit_centered_eigen(reference, target, inverted))
 }
@@ -320,6 +320,7 @@ mod tests {
 
     fn recomputed_distance(reference: &[Point], target: &[Point], a: &Alignment) -> f64 {
         a.apply(target)
+            .unwrap()
             .iter()
             .zip(reference)
             .map(|(x, y)| (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f64>())

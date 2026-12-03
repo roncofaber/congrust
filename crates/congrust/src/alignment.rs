@@ -1,5 +1,5 @@
 use crate::blocks::geometry::centered;
-use crate::Point;
+use crate::{Error, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permutation(pub Vec<u32>);
@@ -11,12 +11,20 @@ impl Permutation {
         Permutation((0..n as u32).collect())
     }
 
-    pub fn inverse(&self) -> Permutation {
-        let mut inv = vec![0u32; self.0.len()];
+    pub fn inverse(&self) -> Result<Permutation> {
+        let n = self.0.len();
+        let mut inv = vec![Self::UNMATCHED; n];
         for (i, &p) in self.0.iter().enumerate() {
-            inv[p as usize] = i as u32;
+            match inv.get_mut(p as usize) {
+                Some(slot) if *slot == Self::UNMATCHED => *slot = i as u32,
+                _ => {
+                    return Err(Error::InvalidParameter(format!(
+                        "permutation is not a bijection on 0..{n}: entry {i} is {p}"
+                    )))
+                }
+            }
         }
-        Permutation(inv)
+        Ok(Permutation(inv))
     }
 }
 
@@ -92,7 +100,13 @@ impl Alignment {
         self
     }
 
-    pub fn apply(&self, target: &[Point]) -> Vec<Point> {
+    pub fn apply(&self, target: &[Point]) -> Result<Vec<Point>> {
+        if target.len() != self.permutation.0.len() {
+            return Err(Error::ShapeMismatch {
+                expected: self.permutation.0.len(),
+                found: target.len(),
+            });
+        }
         let (centred, _) = centered(target);
         let s = if self.inverted { -1.0 } else { 1.0 };
         let r = &self.rotation;
@@ -100,13 +114,18 @@ impl Alignment {
             .0
             .iter()
             .map(|&j| {
-                let p = centred[j as usize];
+                let Some(p) = centred.get(j as usize) else {
+                    return Err(Error::InvalidParameter(format!(
+                        "permutation index {j} is outside the {} target atoms",
+                        target.len()
+                    )));
+                };
                 let mut out = [0.0; 3];
                 for (k, o) in out.iter_mut().enumerate() {
                     *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
                         + self.translation[k];
                 }
-                out
+                Ok(out)
             })
             .collect()
     }
@@ -154,7 +173,7 @@ mod tests {
             permutation: perm,
             source: Source::Identity,
         };
-        let aligned = alignment.apply(&target);
+        let aligned = alignment.apply(&target).unwrap();
         for (a, r) in aligned.iter().zip(REFERENCE.iter()) {
             for k in 0..3 {
                 assert_abs_diff_eq!(a[k], r[k], epsilon = 1e-12);
@@ -205,13 +224,34 @@ mod tests {
     }
 
     #[test]
+    fn apply_and_inverse_reject_invalid_permutations() {
+        let alignment =
+            |perm: Vec<u32>| Alignment::new(0.0, RZ, [0.0; 3], false, Permutation(perm));
+        let short = alignment(vec![0, 1, 2, 3]).apply(&REFERENCE[..3]);
+        assert!(matches!(short, Err(Error::ShapeMismatch { .. })));
+        let unmatched = alignment(vec![0, 1, 2, Permutation::UNMATCHED]);
+        assert!(matches!(
+            unmatched.apply(&REFERENCE),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            unmatched.permutation.inverse(),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            Permutation(vec![0, 1, 1, 3]).inverse(),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
     fn permutation_inverse_roundtrip() {
         let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(7);
         let mut v: Vec<u32> = (0..10).collect();
         v.shuffle(&mut rng);
         let p = Permutation(v);
-        let inv = p.inverse();
-        assert_eq!(inv.inverse(), p);
+        let inv = p.inverse().unwrap();
+        assert_eq!(inv.inverse().unwrap(), p);
         assert_ne!(inv, p);
         for i in 0..10 {
             assert_eq!(p.0[inv.0[i] as usize], i as u32);

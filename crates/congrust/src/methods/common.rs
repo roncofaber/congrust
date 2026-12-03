@@ -11,7 +11,7 @@ use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, centroid, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, centroid, check_finite, check_labelled, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::refine::{rotate_into, Start};
@@ -442,6 +442,7 @@ impl CommonSearch {
         structures: &[(&[Point], &[L], Option<&Cell>)],
         threads: Option<usize>,
     ) -> Result<Vec<Option<CommonAlignment>>> {
+        check_labelled(a, a_labels.len())?;
         let mut slots: Vec<Option<Result<Option<CommonAlignment>>>> =
             (0..structures.len()).map(|_| None).collect();
         let lowest = AtomicUsize::new(usize::MAX);
@@ -466,7 +467,14 @@ impl CommonSearch {
         })?;
         slots
             .into_iter()
-            .map(|slot| slot.unwrap_or(Err(Error::Empty)))
+            .enumerate()
+            .map(|(index, slot)| {
+                slot.unwrap_or(Err(Error::Empty))
+                    .map_err(|error| Error::Structure {
+                        index,
+                        error: Box::new(error),
+                    })
+            })
             .collect()
     }
 }
@@ -1822,11 +1830,18 @@ mod tests {
         bad[2].1 = &[];
         bad[4].1 = short;
         for threads in [Some(1), Some(4), None] {
-            assert!(matches!(
-                c.one_to_many(&base.a, &base.la, &bad, threads),
-                Err(Error::Empty)
-            ));
+            match c.one_to_many(&base.a, &base.la, &bad, threads) {
+                Err(Error::Structure { index: 2, error }) => {
+                    assert_eq!(*error, Error::Empty);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
         }
+        let far = [[1e160, 0.0, 0.0], [0.0; 3]];
+        assert_eq!(
+            c.one_to_many(&far, &base.la[..2], &[], None),
+            Err(Error::OutOfRange)
+        );
     }
 
     fn exact() -> CommonSearch {

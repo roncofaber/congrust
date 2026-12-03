@@ -119,8 +119,8 @@ impl Grid {
         }
     }
 
-    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to [`Grid::evaluate`] with `flip_odd` false and true. The even-`l` and odd-`l` spectra are built once; as both outputs are real, one column FFT of `(E + O) + i (E - O)` yields them as real and imaginary parts. This requires every `l` block of `c` to be Hermitian, as the blocks from `overlap::coefficients` are; only then are both 2D transforms real.
-    pub fn evaluate_pair(
+    /// Writes the grid for the proper target into `proper` and for the inverted target into `mirrored`; equal to `Grid::evaluate` with `flip_odd` false and true. The even-`l` and odd-`l` spectra are built once; as both outputs are real, one column FFT of `(E + O) + i (E - O)` yields them as real and imaginary parts. This requires every `l` block of `c` to be Hermitian, as the blocks from `overlap::coefficients` are; only then are both 2D transforms real.
+    pub(crate) fn evaluate_pair(
         &self,
         c: &Coefficients,
         ws: &mut GridWorkspace,
@@ -161,7 +161,7 @@ impl Grid {
     }
 
     /// Writes `Re sum_{l,m,m'} C^l_{mm'} D^l_{mm'}` at every grid point into `out`, with odd `l` negated when `flip_odd` (the inverted target).
-    pub fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         c: &Coefficients,
         flip_odd: bool,
@@ -189,7 +189,7 @@ impl Grid {
     }
 }
 
-/// Scratch buffers for [`peaks_with`].
+/// Scratch buffers for `peaks_with`.
 #[derive(Debug, Default, Clone)]
 pub struct PeakWorkspace {
     first: Vec<f64>,
@@ -215,13 +215,8 @@ fn max_nan(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Fills `out` with the flat indices of the grid points not below any of their 26 neighbours (periodic in `j` and `j'`, not in `k`), best first, ties by ascending index, at most `max_peaks`.
-pub fn peaks(values: &[f64], n: usize, max_peaks: usize, out: &mut Vec<usize>) {
-    peaks_with(values, n, max_peaks, &mut PeakWorkspace::new(n), out);
-}
-
-/// [`peaks`] with caller-owned scratch: the 3x3x3 neighbourhood maximum is built from three 1D passes instead of 26 comparisons per point.
-pub fn peaks_with(
+/// Fills `out` with the flat indices of the grid points not below any of their 26 neighbours (periodic in `j` and `j'`, not in `k`), best first, ties by ascending index, at most `max_peaks`. The 3x3x3 neighbourhood maximum is built from three 1D passes instead of 26 comparisons per point.
+pub(crate) fn peaks_with(
     values: &[f64],
     n: usize,
     max_peaks: usize,
@@ -304,6 +299,10 @@ mod tests {
     use crate::Point;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
+
+    fn peaks(values: &[f64], n: usize, max_peaks: usize, out: &mut Vec<usize>) {
+        peaks_with(values, n, max_peaks, &mut PeakWorkspace::new(n), out);
+    }
 
     fn cluster(rng: &mut ChaCha8Rng, n: usize, spread: f64) -> Vec<Point> {
         let h = spread * 3f64.sqrt();

@@ -178,7 +178,7 @@ impl Coefficients {
         self.lmax
     }
 
-    pub fn block(&self, l: usize) -> &[Complex64] {
+    pub(crate) fn block(&self, l: usize) -> &[Complex64] {
         &self.data[Self::offset(l)..Self::offset(l + 1)]
     }
 
@@ -196,7 +196,7 @@ pub struct OverlapScratch {
 }
 
 /// Fills `out` (up to `out.lmax()`) with the coefficients of the Gaussian overlap of `a` with `b` of width `scale`, summed over same-group pairs.
-pub fn coefficients(
+pub(crate) fn coefficients(
     a: &Harmonics,
     b: &Harmonics,
     groups: &Groups,

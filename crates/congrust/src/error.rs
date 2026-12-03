@@ -21,6 +21,8 @@ pub enum Error {
     Degenerate(String),
     #[error("could not build thread pool: {0}")]
     ThreadPool(String),
+    #[error("structure {index}: {error}")]
+    Structure { index: usize, error: Box<Error> },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

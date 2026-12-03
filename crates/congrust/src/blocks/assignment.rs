@@ -87,6 +87,12 @@ pub fn solve_warm(
     if cost.iter().any(|c| !c.is_finite()) {
         return Err(Error::InvalidCost("cost contains NaN or infinity".into()));
     }
+    let bound = f64::MAX / (2 * (n_rows + n_cols)) as f64;
+    if cost.iter().any(|c| c.abs() > bound) {
+        return Err(Error::InvalidCost(
+            "cost entries are too large for the dual variables".into(),
+        ));
+    }
 
     let keep_v = warm && n_rows == n_cols && ws.v.len() == n_cols;
     ws.reset(n_rows, n_cols, keep_v);
@@ -115,6 +121,9 @@ pub fn solve_warm(
             j as u32
         })
         .collect();
+    if !total.is_finite() {
+        return Err(Error::InvalidCost("total cost is not finite".into()));
+    }
     Ok((cols, total))
 }
 
@@ -288,6 +297,14 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(solve(&cost, 6, 6).unwrap(), first);
         }
+    }
+
+    #[test]
+    fn rejects_costs_that_overflow_the_duals() {
+        assert!(matches!(
+            solve(&[1e308; 4], 2, 2),
+            Err(Error::InvalidCost(_))
+        ));
     }
 
     #[test]

@@ -38,6 +38,11 @@ impl Aligner for IterativeAlign {
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<IterativePrepared> {
+        if self.max_iter == 0 {
+            return Err(Error::InvalidParameter(
+                "max_iter must be at least 1".into(),
+            ));
+        }
         if structure.len() != self.groups.n_atoms() {
             return Err(Error::ShapeMismatch {
                 expected: self.groups.n_atoms(),
@@ -176,7 +181,7 @@ mod tests {
         let result = aligner.align(&reference, &target).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert!(!result.inverted);
-        assert_eq!(result.permutation, crate::Permutation(q).inverse());
+        assert_eq!(result.permutation, crate::Permutation(q).inverse().unwrap());
     }
 
     #[test]
@@ -201,7 +206,7 @@ mod tests {
             let reference = random_cluster(&mut rng, 20);
             let target = random_cluster(&mut rng, 20);
             let result = aligner.align(&reference, &target).unwrap();
-            let applied = result.apply(&target);
+            let applied = result.apply(&target).unwrap();
             let direct: f64 = applied
                 .iter()
                 .zip(&reference)
@@ -277,6 +282,16 @@ mod tests {
         assert!(matches!(
             aligner.prepare(&[[0.0; 3], [f64::NAN, 0.0, 0.0], [1.0; 3]]),
             Err(Error::NonFinite)
+        ));
+    }
+
+    #[test]
+    fn max_iter_zero_is_rejected() {
+        let mut aligner = IterativeAlign::new(Groups::single(3));
+        aligner.max_iter = 0;
+        assert!(matches!(
+            aligner.prepare(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            Err(Error::InvalidParameter(_))
         ));
     }
 

@@ -30,14 +30,23 @@ impl Cell {
             ));
         }
         let [a, b, c] = &lattice;
-        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
-        let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
-        let scale = norm(a) * norm(b) * norm(c);
-        if !det.is_finite() || det.abs() <= SINGULAR_TOL * scale {
+        let norms = [norm(a), norm(b), norm(c)];
+        if norms.iter().any(|n| !n.is_finite() || *n == 0.0) {
+            return Err(Error::InvalidParameter(
+                "cell has a lattice vector of zero or non-finite length".into(),
+            ));
+        }
+        let unit = |v: &Point, n: f64| [v[0] / n, v[1] / n, v[2] / n];
+        let (ua, ub, uc) = (unit(a, norms[0]), unit(b, norms[1]), unit(c, norms[2]));
+        let ubc = cross(&ub, &uc);
+        let unit_det = ua[0] * ubc[0] + ua[1] * ubc[1] + ua[2] * ubc[2];
+        if !unit_det.is_finite() || unit_det.abs() <= SINGULAR_TOL {
             return Err(Error::InvalidParameter(
                 "cell is singular or nearly singular".into(),
             ));
         }
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
         // Columns of the inverse are the cross products divided by the determinant.
         let mut inverse = [[0.0; 3]; 3];
         for k in 0..3 {
@@ -45,6 +54,14 @@ impl Cell {
         }
         let volume = det.abs();
         let widths = [volume / norm(&bc), volume / norm(&ca), volume / norm(&ab)];
+        if !det.is_finite()
+            || widths.iter().any(|w| !w.is_finite() || *w <= 0.0)
+            || inverse.iter().flatten().any(|x| !x.is_finite())
+        {
+            return Err(Error::InvalidParameter(
+                "cell is too large or too small to represent".into(),
+            ));
+        }
         Ok(Self {
             lattice,
             inverse,
@@ -164,6 +181,13 @@ mod tests {
         assert!(matches!(Cell::new(nan), Err(Error::InvalidParameter(_))));
         let zero = [[0.0; 3]; 3];
         assert!(matches!(Cell::new(zero), Err(Error::InvalidParameter(_))));
+        let flat_huge = [[1e200, 0.0, 0.0], [0.0; 3], [0.0; 3]];
+        assert!(matches!(
+            Cell::new(flat_huge),
+            Err(Error::InvalidParameter(_))
+        ));
+        let tiny = [[1e-100, 0.0, 0.0], [0.0, 1e-100, 0.0], [0.0, 0.0, 1e-100]];
+        assert!(matches!(Cell::new(tiny), Err(Error::InvalidParameter(_))));
     }
 
     #[test]

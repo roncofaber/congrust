@@ -30,16 +30,16 @@ pub trait Aligner: Sync {
 
     /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`;
     /// `reference` is the raw coordinates of `B`, the reference of the returned alignment.
-    fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Alignment {
+    fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Result<Alignment> {
         let r = &forward.rotation;
         let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
-        Alignment::new(
+        Ok(Alignment::new(
             forward.distance,
             rotation,
             centroid(reference),
             forward.inverted,
-            forward.permutation.inverse(),
+            forward.permutation.inverse()?,
         )
-        .with_source(forward.source)
+        .with_source(forward.source))
     }
 }

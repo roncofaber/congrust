@@ -185,7 +185,7 @@ fn all_pairs_is_consistent() {
                 res.inverted[k],
                 Permutation(res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS].to_vec()),
             );
-            let aligned = alignment.apply(set.get(i));
+            let aligned = alignment.apply(set.get(i)).unwrap();
             let d: f64 = aligned
                 .iter()
                 .zip(set.get(j))
@@ -242,7 +242,19 @@ fn atom_count_mismatch_is_an_error() {
 fn structure_set_rejects_bad_shapes() {
     let coords = clusters(1, 12);
     assert!(StructureSet::new(&coords, 0).is_err());
-    assert!(StructureSet::new(&coords, 5).is_err());
+    assert!(matches!(
+        StructureSet::new(&coords, 5),
+        Err(Error::InvalidParameter(_))
+    ));
+}
+
+#[test]
+fn zero_threads_is_an_error() {
+    let m = method();
+    let coords = clusters(3, 5);
+    let set = StructureSet::new(&coords, N_ATOMS).unwrap();
+    let result = one_to_many(&m, set.get(0), &set, Output::Full, Some(0));
+    assert!(matches!(result, Err(Error::InvalidParameter(_))));
 }
 
 #[test]
@@ -443,7 +455,7 @@ fn all_pairs_takes_the_better_direction_of_asymmetric_methods() {
                     full.inverted[i * n + j],
                     Permutation(full.permutation[(i * n + j) * 9..(i * n + j + 1) * 9].to_vec()),
                 );
-                let applied = cell.apply(set.get(j));
+                let applied = cell.apply(set.get(j)).unwrap();
                 let sq: f64 = applied
                     .iter()
                     .zip(set.get(i))

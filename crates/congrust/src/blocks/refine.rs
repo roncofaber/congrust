@@ -160,8 +160,8 @@ mod tests {
         .unwrap();
 
         assert!(result.distance < 1e-8, "{}", result.distance);
-        assert_eq!(result.permutation, Permutation(q).inverse());
-        let applied = result.apply(&target);
+        assert_eq!(result.permutation, Permutation(q).inverse().unwrap());
+        let applied = result.apply(&target).unwrap();
         let direct: f64 = applied
             .iter()
             .zip(&reference)

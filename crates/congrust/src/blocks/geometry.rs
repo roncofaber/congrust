@@ -33,6 +33,21 @@ pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()>
     Ok(())
 }
 
+pub(crate) fn check_labelled(points: &[Point], n_labels: usize) -> Result<()> {
+    if points.len() != n_labels {
+        return Err(Error::ShapeMismatch {
+            expected: points.len(),
+            found: n_labels,
+        });
+    }
+    if points.is_empty() {
+        return Err(Error::Empty);
+    }
+    check_finite(points)?;
+    let (centred, centroid) = centered(points);
+    check_magnitude(&centred, &centroid)
+}
+
 pub fn check_finite(points: &[Point]) -> Result<()> {
     if points.iter().all(|p| p.iter().all(|x| x.is_finite())) {
         Ok(())

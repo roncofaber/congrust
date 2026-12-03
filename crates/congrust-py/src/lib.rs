@@ -38,7 +38,11 @@ fn value_error(e: impl ToString) -> PyErr {
 }
 
 fn core_error(e: Error) -> PyErr {
-    match e {
+    let inner = match &e {
+        Error::Structure { error, .. } => error.as_ref(),
+        other => other,
+    };
+    match inner {
         Error::OutOfMemory { .. } => PyMemoryError::new_err(e.to_string()),
         _ => PyValueError::new_err(e.to_string()),
     }

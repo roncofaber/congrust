@@ -41,6 +41,12 @@ impl SphericalAlign {
                 "scale must be finite and positive, got {scale}"
             )));
         }
+        let width = 4.0 * scale * scale;
+        if !width.is_normal() || !(1.0 / width).is_normal() {
+            return Err(Error::InvalidParameter(format!(
+                "scale {scale} is too small or too large, use a value between 1e-154 and 1e154"
+            )));
+        }
         if lmax > MAX_LMAX {
             return Err(Error::InvalidParameter(format!(
                 "lmax must be at most {MAX_LMAX}, got {lmax}"
@@ -523,13 +529,13 @@ mod tests {
         let target = scrambled_copy(&mut rng, &reference, 1.0);
         let result = aligner.align(&reference, &target).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
-        assert!(rms(&result.apply(&target), &reference) < 1e-9);
+        assert!(rms(&result.apply(&target).unwrap(), &reference) < 1e-9);
 
         let mirrored = scrambled_copy(&mut rng, &reference, -1.0);
         let result = aligner.align(&reference, &mirrored).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert!(result.inverted);
-        assert!(rms(&result.apply(&mirrored), &reference) < 1e-9);
+        assert!(rms(&result.apply(&mirrored).unwrap(), &reference) < 1e-9);
 
         let strict = SphericalAlign::new(groups_8_12(), 1.0, 10)
             .unwrap()
@@ -556,7 +562,7 @@ mod tests {
             );
             let result = aligner.align(&shape, &other).unwrap();
             assert!(result.distance.is_finite());
-            assert!((rms(&result.apply(&other), &shape) - result.distance).abs() < 1e-9);
+            assert!((rms(&result.apply(&other).unwrap(), &shape) - result.distance).abs() < 1e-9);
             assert!(result.rotation.iter().flatten().all(|x| x.is_finite()));
             assert!((det(&result.rotation) - 1.0).abs() < 1e-12);
         }
@@ -565,7 +571,7 @@ mod tests {
     #[test]
     fn rejects_bad_settings() {
         let g = || Groups::single(3);
-        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-160, 1e-200, 1e160] {
             assert!(matches!(
                 SphericalAlign::new(g(), scale, 4),
                 Err(Error::InvalidParameter(_))

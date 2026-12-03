@@ -48,7 +48,7 @@ impl SmallD {
         SmallD { blocks }
     }
 
-    pub fn get(&self, l: usize, m: i32, mp: i32) -> f64 {
+    pub(crate) fn get(&self, l: usize, m: i32, mp: i32) -> f64 {
         let w = 2 * l + 1;
         self.blocks[l][(m + l as i32) as usize * w + (mp + l as i32) as usize]
     }

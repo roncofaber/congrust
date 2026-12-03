@@ -132,6 +132,13 @@ pub fn assign_rect_into(
             });
         }
     }
+    if reference_groups.iter().count() > target_groups.iter().count() {
+        return Err(Error::InvalidGroups(format!(
+            "the reference has {} groups but the target only {}",
+            reference_groups.iter().count(),
+            target_groups.iter().count()
+        )));
+    }
     perm.clear();
     perm.resize(reference.len(), 0);
     let mut total = 0.0;
@@ -181,6 +188,24 @@ mod tests {
                 Err(Error::InvalidGroups(_))
             ));
         }
+    }
+
+    #[test]
+    fn assign_rect_rejects_missing_target_groups() {
+        let points = [[0.0; 3], [1.0, 0.0, 0.0]];
+        let reference = Groups::new(vec![vec![0], vec![1]], 2).unwrap();
+        let target = Groups::single(2);
+        let mut perm = Vec::new();
+        let result = assign_rect_into(
+            &points,
+            &points,
+            &reference,
+            &target,
+            &mut Workspace::default(),
+            &mut perm,
+            false,
+        );
+        assert!(matches!(result, Err(Error::InvalidGroups(_))));
     }
 
     #[test]
