@@ -1,7 +1,7 @@
 #![cfg(feature = "serde")]
 
 use congrust::blocks::cell::Cell;
-use congrust::{Aligner, Alignment, Alignments, Point, SphericalAlign, Structure};
+use congrust::{Aligner, Alignment, Alignments, BatchOptions, Point, SphericalAlign, Structure};
 
 fn cloud() -> Vec<Point> {
     (0..9)
@@ -44,4 +44,54 @@ fn results_round_trip_through_json() {
         .unwrap()
         .replace("SphericalAlign", "NoSuchAlign");
     assert!(serde_json::from_str::<Alignment>(&forged).is_err());
+}
+
+#[test]
+fn malformed_alignments_are_rejected_not_indexed() {
+    let reference = cloud();
+    let (r, t) = (Structure::new(&reference), Structure::new(&reference));
+    let aligner = SphericalAlign::new(1.0, 6).unwrap();
+    let batch = aligner
+        .align_many(&r, &[t.clone(), t.clone()], &Default::default())
+        .unwrap();
+    let good = serde_json::to_value(&batch).unwrap();
+    assert!(serde_json::from_value::<Alignments>(good.clone()).is_ok());
+
+    let light = BatchOptions {
+        distances_only: true,
+        ..Default::default()
+    };
+    let light = aligner.align_many(&r, &[t.clone(), t], &light).unwrap();
+    let back: Alignments = serde_json::from_value(serde_json::to_value(&light).unwrap()).unwrap();
+    assert!(back.get(0).is_none());
+
+    let broken = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = good.clone();
+        edit(&mut value);
+        serde_json::from_value::<Alignments>(value)
+    };
+    assert!(broken(&|v| {
+        v["distance"].as_array_mut().unwrap().pop();
+    })
+    .is_err());
+    assert!(broken(&|v| {
+        v["permutation"].as_array_mut().unwrap().pop();
+    })
+    .is_err());
+    assert!(broken(&|v| {
+        v["rotation"] = serde_json::json!([]);
+    })
+    .is_err());
+    assert!(broken(&|v| {
+        v["permutation"][0] = serde_json::json!(9);
+    })
+    .is_err());
+    assert!(broken(&|v| {
+        v["shape"] = serde_json::json!([1, 3]);
+    })
+    .is_err());
+    assert!(broken(&|v| {
+        v["shape"] = serde_json::json!([usize::MAX, 2]);
+    })
+    .is_err());
 }

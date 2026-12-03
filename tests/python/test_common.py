@@ -21,6 +21,10 @@ CELL = np.diag([12.0, 12.5, 13.0])
 TOL = 0.3
 
 
+def S(positions, labels=None, cell=None):
+    return congrust.Structure(positions, labels, cell=cell)
+
+
 def far(rng, n, centre, low=6.0, high=9.0):
     out = []
     for _ in range(n):
@@ -48,13 +52,13 @@ def pair(rng, n_extra_a=3, n_extra_b=4, inverted=False):
 def test_planted_common_part(rng, method, inverted):
     a, b, sa, sb, expected_b = pair(rng, inverted=inverted)
     search = congrust.CommonSearch(TOL, method=method, invert=True)
-    result = search.align(a, b, sa, sb)
+    result = search.align(S(a, sa), S(b, sb))
     assert result.n_matched == 5
     np.testing.assert_array_equal(result.pairs_a, np.arange(5))
     np.testing.assert_array_equal(result.pairs_b, expected_b)
     np.testing.assert_array_equal(result.unmatched_a, np.arange(5, len(a)))
     assert len(result.unmatched_b) == len(b) - 5
-    assert result.pairs_a.dtype == np.int64 and result.unmatched_b.dtype == np.int64
+    assert result.pairs_a.dtype == np.uint32 and result.unmatched_b.dtype == np.uint32
     assert result.inverted == inverted
     assert result.rmsd < 1e-8
     assert result.tolerance == TOL
@@ -80,7 +84,7 @@ def test_coordination_change(rng):
     b_extra = (extra + [1.5, 0.0, 0.0]) @ rot.T + shift
     b = np.concatenate([b_common, [b_extra]])
     sb = SYMBOLS[:4] + ["C"]
-    result = congrust.CommonSearch(TOL).align(a, b, sa, sb)
+    result = congrust.CommonSearch(TOL).align(S(a, sa), S(b, sb))
     np.testing.assert_array_equal(result.pairs_a, [0, 1, 2, 3])
     np.testing.assert_array_equal(result.pairs_b, [0, 1, 2, 3])
     np.testing.assert_array_equal(result.unmatched_a, [4, 5])
@@ -89,9 +93,9 @@ def test_coordination_change(rng):
 
 def test_none_below_min_matched_or_without_shared_labels(rng):
     a, b, sa, sb, _ = pair(rng)
-    assert congrust.CommonSearch(TOL, min_matched=6).align(a, b, sa, sb) is None
-    assert congrust.CommonSearch(TOL).align(a, b, ["X"] * len(a), ["Y"] * len(b)) is None
-    found = congrust.CommonSearch(TOL, min_matched=6).one_to_many(a, [b, a], sa, [sb, sa])
+    assert congrust.CommonSearch(TOL, min_matched=6).align(S(a, sa), S(b, sb)) is None
+    assert congrust.CommonSearch(TOL).align(S(a, ["X"] * len(a)), S(b, ["Y"] * len(b))) is None
+    found = congrust.CommonSearch(TOL, min_matched=6).align_many(S(a, sa), [S(b, sb), S(a, sa)])
     assert found[0] is None and found[1].n_matched == len(a)
 
 
@@ -99,7 +103,7 @@ def test_periodic_common_part_across_boundary(rng):
     centre = np.array([0.2, 0.1, 12.8])
     a = COMMON.copy()
     b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
-    result = congrust.CommonSearch(TOL).align(a, b, SYMBOLS, SYMBOLS, cell=CELL)
+    result = congrust.CommonSearch(TOL).align(S(a, SYMBOLS, CELL), S(b, SYMBOLS, CELL))
     assert result.n_matched == 5 and result.rmsd < 1e-8
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
     assert result.periodic == "b"
@@ -107,10 +111,10 @@ def test_periodic_common_part_across_boundary(rng):
     unwrapped = b[result.pairs_b] + result.images @ CELL
     moved = sign * unwrapped @ result.rotation.T + result.translation
     np.testing.assert_allclose(moved, a[result.pairs_a], atol=1e-8)
-    with pytest.raises(ValueError, match="periodic"):
+    with pytest.raises(congrust.Error, match="periodic"):
         result.apply(b)
-    with pytest.raises(ValueError, match="cell"):
-        congrust.CommonSearch(TOL, method="exact").align(a, b, SYMBOLS, SYMBOLS, cell=CELL)
+    with pytest.raises(congrust.Error, match="cell"):
+        congrust.CommonSearch(TOL, method="exact").align(S(a, SYMBOLS, CELL), S(b, SYMBOLS, CELL))
 
 
 def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
@@ -119,7 +123,7 @@ def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
     wrapped = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
     big = np.vstack([wrapped, [[6.0, 6.0, 6.0], [3.0, 9.0, 5.0]]])
     big_symbols = [*SYMBOLS, "X", "X"]
-    result = congrust.CommonSearch(TOL).align(big, cluster, big_symbols, SYMBOLS, cell=CELL)
+    result = congrust.CommonSearch(TOL).align(S(big, big_symbols, CELL), S(cluster, SYMBOLS, CELL))
     assert result.n_matched == 5 and result.periodic == "a"
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
     sign = -1.0 if result.inverted else 1.0
@@ -127,10 +131,10 @@ def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
     moved = sign * cluster[result.pairs_b] @ result.rotation.T
     np.testing.assert_allclose(moved + result.translation, unwrapped, atol=1e-8)
     np.testing.assert_allclose(result.apply(cluster)[result.pairs_b], unwrapped, atol=1e-8)
-    assert congrust.CommonSearch(TOL).align(cluster, cluster, SYMBOLS, SYMBOLS).periodic is None
+    assert congrust.CommonSearch(TOL).align(S(cluster, SYMBOLS), S(cluster, SYMBOLS)).periodic is None
 
 
-def test_one_to_many_ragged_and_thread_independent(rng):
+def test_align_many_ragged_and_thread_independent(rng):
     a, _, sa, _, _ = pair(rng)
     structures, labels = [], []
     for n_extra in (0, 3, 6, 1):
@@ -140,8 +144,9 @@ def test_one_to_many_ragged_and_thread_independent(rng):
     structures.append(structures[0][:2])
     labels.append(labels[0][:2])
     search = congrust.CommonSearch(TOL, min_matched=3)
-    one = search.one_to_many(a[:5], structures, SYMBOLS, labels, threads=1)
-    four = search.one_to_many(a[:5], structures, SYMBOLS, labels, threads=4)
+    items = [S(s, l) for s, l in zip(structures, labels)]
+    one = search.align_many(S(a[:5], SYMBOLS), items, threads=1)
+    four = search.align_many(S(a[:5], SYMBOLS), items, threads=4)
     assert len(one) == 5 and one[-1] is None
     for x, y in zip(one, four):
         if x is None:
@@ -151,27 +156,28 @@ def test_one_to_many_ragged_and_thread_independent(rng):
         np.testing.assert_array_equal(x.pairs_a, y.pairs_a)
         np.testing.assert_array_equal(x.pairs_b, y.pairs_b)
         assert x.n_matched == 5
-    single = search.align(a[:5], structures[1], SYMBOLS, labels[1])
+    single = search.align(S(a[:5], SYMBOLS), S(structures[1], labels[1]))
     assert single.distance == one[1].distance
     for threads in (0, 1.5):
-        with pytest.raises(ValueError):
-            search.one_to_many(a[:5], structures, SYMBOLS, labels, threads=threads)
-    with pytest.raises(ValueError):
-        search.one_to_many(a[:5], structures, SYMBOLS, labels[:2])
+        with pytest.raises(congrust.Error):
+            search.align_many(S(a[:5], SYMBOLS), items, threads=threads)
+    with pytest.raises(congrust.Error, match="structure 1"):
+        search.align_many(S(a[:5], SYMBOLS), [items[0], S(structures[1])])
 
 
-def test_cells_rules(rng):
-    structures = np.stack([COMMON @ random_rotation(rng).T + 5.0 for _ in range(3)])
+def test_cells_go_with_each_structure(rng):
+    structures = [COMMON @ random_rotation(rng).T + 5.0 for _ in range(3)]
     search = congrust.CommonSearch(TOL)
-    with pytest.raises(ValueError, match="cells"):
-        search.one_to_many(COMMON, structures, SYMBOLS, [SYMBOLS] * 3, cells=CELL)
-    found = search.one_to_many(COMMON, structures, SYMBOLS, [SYMBOLS] * 3, cells=[CELL] * 3)
-    diag = search.one_to_many(
-        COMMON, structures[:2], SYMBOLS, [SYMBOLS] * 2, cells=[[12, 12.5, 13]] * 2
+    found = search.align_many(
+        S(COMMON, SYMBOLS, CELL), [S(s, SYMBOLS, CELL) for s in structures]
+    )
+    diag = search.align_many(
+        S(COMMON, SYMBOLS, [12, 12.5, 13]), [S(s, SYMBOLS, [12, 12.5, 13]) for s in structures[:2]]
     )
     assert [r.distance for r in found[:2]] == [r.distance for r in diag]
-    with pytest.raises(ValueError, match="cells"):
-        search.one_to_many(COMMON, structures, SYMBOLS, [SYMBOLS] * 3, cells=[CELL])
+    with pytest.raises(congrust.Error, match="structure 1"):
+        search.align_many(S(COMMON, SYMBOLS, CELL), [S(structures[0], SYMBOLS, CELL),
+                                                      S(structures[1], SYMBOLS, 2 * CELL)])
 
 
 def test_settings_pickle_and_read_only(rng):
@@ -199,14 +205,11 @@ def test_settings_pickle_and_read_only(rng):
     assert congrust.CommonSearch(1.0, max_work=1e11).max_work == 100_000_000_000
 
     a, b, sa, sb, _ = pair(rng)
-    result = congrust.CommonSearch(TOL).align(a, b, sa, sb)
+    result = congrust.CommonSearch(TOL).align(S(a, sa), S(b, sb))
     assert result.search_complete
     again = pickle.loads(pickle.dumps(result))
     assert again.distance == result.distance and again.source == result.source
     assert again.search_complete
-    old = congrust.CommonAlignment.__new__(congrust.CommonAlignment)
-    old.__setstate__(result.__getstate__()[:-1])
-    assert old.search_complete
     np.testing.assert_array_equal(again.pairs_b, result.pairs_b)
 
 
@@ -214,37 +217,37 @@ def test_validation_errors(rng):
     with pytest.raises(TypeError):
         congrust.CommonSearch()
     for bad in (0.0, -1.0, float("nan"), float("inf"), "x", None):
-        with pytest.raises(ValueError, match="tolerance"):
+        with pytest.raises(congrust.Error, match="tolerance"):
             congrust.CommonSearch(bad)
     for bad in ({"method": "bogus"}, {"min_matched": 0}, {"k_ref": 1}, {"n_frames": 0},
                 {"max_pairs": 0}, {"max_iter": 0}, {"max_nodes": 0}, {"max_expansions": 0},
                 {"max_work": 0}, {"max_work": 1.5}, {"max_work": float("nan")},
                 {"max_work": float("inf")}):
-        with pytest.raises(ValueError):
+        with pytest.raises(congrust.Error):
             congrust.CommonSearch(1.0, **bad)
     a, b, sa, sb, _ = pair(rng)
     search = congrust.CommonSearch(TOL)
-    with pytest.raises(ValueError, match="both"):
-        search.align(a, b, sa, None)
-    with pytest.raises(ValueError, match="single string"):
-        search.align(a, b, "ABC", sb)
-    with pytest.raises(ValueError, match="labels"):
-        search.align(a, b, sa[:-1], sb)
-    with pytest.raises(ValueError, match="shape"):
-        search.align(a[:, :2], b, sa, sb)
-    with pytest.raises(ValueError):
-        search.align(np.full((3, 3), np.nan), b[:3], ["A"] * 3, ["A"] * 3)
+    with pytest.raises(congrust.Error, match="has none"):
+        search.align(S(a, sa), S(b, None))
+    with pytest.raises(congrust.Error, match="single string"):
+        search.align(S(a, "ABC"), S(b, sb))
+    with pytest.raises(congrust.Error, match="labels"):
+        search.align(S(a, sa[:-1]), S(b, sb))
+    with pytest.raises(congrust.Error, match="shape"):
+        search.align(S(a[:, :2], sa), S(b, sb))
+    with pytest.raises(congrust.Error):
+        search.align(S(np.full((3, 3), np.nan), ["A"] * 3), S(b[:3], ["A"] * 3))
 
 
 def test_work_limit_flags_result_or_raises_in_strict(rng):
     a, b, sa, sb, _ = pair(rng)
-    result = congrust.CommonSearch(TOL, max_work=1).align(a, b, sa, sb)
+    result = congrust.CommonSearch(TOL, max_work=1).align(S(a, sa), S(b, sb))
     assert result is not None and not result.search_complete
     moved = result.apply(b)
     assert np.all(np.linalg.norm(moved[result.pairs_b] - a[result.pairs_a], axis=1) <= TOL)
-    with pytest.raises(ValueError, match="max_work"):
-        congrust.CommonSearch(TOL, max_work=1, strict=True).align(a, b, sa, sb)
-    assert congrust.CommonSearch(TOL).align(a, b, sa, sb).search_complete
+    with pytest.raises(congrust.Error, match="max_work"):
+        congrust.CommonSearch(TOL, max_work=1, strict=True).align(S(a, sa), S(b, sb))
+    assert congrust.CommonSearch(TOL).align(S(a, sa), S(b, sb)).search_complete
 
 
 def test_clique_source_is_listed():

@@ -1,5 +1,5 @@
-use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
-use crate::alignment::Source;
+use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::{Method, Source};
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::frames::{frame, mirrored};
@@ -12,12 +12,14 @@ use crate::{Alignment, Error, Point, Result};
 
 pub(super) const MIN_RADIUS: f64 = 1e-8;
 
-/// The labelled form of [`FrameKernel`].
-pub type FrameAlign = Labelled<FrameKernel>;
+public_aligner! {
+    /// Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
+    FrameAlign(FrameKernel)
+}
 
 impl FrameAlign {
     pub fn new() -> Self {
-        Labelled::from_kernel(FrameKernel::new(Groups::single(0)))
+        Self(Labelled::from_kernel(FrameKernel::new(Groups::single(0))))
     }
 }
 
@@ -53,8 +55,7 @@ fn labels_of(groups: &Groups) -> Vec<u32> {
 
 /// Alignment from local atomic frames: frames built from pairs of atoms near the centroid of the reference are matched to frames of same-group atom pairs in the target, each candidate rotation is scored by the Hausdorff distance of the group-wise greedy assignment, and the best `n_frames` are refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct FrameKernel {
+pub(crate) struct FrameKernel {
     groups: Groups,
     labels: Vec<u32>,
     k_ref: usize,
@@ -132,33 +133,13 @@ impl FrameKernel {
         self
     }
 
-    pub fn k_ref(&self) -> usize {
-        self.k_ref
-    }
-
-    pub fn cutoff_factor(&self) -> f64 {
-        self.cutoff_factor
-    }
-
-    pub fn n_frames(&self) -> usize {
-        self.n_frames
-    }
-
     pub fn invert(&self) -> bool {
         self.invert
-    }
-
-    pub fn max_iter(&self) -> usize {
-        self.max_iter
-    }
-
-    pub fn strict(&self) -> bool {
-        self.strict
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct FramePrepared {
+pub(crate) struct FramePrepared {
     centred: Vec<Point>,
     centroid: Point,
     axes: Axes,
@@ -166,7 +147,7 @@ pub struct FramePrepared {
 }
 
 #[derive(Debug, Default)]
-pub struct FrameWorkspace {
+pub(crate) struct FrameWorkspace {
     refine: refine::Workspace,
     scratch: Scratch,
     near: Vec<u32>,
@@ -348,8 +329,8 @@ impl GroupAligner for FrameKernel {
     type Prepared = FramePrepared;
     type Workspace = FrameWorkspace;
 
-    fn method_name(&self) -> &'static str {
-        "FrameAlign"
+    fn producer(&self) -> Method {
+        Method::FrameAlign
     }
 
     fn groups(&self) -> &Groups {
@@ -601,6 +582,29 @@ impl FrameKernel {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl FrameKernel {
+    pub fn k_ref(&self) -> usize {
+        self.k_ref
+    }
+
+    pub fn cutoff_factor(&self) -> f64 {
+        self.cutoff_factor
+    }
+
+    pub fn n_frames(&self) -> usize {
+        self.n_frames
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.max_iter
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
     }
 }
 

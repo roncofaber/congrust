@@ -7,7 +7,7 @@ pub mod cshda;
 pub mod environment;
 pub mod frames;
 pub mod geometry;
-pub mod groups;
+pub(crate) mod groups;
 pub mod kabsch;
 pub mod labels;
 pub mod lattice;

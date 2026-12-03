@@ -1,11 +1,11 @@
-use congrust::aligner::GroupAligner;
-use congrust::blocks::cell::Cell;
-use congrust::blocks::groups::Groups;
-use congrust::methods::{
+use crate::aligner::GroupAligner;
+use crate::blocks::cell::Cell;
+use crate::blocks::groups::Groups;
+use crate::methods::{
     AnyKernel, BestOf, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel,
     PeriodicKernel, SphericalKernel,
 };
-use congrust::{
+use crate::{
     Aligner, Alignment, AnyAligner, BranchBoundAlign, Error, FrameAlign, IterativeAlign, Label,
     PeriodicAlign, Point, SphericalAlign, Structure,
 };
@@ -703,8 +703,7 @@ fn weighted_fit_is_optimal() {
             repeated_target.push(target[i]);
         }
     }
-    let closed =
-        congrust::blocks::kabsch::fit(&repeated_reference, &repeated_target, false).unwrap();
+    let closed = crate::blocks::kabsch::fit(&repeated_reference, &repeated_target, false).unwrap();
     for k in 0..3 {
         assert!((weighted.translation()[k] - closed.translation()[k]).abs() < 1e-10);
         for l in 0..3 {
@@ -865,7 +864,7 @@ fn weight_errors_and_rules() {
     let weights = atom_weights(&pl, [2.0, 1.0]);
     let periodic = PeriodicAlign::new()
         .unwrap()
-        .with_method(congrust::PeriodicMethod::BranchBound);
+        .with_method(crate::PeriodicMethod::BranchBound);
     let a = Structure::new(&reference)
         .with_labels(&names)
         .unwrap()
@@ -895,7 +894,7 @@ fn weighted_batches_match_single_aligns() {
     let structures: Vec<Structure> = targets.iter().map(|(t, l)| labelled(t, l)).collect();
     let aligner = FrameAlign::new();
     for threads in [1, 24] {
-        let opts = congrust::BatchOptions {
+        let opts = crate::BatchOptions {
             threads: Some(threads),
             ..Default::default()
         };

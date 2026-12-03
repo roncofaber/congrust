@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::blocks::assignment::{cost_bound, solve_warm_into, Workspace};
-use crate::{Error, Permutation, Point, Result};
+use crate::{Error, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Groups {
@@ -87,17 +87,6 @@ impl Groups {
     pub fn iter(&self) -> impl Iterator<Item = &[u32]> {
         self.members.iter().map(|m| m.as_slice())
     }
-}
-
-pub fn assign(
-    reference: &[Point],
-    target: &[Point],
-    groups: &Groups,
-    ws: &mut Workspace,
-) -> Result<(Permutation, f64)> {
-    let mut perm = Vec::new();
-    let total = assign_into(reference, target, groups, ws, &mut perm, false)?;
-    Ok((Permutation(perm), total))
 }
 
 pub fn assign_into(
@@ -188,6 +177,18 @@ pub fn assign_rect_into(
     }
     ws.cost = cost;
     Ok(total)
+}
+
+#[cfg(test)]
+pub fn assign(
+    reference: &[Point],
+    target: &[Point],
+    groups: &Groups,
+    ws: &mut Workspace,
+) -> Result<(crate::Permutation, f64)> {
+    let mut perm = Vec::new();
+    let total = assign_into(reference, target, groups, ws, &mut perm, false)?;
+    Ok((crate::Permutation(perm), total))
 }
 
 #[cfg(test)]

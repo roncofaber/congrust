@@ -1,5 +1,5 @@
-use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
-use crate::alignment::Source;
+use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::{Method, Source};
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
@@ -42,17 +42,24 @@ pub(super) fn check_lmax(lmax: usize) -> Result<()> {
     Ok(())
 }
 
-/// The labelled form of [`SphericalKernel`].
-pub type SphericalAlign = Labelled<SphericalKernel>;
+public_aligner! {
+    /// Global alignment by the Gaussian overlap of the two structures over a rotation-group FFT grid, every grid peak refined by alternating assignment and Kabsch fits.
+    SphericalAlign(SphericalKernel)
+}
 
 impl SphericalAlign {
+    /// Checks the settings that relate to each other, which the builder methods accept in any order; alignment checks them too.
+    pub fn validate(&self) -> Result<()> {
+        self.0.template().validate()
+    }
+
     /// `scale` is the absolute Gaussian width sigma in the coordinates' length units; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid.
     pub fn new(scale: f64, lmax: usize) -> Result<Self> {
-        Ok(Labelled::from_kernel(SphericalKernel::new(
+        Ok(Self(Labelled::from_kernel(SphericalKernel::new(
             Groups::single(0),
             scale,
             lmax,
-        )?))
+        )?)))
     }
 }
 
@@ -68,8 +75,7 @@ impl Recompose for SphericalKernel {
 
 /// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (quasi-Newton ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct SphericalKernel {
+pub(crate) struct SphericalKernel {
     groups: Groups,
     settings: SearchSettings,
     grid: Arc<Grid>,
@@ -130,32 +136,8 @@ impl SphericalKernel {
         Ok(self)
     }
 
-    pub fn scale(&self) -> f64 {
-        self.settings.scale
-    }
-
-    pub fn lmax(&self) -> usize {
-        self.settings.lmax
-    }
-
     pub fn invert(&self) -> bool {
         self.settings.invert
-    }
-
-    pub fn n_peaks(&self) -> usize {
-        self.settings.n_peaks
-    }
-
-    pub fn n_refine_peaks(&self) -> usize {
-        self.settings.n_refine_peaks
-    }
-
-    pub fn max_iter(&self) -> usize {
-        self.settings.max_iter
-    }
-
-    pub fn strict(&self) -> bool {
-        self.settings.strict
     }
 }
 
@@ -273,14 +255,14 @@ fn refine_peak_counted(
 }
 
 #[derive(Debug, Clone)]
-pub struct SphericalPrepared {
+pub(crate) struct SphericalPrepared {
     centred: Vec<Point>,
     centroid: Point,
     harmonics: Harmonics,
 }
 
 #[derive(Debug)]
-pub struct SphericalWorkspace {
+pub(crate) struct SphericalWorkspace {
     grid_size: usize,
     lmax: usize,
     scratch: OverlapScratch,
@@ -475,8 +457,8 @@ impl GroupAligner for SphericalKernel {
     type Prepared = SphericalPrepared;
     type Workspace = SphericalWorkspace;
 
-    fn method_name(&self) -> &'static str {
-        "SphericalAlign"
+    fn producer(&self) -> Method {
+        Method::SphericalAlign
     }
 
     fn groups(&self) -> &Groups {
@@ -566,6 +548,13 @@ impl GroupAligner for SphericalKernel {
             reference.centroid,
             target.centroid,
         ))
+    }
+}
+
+#[cfg(test)]
+impl SphericalKernel {
+    pub fn strict(&self) -> bool {
+        self.settings.strict
     }
 }
 

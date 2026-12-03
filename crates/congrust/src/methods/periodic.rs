@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
-use crate::alignment::{Alignment, Permutation, Source};
+use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::{Alignment, Method, Permutation, Source};
 use crate::blocks::assignment;
 use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds;
@@ -18,14 +18,16 @@ use crate::{Error, Point, Result};
 const ORTHOGONAL_TOL: f64 = 1e-9;
 const MAX_FRACTIONAL: f64 = 1e9;
 
-/// The labelled form of [`PeriodicKernel`]; the cell comes from the structures.
-pub type PeriodicAlign = Labelled<PeriodicKernel>;
+public_aligner! {
+    /// Alignment of two configurations of one orthorhombic periodic system; the cell comes from the structures.
+    PeriodicAlign(PeriodicKernel)
+}
 
 impl PeriodicAlign {
     pub fn new() -> Result<Self> {
         let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])?;
         let template = PeriodicKernel::new(cell, Groups::single(1))?;
-        Ok(Labelled::from_kernel(template))
+        Ok(Self(Labelled::from_kernel(template)))
     }
 
     /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
@@ -33,10 +35,10 @@ impl PeriodicAlign {
         if let Some(s) = scale {
             check_scale(s)?;
         }
-        Ok(self.map(|mut kernel| {
+        Ok(Self(self.0.map(|mut kernel| {
             kernel.scale = scale;
             kernel
-        }))
+        })))
     }
 }
 
@@ -86,8 +88,7 @@ pub enum PeriodicMethod {
 ///
 /// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct PeriodicKernel {
+pub(crate) struct PeriodicKernel {
     cell: Cell,
     groups: Groups,
     method: PeriodicMethod,
@@ -180,22 +181,6 @@ impl PeriodicKernel {
         self
     }
 
-    /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
-    pub fn with_scale(mut self, scale: Option<f64>) -> Result<Self> {
-        self.layout = match scale {
-            Some(s) => {
-                check_scale(s)?;
-                Layout::new(&self.cell, s)?
-            }
-            None => Layout::for_default_scale(
-                &self.cell,
-                default_scale(&self.cell, self.groups.n_atoms()),
-            )?,
-        };
-        self.scale = scale;
-        Ok(self)
-    }
-
     pub fn with_symmetries(mut self, symmetries: bool) -> Self {
         self.symmetries = symmetries;
         self.rebuild_ops();
@@ -254,25 +239,8 @@ impl PeriodicKernel {
         self.method
     }
 
-    /// The scale as set; `None` means the default.
-    pub fn scale(&self) -> Option<f64> {
-        self.scale
-    }
-
     pub fn symmetries(&self) -> bool {
         self.symmetries
-    }
-
-    pub fn invert(&self) -> bool {
-        self.invert
-    }
-
-    pub fn n_peaks(&self) -> usize {
-        self.n_peaks
-    }
-
-    pub fn max_iter(&self) -> usize {
-        self.max_iter
     }
 
     pub fn abs_tol(&self) -> f64 {
@@ -281,14 +249,6 @@ impl PeriodicKernel {
 
     pub fn rel_tol(&self) -> f64 {
         self.rel_tol
-    }
-
-    pub fn max_cubes(&self) -> usize {
-        self.max_cubes
-    }
-
-    pub fn strict(&self) -> bool {
-        self.strict
     }
 
     /// Whether the searched operations include inversions.
@@ -680,7 +640,7 @@ impl Space for TranslationSpace<'_> {
 }
 
 #[derive(Debug, Clone)]
-pub struct PeriodicPrepared {
+pub(crate) struct PeriodicPrepared {
     points: Vec<Point>,
     factors: Factors,
 }
@@ -692,7 +652,7 @@ struct FourierBuffers {
 }
 
 #[derive(Debug)]
-pub struct PeriodicWorkspace {
+pub(crate) struct PeriodicWorkspace {
     fourier: Option<FourierBuffers>,
     rotated: Option<Factors>,
     assign: assignment::Workspace,
@@ -705,8 +665,8 @@ impl GroupAligner for PeriodicKernel {
     type Prepared = PeriodicPrepared;
     type Workspace = PeriodicWorkspace;
 
-    fn method_name(&self) -> &'static str {
-        "PeriodicAlign"
+    fn producer(&self) -> Method {
+        Method::PeriodicAlign
     }
 
     fn groups(&self) -> &Groups {

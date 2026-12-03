@@ -1,11 +1,11 @@
-use congrust::aligner::GroupAligner;
-use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
-use congrust::blocks::cell::Cell;
-use congrust::blocks::groups::Groups;
-use congrust::methods::{
+use crate::aligner::GroupAligner;
+use crate::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
+use crate::blocks::cell::Cell;
+use crate::blocks::groups::Groups;
+use crate::methods::{
     BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, SphericalKernel,
 };
-use congrust::{
+use crate::{
     Aligner, Alignment, BatchOptions, Error, FrameAlign, IterativeAlign, Permutation, Point,
     Structure,
 };
@@ -204,11 +204,11 @@ impl GroupAligner for FailsOnSomeTargets {
         &self.groups
     }
 
-    fn method_name(&self) -> &'static str {
-        "IterativeAlign"
+    fn producer(&self) -> crate::alignment::Method {
+        crate::alignment::Method::IterativeAlign
     }
 
-    fn prepare(&self, structure: &[Point]) -> congrust::Result<usize> {
+    fn prepare(&self, structure: &[Point]) -> crate::Result<usize> {
         Ok(structure[0][0] as usize)
     }
 
@@ -219,7 +219,7 @@ impl GroupAligner for FailsOnSomeTargets {
         reference: &usize,
         target: &usize,
         _: &mut (),
-    ) -> congrust::Result<Alignment> {
+    ) -> crate::Result<Alignment> {
         if target % 13 == 7 {
             return Err(Error::ShapeMismatch {
                 expected: *reference,
@@ -429,7 +429,7 @@ fn frame_batch_is_thread_independent() {
     assert_eq!(one, four);
 }
 
-fn best_of_members(n: usize) -> Vec<congrust::methods::AnyKernel> {
+fn best_of_members(n: usize) -> Vec<crate::methods::AnyKernel> {
     let groups = Groups::new(vec![(0..4).collect(), (4..n as u32).collect()], n).unwrap();
     vec![
         IterativeKernel::new(groups.clone()).into(),
@@ -517,7 +517,7 @@ fn best_of_rejects_members_with_different_groups() {
 fn all_pairs_takes_the_better_direction_of_asymmetric_methods() {
     let coords: Vec<Point> = (0..7).flat_map(|s| random_cloud(9, 300 + s)).collect();
     let set = StructureSet::new(&coords, 9).unwrap();
-    let methods: Vec<congrust::methods::AnyKernel> = vec![
+    let methods: Vec<crate::methods::AnyKernel> = vec![
         FrameKernel::new(Groups::single(9)).into(),
         SphericalKernel::new(Groups::single(9), 1.0, 6)
             .unwrap()
@@ -744,15 +744,30 @@ fn batch_errors_name_the_structure() {
     let structures = view(&set);
     let aligner = IterativeAlign::new();
     let opts = BatchOptions::default();
-    for err in [
-        aligner
-            .align_many(&structures[0], &structures[1..], &opts)
-            .unwrap_err(),
-        aligner.pairwise(&structures, None, &opts).unwrap_err(),
+    for (err, expected) in [
+        (
+            aligner
+                .align_many(&structures[0], &structures[1..], &opts)
+                .unwrap_err(),
+            2,
+        ),
+        (aligner.pairwise(&structures, None, &opts).unwrap_err(), 3),
     ] {
-        assert!(matches!(&err, Error::Structure { index, .. } if *index == 2 || *index == 3));
+        assert!(
+            matches!(&err, Error::Structure { index, .. } if *index == expected),
+            "{err}"
+        );
         assert!(err.to_string().contains("different label counts"), "{err}");
     }
+
+    let mut others = labelled_structures(3, 46);
+    others[1].1[0] = "Z";
+    let others = view(&others);
+    let err = aligner
+        .pairwise(&structures[..3], Some(&others), &opts)
+        .unwrap_err();
+    assert!(matches!(&err, Error::Other { index: 1, .. }), "{err}");
+    assert!(err.to_string().contains("different label counts"), "{err}");
 
     let plain = labelled_structures(3, 45);
     let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();

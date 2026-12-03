@@ -1,3 +1,5 @@
+import pickle
+
 import numpy as np
 import pytest
 
@@ -5,25 +7,29 @@ import congrust
 
 from conftest import random_cluster
 
-HALVES = [list(range(15)), list(range(15, 30))]
+LABELS = ["a"] * 15 + ["b"] * 15
 
 
 def test_recovers_rotated_permuted_copy(scrambled_pair):
     reference, target, q = scrambled_pair
-    result = congrust.IterativeAlign(groups=HALVES).align(reference, target)
+    result = congrust.IterativeAlign().align(
+        congrust.Structure(reference, LABELS), congrust.Structure(target, LABELS)
+    )
     assert result.distance < 1e-8
     assert not result.inverted
     np.testing.assert_array_equal(result.permutation, np.argsort(q))
     np.testing.assert_allclose(result.apply(target), reference, atol=1e-8)
     assert result.rotation.shape == (3, 3)
     assert result.translation.shape == (3,)
-    assert result.permutation.dtype == np.int32
+    assert result.permutation.dtype == np.uint32
 
 
 def test_apply_reproduces_distance(rng):
-    aligner = congrust.IterativeAlign(groups=[list(range(10)), list(range(10, 20))])
+    labels = ["a"] * 10 + ["b"] * 10
     reference, target = random_cluster(rng, 20), random_cluster(rng, 20)
-    result = aligner.align(reference, target)
+    result = congrust.IterativeAlign().align(
+        congrust.Structure(reference, labels), congrust.Structure(target, labels)
+    )
     direct = np.linalg.norm(result.apply(target) - reference)
     assert abs(direct - result.distance) < 1e-9
     assert result.rmsd == pytest.approx(result.distance / np.sqrt(20))
@@ -32,85 +38,69 @@ def test_apply_reproduces_distance(rng):
 
 
 @pytest.mark.parametrize(
-    "groups",
-    [[[0, 1], [1, 2]], [[0, 1]], [[0, 1, 2], []], [[0, 1, 5]], [[0, 1, -1]], [[0.5, 1, 2]]],
+    "labels", [[0, 1], [0, 1, 2, 3], "abc", [0, "a", 1], [0.5, 1, 2], [0, 1, None]],
 )
-def test_invalid_groups_raise_value_error(groups, rng):
-    structure = random_cluster(rng, 3)
-    with pytest.raises(ValueError):
-        congrust.IterativeAlign(groups=groups).align(structure, structure)
+def test_invalid_labels_raise_error(labels, rng):
+    with pytest.raises(congrust.Error):
+        congrust.Structure(random_cluster(rng, 3), labels)
 
 
-def test_groups_smaller_than_structure_raise(rng):
-    structure = random_cluster(rng, 4)
-    with pytest.raises(ValueError):
-        congrust.IterativeAlign(groups=[[0, 1, 2]]).align(structure, structure)
+def test_different_label_counts_raise(rng):
+    reference = congrust.Structure(random_cluster(rng, 4), ["a", "a", "a", "b"])
+    target = congrust.Structure(random_cluster(rng, 4), ["a", "a", "b", "b"])
+    with pytest.raises(congrust.Error, match="different label counts"):
+        congrust.IterativeAlign().align(reference, target)
 
 
-def test_nan_raises_value_error(rng):
+def test_nan_raises_error(rng):
     good = random_cluster(rng, 5)
     bad = good.copy()
     bad[2, 1] = np.nan
     aligner = congrust.IterativeAlign()
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         aligner.align(good, bad)
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         aligner.align(bad, good)
 
 
-def test_wrong_shape_raises_value_error(rng):
+def test_wrong_shape_raises_error(rng):
     aligner = congrust.IterativeAlign()
     good = random_cluster(rng, 5)
     for bad in (rng.normal(size=(5, 2)), rng.normal(size=(2, 5, 3)), np.zeros((0, 3)), good[:4]):
-        with pytest.raises(ValueError):
+        with pytest.raises(congrust.Error):
             aligner.align(good, bad)
 
 
-def test_invalid_settings_raise_value_error():
-    with pytest.raises(ValueError):
+def test_invalid_settings_raise_error():
+    with pytest.raises(congrust.Error):
         congrust.IterativeAlign(max_iter=0)
+
+
+def test_errors_are_value_errors():
+    assert issubclass(congrust.Error, ValueError)
 
 
 def test_bool_and_oversized_numbers_are_rejected(rng):
     x = random_cluster(rng, 5)
     aligner = congrust.IterativeAlign()
-    with pytest.raises(ValueError):
-        aligner.one_to_many(x, x[None], True)
-    with pytest.raises(ValueError):
-        aligner.all_pairs(x[None], 2**70)
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
+        aligner.align_many(x, x[None], True)
+    with pytest.raises(congrust.Error):
+        aligner.pairwise(x[None], None, 2**70)
+    with pytest.raises(congrust.Error):
         congrust.SphericalAlign(True)
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         congrust.SphericalAlign(lmax=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         congrust.FrameAlign(cutoff_factor=True)
 
 
-@pytest.mark.parametrize("groups", [[], [[]], [[0, 0]], [[1]], 42, "01"])
-@pytest.mark.parametrize(
-    "make",
-    [
-        lambda g: congrust.IterativeAlign(groups=g),
-        lambda g: congrust.SphericalAlign(lmax=2, groups=g),
-        lambda g: congrust.FrameAlign(groups=g),
-    ],
-)
-def test_groups_are_checked_at_construction(make, groups):
-    with pytest.raises(ValueError):
-        make(groups)
-
-
 def test_iterative_settings_are_read_only():
-    import pickle
-
-    aligner = congrust.IterativeAlign(groups=[[0, 1], [2]], invert=False, max_iter=7)
+    aligner = congrust.IterativeAlign(invert=False, max_iter=7)
     with pytest.raises(AttributeError):
         aligner.max_iter = 3
     clone = pickle.loads(pickle.dumps(aligner))
-    assert (clone.groups, clone.invert, clone.max_iter) == ([[0, 1], [2]], False, 7)
-    aligner.groups[0].append(9)
-    aligner.groups.clear()
-    assert aligner.groups == [[0, 1], [2]]
+    assert (clone.invert, clone.max_iter) == (False, 7)
 
 
 def test_input_layouts_give_identical_results(rng):
@@ -134,30 +124,98 @@ def test_input_layouts_give_identical_results(rng):
         np.testing.assert_array_equal(r.permutation, results[0].permutation)
 
 
-def test_out_of_range_coordinates_raise_value_error(rng):
+def test_out_of_range_coordinates_raise_error(rng):
     points = random_cluster(rng, 6) * 1e160
-    with pytest.raises(ValueError, match="too large"):
+    with pytest.raises(congrust.Error, match="too large"):
         congrust.kabsch(points, points)
 
 
 @pytest.mark.parametrize(
     "make",
     [
-        lambda g: congrust.IterativeAlign(groups=g),
-        lambda g: congrust.SphericalAlign(scale=1.0, lmax=8, groups=g),
-        lambda g: congrust.FrameAlign(groups=g),
+        lambda: congrust.IterativeAlign(),
+        lambda: congrust.SphericalAlign(scale=1.0, lmax=8),
+        lambda: congrust.FrameAlign(),
     ],
 )
 @pytest.mark.parametrize("n", [5, 20, 33])
-def test_align_keeps_the_callers_group_order(make, n, rng):
-    odd, even = list(range(1, n, 2)), list(range(0, n, 2))
-    for groups in ([odd, even], [even[::-1], odd]):
-        aligner = make(groups)
-        for _ in range(40):
-            reference, target = random_cluster(rng, n), random_cluster(rng, n)
+def test_align_and_align_many_agree_for_any_label_order(make, n, rng):
+    aligner = make()
+    for first, second in (("e", "o"), ("o", "e")):
+        labels = [first if i % 2 == 0 else second for i in range(n)]
+        for _ in range(20):
+            reference = congrust.Structure(random_cluster(rng, n), labels)
+            target = congrust.Structure(random_cluster(rng, n), labels)
             single = aligner.align(reference, target)
-            row = aligner.one_to_many(reference, target[None])
-            assert single.distance == row.distance[0]
-            np.testing.assert_array_equal(single.rotation, row.rotation[0])
-            np.testing.assert_array_equal(single.translation, row.translation[0])
-            np.testing.assert_array_equal(single.permutation, row.permutation[0])
+            row = aligner.align_many(reference, [target])[0]
+            assert single.distance == row.distance
+            np.testing.assert_array_equal(single.rotation, row.rotation)
+            np.testing.assert_array_equal(single.translation, row.translation)
+            np.testing.assert_array_equal(single.permutation, row.permutation)
+
+
+def _mirrored(rng, n=12):
+    reference = random_cluster(rng, n)
+    return reference, -reference
+
+
+@pytest.mark.parametrize("make", [
+    congrust.IterativeAlign, lambda: congrust.SphericalAlign(lmax=6), congrust.FrameAlign,
+    congrust.BranchBoundAlign,
+])
+def test_default_never_inverts(make, rng):
+    reference, target = _mirrored(rng)
+    assert make().align(reference, target).inverted is False
+    assert make().align_many(reference, [target]).inverted[0] == False  # noqa: E712
+
+
+def test_periodic_and_motif_defaults_never_invert(rng):
+    cell = np.array([8.0, 8.0, 8.0])
+    reference = rng.uniform(0.0, 8.0, size=(10, 3))
+    mirrored = np.mod(-reference, cell)
+    a = congrust.Structure(reference, cell=cell)
+    b = congrust.Structure(mirrored, cell=cell)
+    assert congrust.PeriodicAlign().align(a, b).inverted is False
+    motif = random_cluster(rng, 5)
+    target = np.concatenate([-motif, random_cluster(rng, 4) + 20.0])
+    assert congrust.MotifSearch().align(motif, target).inverted is False
+
+
+def test_top_level_default_method(rng):
+    reference = random_cluster(rng, 12)
+    target = reference[rng.permutation(12)]
+    result = congrust.align(reference, target)
+    assert result.method in ("SphericalAlign", "FrameAlign")
+    assert result.distance < 1e-8
+    batch = congrust.align_many(reference, [target, target])
+    assert batch.distance.shape == (2,) and (batch.distance < 1e-8).all()
+    assert congrust.pairwise([reference, target]).distance.shape == (2, 2)
+    assert congrust.align(reference, target, method=congrust.IterativeAlign()).method == "IterativeAlign"
+    cell = [9.0, 9.0, 9.0]
+    positions = rng.uniform(0.0, 9.0, size=(10, 3))
+    periodic = congrust.align(
+        congrust.Structure(positions, cell=cell), congrust.Structure(positions[::-1], cell=cell)
+    )
+    assert periodic.periodic and periodic.method == "PeriodicAlign"
+    with pytest.raises(congrust.Error):
+        congrust.align(reference, target, method="spherical")
+
+
+def test_weights_reach_the_aligner(rng):
+    labels = [0] * 6 + [1] * 6
+    reference = random_cluster(rng, 12)
+    target = random_cluster(rng, 12)
+    plain = congrust.IterativeAlign().align(
+        congrust.Structure(reference, labels), congrust.Structure(target, labels)
+    )
+    heavy = np.array([1.0] * 6 + [9.0] * 6)
+    weighted = congrust.IterativeAlign().align(
+        congrust.Structure(reference, labels, weights=heavy),
+        congrust.Structure(target, labels, weights=heavy),
+    )
+    unit = congrust.IterativeAlign().align(
+        congrust.Structure(reference, labels, weights=np.ones(12)),
+        congrust.Structure(target, labels, weights=np.ones(12)),
+    )
+    assert unit.distance == pytest.approx(plain.distance)
+    assert weighted.distance != pytest.approx(plain.distance)

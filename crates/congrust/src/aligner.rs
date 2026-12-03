@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
 
+use crate::alignment::Method;
 use crate::batch::{self, Alignments, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
@@ -31,19 +32,18 @@ pub trait Aligner: Sync {
 }
 
 /// The group-parameterised kernels that the batch functions drive; the public aligners wrap them.
-#[doc(hidden)]
-pub trait GroupAligner: Sync {
+pub(crate) trait GroupAligner: Sync {
     type Prepared: Send + Sync;
     type Workspace: Send;
 
     fn groups(&self) -> &Groups;
 
-    /// The class name of the public method this kernel implements.
-    fn method_name(&self) -> &'static str;
+    /// The public method this kernel implements.
+    fn producer(&self) -> Method;
 
     /// Records the producing method on a result; a combinator that chooses among members records the winner itself and keeps its results as they are.
     fn named(&self, alignment: Alignment) -> Alignment {
-        alignment.named(self.method_name())
+        alignment.named(self.producer())
     }
 
     /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `all_pairs` aligns each pair once only for symmetric methods and takes the better direction otherwise.
@@ -133,34 +133,70 @@ pub trait GroupAligner: Sync {
 }
 
 /// A kernel that can be rebuilt for another composition of the atoms.
-#[doc(hidden)]
-pub trait Recompose: Clone + Send + Sync {
+pub(crate) trait Recompose: Clone + Send + Sync {
     /// The same settings over `groups`, and over `cell` for periodic kernels.
     fn recompose(&self, groups: Groups, cell: Option<&Cell>) -> Result<Self>;
 }
 
 /// Builder methods of a public aligner that rebuild the kernel template; `plain` ones cannot fail, `checked` ones return the kernel's validation error.
 macro_rules! builders {
-    ($aligner:ty; plain { $($plain:ident($pa:ident: $pt:ty)),* $(,)? } checked { $($checked:ident($ca:ident: $ct:ty)),* $(,)? }) => {
+    ($aligner:ident; plain { $($plain:ident($pa:ident: $pt:ty)),* $(,)? } checked { $($checked:ident($ca:ident: $ct:ty)),* $(,)? }) => {
         impl $aligner {
             $(pub fn $plain(self, $pa: $pt) -> Self {
-                self.map(|kernel| kernel.$plain($pa))
+                Self(self.0.map(|kernel| kernel.$plain($pa)))
             })*
             $(pub fn $checked(self, $ca: $ct) -> Result<Self> {
-                self.try_map(|kernel| kernel.$checked($ca))
+                Ok(Self(self.0.try_map(|kernel| kernel.$checked($ca))?))
             })*
         }
     };
 }
 pub(crate) use builders;
 
+/// Declares a public aligner as a wrapper around the cached labelled form of its kernel.
+macro_rules! public_aligner {
+    ($(#[$meta:meta])* $name:ident($kernel:ty)) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone)]
+        pub struct $name(pub(crate) $crate::aligner::Labelled<$kernel>);
+
+        impl $crate::aligner::Aligner for $name {
+            fn align(
+                &self,
+                reference: &$crate::Structure,
+                target: &$crate::Structure,
+            ) -> $crate::Result<$crate::Alignment> {
+                self.0.align(reference, target)
+            }
+
+            fn align_many(
+                &self,
+                reference: &$crate::Structure,
+                targets: &[$crate::Structure],
+                opts: &$crate::BatchOptions,
+            ) -> $crate::Result<$crate::Alignments> {
+                self.0.align_many(reference, targets, opts)
+            }
+
+            fn pairwise(
+                &self,
+                structures: &[$crate::Structure],
+                others: Option<&[$crate::Structure]>,
+                opts: &$crate::BatchOptions,
+            ) -> $crate::Result<$crate::Alignments> {
+                self.0.pairwise(structures, others, opts)
+            }
+        }
+    };
+}
+pub(crate) use public_aligner;
+
 type Key = (Vec<u32>, Option<[u64; 9]>);
 
 const CACHE_LIMIT: usize = 256;
 
 /// An aligner over labelled structures: a kernel template whose group-parameterised copies are cached per composition, so repeated calls with the same label counts do not rebuild tables.
-#[doc(hidden)]
-pub struct Labelled<K: Recompose + GroupAligner> {
+pub(crate) struct Labelled<K: Recompose + GroupAligner> {
     template: K,
     cache: Mutex<HashMap<Key, Arc<K>>>,
 }
@@ -181,8 +217,7 @@ impl<K: Recompose + GroupAligner + std::fmt::Debug> std::fmt::Debug for Labelled
 
 impl<K: Recompose + GroupAligner> Labelled<K> {
     /// Wraps `template`, whose own groups are ignored.
-    #[doc(hidden)]
-    pub fn from_kernel(template: K) -> Self {
+    pub(crate) fn from_kernel(template: K) -> Self {
         Labelled {
             template,
             cache: Mutex::new(HashMap::new()),
@@ -262,6 +297,13 @@ fn in_structure(index: usize, error: Error) -> Error {
     }
 }
 
+fn in_others(index: usize, error: Error) -> Error {
+    Error::Other {
+        index,
+        error: Box::new(error),
+    }
+}
+
 fn prepare_error((index, error): (usize, Error)) -> Error {
     in_structure(index, error)
 }
@@ -319,8 +361,8 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         self.inner.groups()
     }
 
-    fn method_name(&self) -> &'static str {
-        self.inner.method_name()
+    fn producer(&self) -> Method {
+        self.inner.producer()
     }
 
     fn named(&self, alignment: Alignment) -> Alignment {
@@ -402,7 +444,7 @@ fn pairs_with<A: GroupAligner>(
         ),
         Some(columns) => {
             let prepared = batch::prepare_with(kernel, columns.len(), |i| &columns[i].target)
-                .map_err(|(i, e)| Error::InvalidParameter(format!("others[{i}]: {e}")))?;
+                .map_err(|(index, error)| in_others(index, error))?;
             (
                 batch::run_grid(kernel, &prepared_rows, &prepared, out)?,
                 orders_of(columns),
@@ -501,9 +543,7 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
         batch::in_pool(opts.threads, || {
             let rows = lay_out(layout, structures, in_structure)?;
             let columns = match others {
-                Some(others) => Some(lay_out(layout, others, |i, e| {
-                    Error::InvalidParameter(format!("others[{i}]: {e}"))
-                })?),
+                Some(others) => Some(lay_out(layout, others, in_others)?),
                 None => None,
             };
             let weights = merge_label_weights(
@@ -521,7 +561,7 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
                         .iter()
                         .enumerate()
                         .map(|(i, c)| (i, c.label_weights.as_deref())),
-                    |i, e| Error::InvalidParameter(format!("others[{i}]: {e}")),
+                    in_others,
                 )?,
             };
             let kernel = self.kernel(&own.ids, own.cell.as_ref())?;

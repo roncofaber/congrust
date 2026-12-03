@@ -1,4 +1,5 @@
-use crate::aligner::{GroupAligner, Labelled, Recompose};
+use crate::aligner::{public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
@@ -7,8 +8,7 @@ use crate::blocks::starts::{principal_axes, Axes};
 use crate::{Alignment, Error, Point, Result};
 
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct IterativeKernel {
+pub(crate) struct IterativeKernel {
     pub groups: Groups,
     pub invert: bool,
     pub max_iter: usize,
@@ -24,26 +24,30 @@ impl IterativeKernel {
     }
 }
 
-/// Alternating assignment and Kabsch fits from the principal-axes starts.
-pub type IterativeAlign = Labelled<IterativeKernel>;
+public_aligner! {
+    /// Alternating assignment and Kabsch fits from the principal-axes starts.
+    IterativeAlign(IterativeKernel)
+}
 
 impl IterativeAlign {
     pub fn new() -> Self {
-        Labelled::from_kernel(IterativeKernel::new(Groups::single(0)))
+        Self(Labelled::from_kernel(IterativeKernel::new(Groups::single(
+            0,
+        ))))
     }
 
     pub fn with_invert(self, invert: bool) -> Self {
-        self.map(|mut kernel| {
+        Self(self.0.map(|mut kernel| {
             kernel.invert = invert;
             kernel
-        })
+        }))
     }
 
     pub fn with_max_iter(self, max_iter: usize) -> Self {
-        self.map(|mut kernel| {
+        Self(self.0.map(|mut kernel| {
             kernel.max_iter = max_iter;
             kernel
-        })
+        }))
     }
 }
 
@@ -63,7 +67,7 @@ impl Recompose for IterativeKernel {
 }
 
 #[derive(Debug, Clone)]
-pub struct IterativePrepared {
+pub(crate) struct IterativePrepared {
     centred: Vec<Point>,
     centroid: Point,
     axes: Axes,
@@ -73,8 +77,8 @@ impl GroupAligner for IterativeKernel {
     type Prepared = IterativePrepared;
     type Workspace = Workspace;
 
-    fn method_name(&self) -> &'static str {
-        "IterativeAlign"
+    fn producer(&self) -> Method {
+        Method::IterativeAlign
     }
 
     fn groups(&self) -> &Groups {

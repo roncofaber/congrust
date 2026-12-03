@@ -1,4 +1,5 @@
-use crate::aligner::{GroupAligner, Labelled, Recompose};
+use crate::aligner::{public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
@@ -12,8 +13,7 @@ use crate::{Alignment, Error, Point, Result};
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[doc(hidden)]
-pub enum AnyKernel {
+pub(crate) enum AnyKernel {
     Iterative(IterativeKernel),
     Spherical(SphericalKernel),
     Frame(FrameKernel),
@@ -53,7 +53,7 @@ impl From<FrameKernel> for AnyKernel {
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum AnyPrepared {
+pub(crate) enum AnyPrepared {
     Iterative(IterativePrepared),
     Spherical(SphericalPrepared),
     Frame(FramePrepared),
@@ -63,7 +63,7 @@ pub enum AnyPrepared {
 
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum AnyWorkspace {
+pub(crate) enum AnyWorkspace {
     Iterative(Box<refine::Workspace>),
     Spherical(Box<SphericalWorkspace>),
     Frame(Box<FrameWorkspace>),
@@ -82,13 +82,13 @@ impl AnyKernel {
         }
     }
 
-    fn name(&self) -> &'static str {
+    fn producer(&self) -> Method {
         match self {
-            AnyKernel::Iterative(m) => m.method_name(),
-            AnyKernel::Spherical(m) => m.method_name(),
-            AnyKernel::Frame(m) => m.method_name(),
-            AnyKernel::BranchBound(m) => m.method_name(),
-            AnyKernel::Periodic(m) => m.method_name(),
+            AnyKernel::Iterative(m) => m.producer(),
+            AnyKernel::Spherical(m) => m.producer(),
+            AnyKernel::Frame(m) => m.producer(),
+            AnyKernel::BranchBound(m) => m.producer(),
+            AnyKernel::Periodic(m) => m.producer(),
         }
     }
 
@@ -130,7 +130,7 @@ impl AnyKernel {
     }
 
     fn named(&self, alignment: Alignment) -> Alignment {
-        alignment.named(self.name())
+        alignment.named(self.producer())
     }
 
     fn align_prepared(
@@ -173,17 +173,6 @@ impl AnyKernel {
             _ => Err(Error::InvalidParameter(
                 "prepared structure or workspace does not belong to this combinator".into(),
             )),
-        };
-        Ok(self.named(found?))
-    }
-
-    pub fn align(&self, reference: &[Point], target: &[Point]) -> Result<Alignment> {
-        let found = match self {
-            AnyKernel::Iterative(m) => m.align(reference, target),
-            AnyKernel::Spherical(m) => m.align(reference, target),
-            AnyKernel::Frame(m) => m.align(reference, target),
-            AnyKernel::BranchBound(m) => m.align(reference, target),
-            AnyKernel::Periodic(m) => m.align(reference, target),
         };
         Ok(self.named(found?))
     }
@@ -275,11 +264,11 @@ any_aligner_from!(
 impl AnyAligner {
     fn kernel(&self) -> AnyKernel {
         match self {
-            AnyAligner::Iterative(m) => AnyKernel::Iterative(m.template().clone()),
-            AnyAligner::Spherical(m) => AnyKernel::Spherical(m.template().clone()),
-            AnyAligner::Frame(m) => AnyKernel::Frame(m.template().clone()),
-            AnyAligner::BranchBound(m) => AnyKernel::BranchBound(m.template().clone()),
-            AnyAligner::Periodic(m) => AnyKernel::Periodic(m.template().clone()),
+            AnyAligner::Iterative(m) => AnyKernel::Iterative(m.0.template().clone()),
+            AnyAligner::Spherical(m) => AnyKernel::Spherical(m.0.template().clone()),
+            AnyAligner::Frame(m) => AnyKernel::Frame(m.0.template().clone()),
+            AnyAligner::BranchBound(m) => AnyKernel::BranchBound(m.0.template().clone()),
+            AnyAligner::Periodic(m) => AnyKernel::Periodic(m.0.template().clone()),
         }
     }
 
@@ -288,8 +277,10 @@ impl AnyAligner {
     }
 }
 
-/// The labelled form of [`BestOfKernel`].
-pub type BestOf = Labelled<BestOfKernel>;
+public_aligner! {
+    /// Runs every member and keeps the lowest distance, the earlier member on exact ties; the result names the winning member in `method`.
+    BestOf(BestOfKernel)
+}
 
 impl BestOf {
     pub fn new(members: Vec<AnyAligner>) -> Result<BestOf> {
@@ -302,7 +293,7 @@ impl BestOf {
             ));
         }
         let members = members.iter().map(AnyAligner::kernel).collect();
-        Ok(Labelled::from_kernel(BestOfKernel { members }))
+        Ok(Self(Labelled::from_kernel(BestOfKernel { members })))
     }
 }
 
@@ -331,8 +322,7 @@ impl Recompose for BestOfKernel {
 
 /// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts, and a periodic member that does not search lattice symmetry operations is ignored when another periodic member does. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct BestOfKernel {
+pub(crate) struct BestOfKernel {
     members: Vec<AnyKernel>,
 }
 
@@ -390,10 +380,6 @@ impl BestOfKernel {
         }
         Ok(())
     }
-
-    pub fn members(&self) -> &[AnyKernel] {
-        &self.members
-    }
 }
 
 impl GroupAligner for BestOfKernel {
@@ -405,8 +391,8 @@ impl GroupAligner for BestOfKernel {
     }
 
     /// The first member wins every exact tie, so it names the exact-zero diagonal of a pairwise call.
-    fn method_name(&self) -> &'static str {
-        self.members[0].name()
+    fn producer(&self) -> Method {
+        self.members[0].producer()
     }
 
     fn named(&self, alignment: Alignment) -> Alignment {
@@ -499,6 +485,20 @@ impl GroupAligner for BestOfKernel {
             best.certified = certified;
         }
         Ok(best)
+    }
+}
+
+#[cfg(test)]
+impl AnyKernel {
+    pub fn align(&self, reference: &[Point], target: &[Point]) -> Result<Alignment> {
+        let found = match self {
+            AnyKernel::Iterative(m) => m.align(reference, target),
+            AnyKernel::Spherical(m) => m.align(reference, target),
+            AnyKernel::Frame(m) => m.align(reference, target),
+            AnyKernel::BranchBound(m) => m.align(reference, target),
+            AnyKernel::Periodic(m) => m.align(reference, target),
+        };
+        Ok(self.named(found?))
     }
 }
 

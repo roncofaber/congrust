@@ -9,15 +9,19 @@ mod motif;
 mod periodic;
 mod spherical;
 
-pub use best_of::{AnyAligner, AnyKernel, AnyPrepared, AnyWorkspace, BestOf, BestOfKernel};
-pub use branch_bound::{
-    BranchBoundAlign, BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace, Seed,
-};
+pub use best_of::{AnyAligner, BestOf};
+pub use branch_bound::{BranchBoundAlign, Seed};
 pub use common::{CommonMethod, CommonSearch};
-pub use frame::{FrameAlign, FrameKernel, FramePrepared, FrameWorkspace};
-pub use iterative::{IterativeAlign, IterativeKernel, IterativePrepared};
+pub use frame::FrameAlign;
+pub use iterative::IterativeAlign;
 pub use motif::MotifSearch;
-pub use periodic::{
-    PeriodicAlign, PeriodicKernel, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace,
-};
-pub use spherical::{SphericalAlign, SphericalKernel, SphericalPrepared, SphericalWorkspace};
+pub use periodic::{PeriodicAlign, PeriodicMethod};
+pub use spherical::SphericalAlign;
+
+#[cfg(test)]
+pub(crate) use best_of::{AnyKernel, BestOfKernel};
+pub(crate) use branch_bound::{BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace};
+pub(crate) use frame::{FrameKernel, FramePrepared, FrameWorkspace};
+pub(crate) use iterative::{IterativeKernel, IterativePrepared};
+pub(crate) use periodic::{PeriodicKernel, PeriodicPrepared, PeriodicWorkspace};
+pub(crate) use spherical::{SphericalKernel, SphericalPrepared, SphericalWorkspace};

@@ -25,6 +25,8 @@ pub enum Error {
     ThreadPool(String),
     #[error("structure {index}: {error}")]
     Structure { index: usize, error: Box<Error> },
+    #[error("others[{index}]: {error}")]
+    Other { index: usize, error: Box<Error> },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

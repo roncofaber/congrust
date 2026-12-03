@@ -236,8 +236,10 @@ class Alignments(_Reducible):
             raise Error(f"results must have 1 or 2 leading dimensions, got shape {shape}")
         vals = {"distance": distance}
         raw_source = np.asarray(self.source)
-        if raw_source.dtype.kind not in "iu" or (
-            raw_source.size and (raw_source.min() < 0 or raw_source.max() >= len(SOURCES))
+        if raw_source.size and (
+            raw_source.dtype.kind not in "iu"
+            or raw_source.min() < 0
+            or raw_source.max() >= len(SOURCES)
         ):
             raise Error(f"source must hold integer codes 0 to {len(SOURCES) - 1}")
         for name, dtype in (("rmsd", np.float64), ("max_deviation", np.float64),

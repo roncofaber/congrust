@@ -1,67 +1,99 @@
-use congrust::aligner::{GroupAligner, Labelled, Recompose};
-use congrust::batch::{self, Output, StructureSet};
 use congrust::blocks::cell::Cell;
-use congrust::blocks::groups::Groups;
 use congrust::blocks::real_wigner::{check_degrees, real_d_ordered, rotate_l_rows, RealOrder};
 use congrust::blocks::rotation::{
     from_euler_zyz as euler_to_matrix, to_euler_zyz as matrix_to_euler,
 };
 use congrust::blocks::wigner::big_d;
 use congrust::blocks::{assignment, kabsch};
-use congrust::methods::{
-    AnyKernel, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, PeriodicKernel, Seed,
-    SphericalKernel,
-};
-use congrust::methods::{CommonMethod, CommonSearch};
+use congrust::methods::Seed;
 use congrust::{
-    Aligner, Alignment, Alignments, BatchOptions, CommonMatch, Error, MotifMatch, MotifSearch,
-    PeriodicMethod, Permutation, Point, Side, Structure,
+    Aligner, Alignment, Alignments, AnyAligner, BatchOptions, BestOf, BranchBoundAlign,
+    CommonMatch, CommonMethod, CommonSearch, Error, FrameAlign, IterativeAlign, MotifMatch,
+    MotifSearch, PeriodicAlign, PeriodicMethod, Permutation, Point, Side, SphericalAlign,
+    Structure,
 };
-use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
+use numpy::{
+    PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use pyo3::types::PyType;
+
+type Lattice = [[f64; 3]; 3];
+
+type Scalars = (f64, f64, f64, bool, u8, i64, Option<f64>, bool);
 
 type Arrays<'py> = (
-    f64,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    bool,
-    Bound<'py, PyArray1<u32>>,
-    u8,
-    i64,
-    Option<f64>,
-    bool,
-    f64,
-    f64,
+    Scalars,
+    (
+        Bound<'py, PyArray2<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<u32>>,
+    ),
+    &'static str,
+    Option<Lattice>,
 );
 
-type BatchArrays<'py> = (
+type BatchMain<'py> = (
     Bound<'py, PyArray1<f64>>,
-    Option<Bound<'py, PyArray1<f64>>>,
-    Option<Bound<'py, PyArray1<f64>>>,
-    Option<Bound<'py, PyArray1<bool>>>,
-    Option<Bound<'py, PyArray1<u32>>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<u8>>,
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<u8>>,
+);
+
+type BatchFull<'py> = (
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<u32>>,
+    Bound<'py, PyArray1<i32>>,
+);
+
+type BatchArrays<'py> = (
+    BatchMain<'py>,
+    Option<BatchFull<'py>>,
+    Vec<&'static str>,
+    Option<Lattice>,
+);
+
+#[derive(FromPyObject)]
+enum Labels {
+    Int(Vec<i64>),
+    Str(Vec<String>),
+}
+
+/// A structure as the Python layer sends it: positions, labels, weights and the cell rows.
+type In<'py> = (
+    PyReadonlyArray2<'py, f64>,
+    Option<Labels>,
+    Option<PyReadonlyArray1<'py, f64>>,
+    Option<Lattice>,
 );
 
 fn value_error(e: impl ToString) -> PyErr {
-    PyValueError::new_err(e.to_string())
+    let message = e.to_string();
+    Python::attach(|py| {
+        py.import("congrust._errors")
+            .and_then(|module| module.getattr("Error"))
+            .and_then(|class| class.cast_into::<PyType>().map_err(PyErr::from))
+            .map_or_else(
+                |_| PyValueError::new_err(message.clone()),
+                |class| PyErr::from_type(class, message.clone()),
+            )
+    })
 }
 
 fn core_error(e: Error) -> PyErr {
     let inner = match &e {
-        Error::Structure { error, .. } => error.as_ref(),
+        Error::Structure { error, .. } | Error::Other { error, .. } => error.as_ref(),
         other => other,
     };
     match inner {
         Error::OutOfMemory { .. } => PyMemoryError::new_err(e.to_string()),
-        _ => PyValueError::new_err(e.to_string()),
+        _ => value_error(e),
     }
 }
 
@@ -74,267 +106,188 @@ fn points<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<&'a [Point]> {
     Ok(chunks)
 }
 
-fn aligner(
-    groups: Option<Vec<Vec<u32>>>,
-    n_atoms: usize,
-    invert: bool,
-    max_iter: usize,
-) -> PyResult<IterativeKernel> {
-    let groups = match groups {
-        None => Groups::single(n_atoms),
-        Some(members) => Groups::new(members, n_atoms).map_err(core_error)?,
+fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
+    let (positions, labels, weights, lattice) = input;
+    let flat = positions
+        .as_slice()
+        .map_err(|e| Error::InvalidParameter(e.to_string()))?;
+    let (chunks, rest) = flat.as_chunks::<3>();
+    if !rest.is_empty() || positions.shape()[1] != 3 {
+        return Err(Error::InvalidParameter(
+            "expected an array of shape (n, 3)".into(),
+        ));
+    }
+    let mut s = Structure::new(chunks);
+    s = match labels {
+        None => s,
+        Some(Labels::Int(v)) => s.with_labels(v)?,
+        Some(Labels::Str(v)) => s.with_labels(v)?,
     };
-    let mut aligner = IterativeKernel::new(groups);
-    aligner.invert = invert;
-    aligner.max_iter = max_iter;
-    Ok(aligner)
-}
-
-fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>> {
-    let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
-    Ok((
-        a.distance(),
-        PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-        PyArray1::from_slice(py, &a.translation()),
-        a.inverted(),
-        PyArray1::from_slice(py, &a.permutation().0),
-        a.source().code(),
-        a.source().rank().map_or(-1, i64::from),
-        a.lower_bound(),
-        a.certified(),
-        a.rmsd(),
-        a.max_deviation(),
-    ))
-}
-
-fn batch_arrays<'py>(py: Python<'py>, r: Alignments, out: Output) -> BatchArrays<'py> {
-    let distance = PyArray1::from_vec(py, r.distance);
-    let source = PyArray1::from_vec(py, r.sources.iter().map(|s| s.code()).collect());
-    let lower_bound = PyArray1::from_vec(py, r.lower_bound);
-    let certified = PyArray1::from_vec(py, r.certified);
-    let rmsd = PyArray1::from_vec(py, r.rmsd);
-    let max_deviation = PyArray1::from_vec(py, r.max_deviation);
-    if out == Output::DistancesOnly {
-        return (
-            distance,
-            None,
-            None,
-            None,
-            None,
-            source,
-            lower_bound,
-            certified,
-            rmsd,
-            max_deviation,
-        );
+    if let Some(w) = weights {
+        s = s.with_weights(
+            w.as_slice()
+                .map_err(|e| Error::InvalidParameter(e.to_string()))?,
+        )?;
     }
-    let rotation = r.rotation.into_flattened().into_flattened();
-    let translation = r.translation.into_flattened();
-    (
-        distance,
-        Some(PyArray1::from_vec(py, rotation)),
-        Some(PyArray1::from_vec(py, translation)),
-        Some(PyArray1::from_vec(py, r.inverted)),
-        Some(PyArray1::from_vec(py, r.permutation)),
-        source,
-        lower_bound,
-        certified,
-        rmsd,
-        max_deviation,
-    )
-}
-
-fn output(distances_only: bool) -> Output {
-    if distances_only {
-        Output::DistancesOnly
-    } else {
-        Output::Full
+    if let Some(l) = lattice {
+        s = s.with_cell(Cell::new(*l)?);
     }
+    Ok(s)
 }
 
-fn labels_of(groups: &Groups) -> Vec<u32> {
-    let mut labels = vec![0u32; groups.n_atoms()];
-    for (g, members) in groups.iter().enumerate() {
-        for &i in members {
-            labels[i as usize] = g as u32;
-        }
-    }
-    labels
-}
-
-/// Index groups that are not in first-appearance order with ascending members cannot be expressed as labels without reordering the partition, which changes the summation order of the kernels; those run on the caller's groups directly.
-fn run_align<'py, A: GroupAligner + Recompose>(
-    py: Python<'py>,
-    method: &A,
-    reference: &PyReadonlyArray2<'py, f64>,
-    target: &PyReadonlyArray2<'py, f64>,
-) -> PyResult<Arrays<'py>> {
-    let (reference, target) = (points(reference)?, points(target)?);
-    let labels = labels_of(method.groups());
-    let cell = method.periodic_cell().cloned();
-    let aligner = Labelled::from_kernel(method.clone());
-    let in_label_order = Groups::from_labels(&labels) == *method.groups();
-    let result = py
-        .detach(|| {
-            if !in_label_order {
-                return method.align(reference, target);
-            }
-            let mut a = Structure::new(reference).with_labels(&labels)?;
-            let mut b = Structure::new(target).with_labels(&labels)?;
-            if let Some(cell) = cell {
-                a = a.with_cell(cell.clone());
-                b = b.with_cell(cell);
-            }
-            aligner.align(&a, &b)
-        })
-        .map_err(core_error)?;
-    alignment_arrays(py, result)
-}
-
-/// One structure per `n_atoms` coordinates, labelled by the method's groups.
-fn labelled_set<'a>(
-    set: &StructureSet<'a>,
-    labels: &[u32],
-    cell: Option<&Cell>,
+fn structures<'a>(
+    inputs: &'a [In<'_>],
+    wrap: fn(usize, Error) -> Error,
 ) -> Result<Vec<Structure<'a>>, Error> {
-    (0..set.len())
-        .map(|i| labelled(set.get(i), labels, cell))
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| structure(input).map_err(|e| wrap(i, e)))
         .collect()
 }
 
-fn labelled<'a>(
-    points: &'a [Point],
-    labels: &[u32],
-    cell: Option<&Cell>,
-) -> Result<Structure<'a>, Error> {
-    let structure = Structure::new(points).with_labels(labels)?;
-    Ok(match cell {
-        Some(cell) => structure.with_cell(cell.clone()),
-        None => structure,
-    })
-}
-
-fn check_atoms<A: GroupAligner>(method: &A, n_atoms: usize) -> Result<(), Error> {
-    let expected = method.groups().n_atoms();
-    if n_atoms != expected {
-        return Err(Error::ShapeMismatch {
-            expected,
-            found: n_atoms,
-        });
+fn in_structure(index: usize, error: Error) -> Error {
+    Error::Structure {
+        index,
+        error: Box::new(error),
     }
-    Ok(())
 }
 
-fn in_label_order<A: GroupAligner>(method: &A, labels: &[u32]) -> bool {
-    Groups::from_labels(labels) == *method.groups()
+fn in_others(index: usize, error: Error) -> Error {
+    Error::Other {
+        index,
+        error: Box::new(error),
+    }
 }
 
-fn run_one_to_many<'py, A: GroupAligner + Recompose>(
+fn lattice_of(cell: Option<&Cell>) -> Option<Lattice> {
+    cell.map(|c| *c.lattice())
+}
+
+fn alignment_arrays<'py>(py: Python<'py>, a: &Alignment) -> PyResult<Arrays<'py>> {
+    let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
+    Ok((
+        (
+            a.distance(),
+            a.rmsd(),
+            a.max_deviation(),
+            a.inverted(),
+            a.source().code(),
+            a.source().rank().map_or(-1, i64::from),
+            a.lower_bound(),
+            a.certified(),
+        ),
+        (
+            PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
+            PyArray1::from_slice(py, &a.translation()),
+            PyArray1::from_slice(py, &a.permutation().0),
+        ),
+        a.method(),
+        lattice_of(a.cell()),
+    ))
+}
+
+fn batch_arrays<'py>(py: Python<'py>, r: &Alignments) -> BatchArrays<'py> {
+    let mut table: Vec<&'static str> = Vec::new();
+    let codes: Vec<u8> = r
+        .methods()
+        .map(|name| {
+            let at = table
+                .iter()
+                .position(|&known| known == name)
+                .unwrap_or_else(|| {
+                    table.push(name);
+                    table.len() - 1
+                });
+            u8::try_from(at).unwrap_or(u8::MAX)
+        })
+        .collect();
+    let main = (
+        PyArray1::from_slice(py, r.distance()),
+        PyArray1::from_slice(py, r.rmsd()),
+        PyArray1::from_slice(py, r.max_deviation()),
+        PyArray1::from_iter(py, r.sources().iter().map(|s| s.code())),
+        PyArray1::from_slice(py, r.lower_bound()),
+        PyArray1::from_slice(py, r.certified()),
+        PyArray1::from_vec(py, codes),
+    );
+    let full = (!r.rotation().is_empty()).then(|| {
+        (
+            PyArray1::from_slice(py, r.rotation().as_flattened().as_flattened()),
+            PyArray1::from_slice(py, r.translation().as_flattened()),
+            PyArray1::from_slice(py, r.inverted()),
+            PyArray1::from_slice(py, r.permutation()),
+            PyArray1::from_iter(
+                py,
+                r.sources().iter().map(|s| {
+                    s.rank()
+                        .map_or(-1, |rank| i32::try_from(rank).unwrap_or(i32::MAX))
+                }),
+            ),
+        )
+    });
+    (main, full, table, lattice_of(r.cell()))
+}
+
+fn run_align<'py, A: Aligner>(
     py: Python<'py>,
     method: &A,
-    reference: &PyReadonlyArray2<'py, f64>,
-    targets: &PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let (reference, targets) = (points(reference)?, points(targets)?);
-    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let labels = labels_of(method.groups());
-    let cell = method.periodic_cell().cloned();
-    let result = py
-        .detach(|| {
-            if !in_label_order(method, &labels) {
-                return batch::one_to_many(method, reference, &targets, out, threads);
-            }
-            check_atoms(method, n_atoms)?;
-            let reference = labelled(reference, &labels, cell.as_ref())?;
-            let targets = labelled_set(&targets, &labels, cell.as_ref())?;
-            let opts = BatchOptions {
-                threads,
-                distances_only,
-            };
-            Labelled::from_kernel(method.clone()).align_many(&reference, &targets, &opts)
-        })
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
-}
-
-fn run_many_to_many<'py, A: GroupAligner + Recompose>(
-    py: Python<'py>,
-    method: &A,
-    references: &PyReadonlyArray2<'py, f64>,
-    targets: &PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let (references, targets) = (points(references)?, points(targets)?);
-    let references = StructureSet::new(references, n_atoms).map_err(core_error)?;
-    let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let labels = labels_of(method.groups());
-    let cell = method.periodic_cell().cloned();
-    let result = py
-        .detach(|| {
-            if !in_label_order(method, &labels) {
-                return batch::many_to_many(method, &references, &targets, out, threads);
-            }
-            check_atoms(method, n_atoms)?;
-            let references = labelled_set(&references, &labels, cell.as_ref())?;
-            let targets = labelled_set(&targets, &labels, cell.as_ref())?;
-            let opts = BatchOptions {
-                threads,
-                distances_only,
-            };
-            Labelled::from_kernel(method.clone()).pairwise(&references, Some(&targets), &opts)
-        })
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
-}
-
-fn run_all_pairs<'py, A: GroupAligner + Recompose>(
-    py: Python<'py>,
-    method: &A,
-    structures: &PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let set = StructureSet::new(points(structures)?, n_atoms).map_err(core_error)?;
-    let out = output(distances_only);
-    let labels = labels_of(method.groups());
-    let cell = method.periodic_cell().cloned();
-    let result = py
-        .detach(|| {
-            if !in_label_order(method, &labels) {
-                return batch::all_pairs(method, &set, out, threads);
-            }
-            check_atoms(method, n_atoms)?;
-            let structures = labelled_set(&set, &labels, cell.as_ref())?;
-            let opts = BatchOptions {
-                threads,
-                distances_only,
-            };
-            Labelled::from_kernel(method.clone()).pairwise(&structures, None, &opts)
-        })
-        .map_err(core_error)?;
-    Ok(batch_arrays(py, result, out))
-}
-
-#[pyfunction]
-fn align<'py>(
-    py: Python<'py>,
-    reference: PyReadonlyArray2<'py, f64>,
-    target: PyReadonlyArray2<'py, f64>,
-    groups: Option<Vec<Vec<u32>>>,
-    invert: bool,
-    max_iter: usize,
+    reference: &In<'py>,
+    target: &In<'py>,
 ) -> PyResult<Arrays<'py>> {
-    let n_atoms = reference.shape()[0];
-    let method = aligner(groups, n_atoms, invert, max_iter)?;
-    run_align(py, &method, &reference, &target)
+    let (reference, target) = (
+        structure(reference).map_err(core_error)?,
+        structure(target)
+            .map_err(|e| in_structure(0, e))
+            .map_err(core_error)?,
+    );
+    let result = py
+        .detach(|| method.align(&reference, &target))
+        .map_err(core_error)?;
+    alignment_arrays(py, &result)
+}
+
+fn run_align_many<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    reference: &In<'py>,
+    targets: &[In<'py>],
+    threads: Option<usize>,
+    distances_only: bool,
+) -> PyResult<BatchArrays<'py>> {
+    let reference = structure(reference).map_err(core_error)?;
+    let targets = structures(targets, in_structure).map_err(core_error)?;
+    let opts = BatchOptions {
+        threads,
+        distances_only,
+    };
+    let result = py
+        .detach(|| method.align_many(&reference, &targets, &opts))
+        .map_err(core_error)?;
+    Ok(batch_arrays(py, &result))
+}
+
+fn run_pairwise<'py, A: Aligner>(
+    py: Python<'py>,
+    method: &A,
+    inputs: &[In<'py>],
+    others: Option<&[In<'py>]>,
+    threads: Option<usize>,
+    distances_only: bool,
+) -> PyResult<BatchArrays<'py>> {
+    let rows = structures(inputs, in_structure).map_err(core_error)?;
+    let columns = others
+        .map(|o| structures(o, in_others))
+        .transpose()
+        .map_err(core_error)?;
+    let opts = BatchOptions {
+        threads,
+        distances_only,
+    };
+    let result = py
+        .detach(|| method.pairwise(&rows, columns.as_deref(), &opts))
+        .map_err(core_error)?;
+    Ok(batch_arrays(py, &result))
 }
 
 #[pyfunction]
@@ -348,7 +301,30 @@ fn kabsch_fit<'py>(
     let result = py
         .detach(|| kabsch::fit(reference, target, inverted))
         .map_err(core_error)?;
-    alignment_arrays(py, result)
+    alignment_arrays(py, &result)
+}
+
+#[pyfunction]
+fn inverse<'py>(
+    py: Python<'py>,
+    rotation: PyReadonlyArray2<'py, f64>,
+    translation: [f64; 3],
+    inverted: bool,
+    permutation: Vec<u32>,
+    cell: Option<Lattice>,
+) -> PyResult<Arrays<'py>> {
+    let mut alignment = Alignment::new(
+        0.0,
+        rotation_matrix(&rotation)?,
+        translation,
+        inverted,
+        Permutation(permutation),
+    );
+    if let Some(lattice) = cell {
+        alignment = alignment.with_cell(Cell::new(lattice).map_err(core_error)?);
+    }
+    let inverse = alignment.inverse().map_err(core_error)?;
+    alignment_arrays(py, &inverse)
 }
 
 #[pyfunction]
@@ -365,76 +341,7 @@ fn assign<'py>(
     Ok(PyArray1::from_iter(py, cols.iter().map(|&c| i64::from(c))))
 }
 
-#[pyfunction]
-#[pyo3(signature = (reference, targets, n_atoms, groups, invert, max_iter, threads, distances_only))]
-#[allow(clippy::too_many_arguments)]
-fn one_to_many<'py>(
-    py: Python<'py>,
-    reference: PyReadonlyArray2<'py, f64>,
-    targets: PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    groups: Option<Vec<Vec<u32>>>,
-    invert: bool,
-    max_iter: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let method = aligner(groups, n_atoms, invert, max_iter)?;
-    run_one_to_many(
-        py,
-        &method,
-        &reference,
-        &targets,
-        n_atoms,
-        threads,
-        distances_only,
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature = (references, targets, n_atoms, groups, invert, max_iter, threads, distances_only))]
-#[allow(clippy::too_many_arguments)]
-fn many_to_many<'py>(
-    py: Python<'py>,
-    references: PyReadonlyArray2<'py, f64>,
-    targets: PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    groups: Option<Vec<Vec<u32>>>,
-    invert: bool,
-    max_iter: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let method = aligner(groups, n_atoms, invert, max_iter)?;
-    run_many_to_many(
-        py,
-        &method,
-        &references,
-        &targets,
-        n_atoms,
-        threads,
-        distances_only,
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature = (structures, n_atoms, groups, invert, max_iter, threads, distances_only))]
-#[allow(clippy::too_many_arguments)]
-fn all_pairs<'py>(
-    py: Python<'py>,
-    structures: PyReadonlyArray2<'py, f64>,
-    n_atoms: usize,
-    groups: Option<Vec<Vec<u32>>>,
-    invert: bool,
-    max_iter: usize,
-    threads: Option<usize>,
-    distances_only: bool,
-) -> PyResult<BatchArrays<'py>> {
-    let method = aligner(groups, n_atoms, invert, max_iter)?;
-    run_all_pairs(py, &method, &structures, n_atoms, threads, distances_only)
-}
-
-macro_rules! method_api {
+macro_rules! aligner_api {
     ($ty:ident, { $($extra:tt)* }) => {
         #[pymethods]
         impl $ty {
@@ -443,101 +350,68 @@ macro_rules! method_api {
             fn align<'py>(
                 &self,
                 py: Python<'py>,
-                reference: PyReadonlyArray2<'py, f64>,
-                target: PyReadonlyArray2<'py, f64>,
+                reference: In<'py>,
+                target: In<'py>,
             ) -> PyResult<Arrays<'py>> {
-                let method = self.method(reference.shape()[0])?;
-                run_align(py, &*method, &reference, &target)
+                run_align(py, &self.aligner, &reference, &target)
             }
 
-            #[pyo3(signature = (reference, targets, n_atoms, threads, distances_only))]
-            fn one_to_many<'py>(
+            #[pyo3(signature = (reference, targets, threads, distances_only))]
+            fn align_many<'py>(
                 &self,
                 py: Python<'py>,
-                reference: PyReadonlyArray2<'py, f64>,
-                targets: PyReadonlyArray2<'py, f64>,
-                n_atoms: usize,
+                reference: In<'py>,
+                targets: Vec<In<'py>>,
                 threads: Option<usize>,
                 distances_only: bool,
             ) -> PyResult<BatchArrays<'py>> {
-                let method = self.method(n_atoms)?;
-                run_one_to_many(
+                run_align_many(py, &self.aligner, &reference, &targets, threads, distances_only)
+            }
+
+            #[pyo3(signature = (structures, others, threads, distances_only))]
+            fn pairwise<'py>(
+                &self,
+                py: Python<'py>,
+                structures: Vec<In<'py>>,
+                others: Option<Vec<In<'py>>>,
+                threads: Option<usize>,
+                distances_only: bool,
+            ) -> PyResult<BatchArrays<'py>> {
+                run_pairwise(
                     py,
-                    &*method,
-                    &reference,
-                    &targets,
-                    n_atoms,
+                    &self.aligner,
+                    &structures,
+                    others.as_deref(),
                     threads,
                     distances_only,
                 )
-            }
-
-            #[pyo3(signature = (references, targets, n_atoms, threads, distances_only))]
-            fn many_to_many<'py>(
-                &self,
-                py: Python<'py>,
-                references: PyReadonlyArray2<'py, f64>,
-                targets: PyReadonlyArray2<'py, f64>,
-                n_atoms: usize,
-                threads: Option<usize>,
-                distances_only: bool,
-            ) -> PyResult<BatchArrays<'py>> {
-                let method = self.method(n_atoms)?;
-                run_many_to_many(
-                    py,
-                    &*method,
-                    &references,
-                    &targets,
-                    n_atoms,
-                    threads,
-                    distances_only,
-                )
-            }
-
-            #[pyo3(signature = (structures, n_atoms, threads, distances_only))]
-            fn all_pairs<'py>(
-                &self,
-                py: Python<'py>,
-                structures: PyReadonlyArray2<'py, f64>,
-                n_atoms: usize,
-                threads: Option<usize>,
-                distances_only: bool,
-            ) -> PyResult<BatchArrays<'py>> {
-                let method = self.method(n_atoms)?;
-                run_all_pairs(py, &*method, &structures, n_atoms, threads, distances_only)
             }
         }
     };
 }
 
-/// The method for `n_atoms` atoms: `base` itself when it has explicit groups, otherwise a copy over one group, cached per atom count.
-fn cached_with_groups<T>(
-    explicit: bool,
-    base: &Arc<T>,
-    cache: &Mutex<HashMap<usize, Arc<T>>>,
-    n_atoms: usize,
-    with_groups: fn(&T, Groups) -> T,
-) -> PyResult<Arc<T>> {
-    if explicit {
-        return Ok(Arc::clone(base));
-    }
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    let found = cache
-        .entry(n_atoms)
-        .or_insert_with(|| Arc::new(with_groups(base, Groups::single(n_atoms))));
-    Ok(Arc::clone(found))
+#[pyclass(frozen, module = "congrust._core")]
+struct Iterative {
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    max_iter: usize,
+    aligner: IterativeAlign,
 }
 
-fn adopt_groups(partition: Option<&[Vec<u32>]>, n_atoms: usize) -> PyResult<Groups> {
-    match partition {
-        Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error),
-        None => Ok(Groups::single(n_atoms)),
+aligner_api!(Iterative, {
+    #[new]
+    #[pyo3(signature = (invert, max_iter))]
+    fn new(invert: bool, max_iter: usize) -> Self {
+        Iterative {
+            invert,
+            max_iter,
+            aligner: IterativeAlign::new()
+                .with_invert(invert)
+                .with_max_iter(max_iter),
+        }
     }
-}
-
-fn explicit_partition(groups: &Groups) -> Vec<Vec<u32>> {
-    groups.iter().map(<[u32]>::to_vec).collect()
-}
+});
 
 #[pyclass(frozen, module = "congrust._core")]
 struct Spherical {
@@ -555,81 +429,34 @@ struct Spherical {
     max_iter: usize,
     #[pyo3(get)]
     strict: bool,
-    #[pyo3(get)]
-    groups: Option<Vec<Vec<u32>>>,
-    base: Arc<SphericalKernel>,
-    cache: Mutex<HashMap<usize, Arc<SphericalKernel>>>,
+    aligner: SphericalAlign,
 }
 
-type SphericalSettings = (
-    f64,
-    usize,
-    Option<Vec<Vec<u32>>>,
-    bool,
-    usize,
-    usize,
-    usize,
-    bool,
-);
-
-fn build_spherical(settings: SphericalSettings) -> Result<SphericalKernel, Error> {
-    let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict) = settings;
-    let groups = match groups {
-        None => Groups::single(1),
-        Some(members) => {
-            let n_atoms = members.iter().map(Vec::len).sum();
-            Groups::new(members, n_atoms)?
-        }
-    };
-    let method = SphericalKernel::new(groups, scale, lmax)?
-        .with_n_peaks(n_peaks)?
-        .with_n_refine_peaks(n_refine_peaks)
-        .with_max_iter(max_iter)?
-        .with_invert(invert)
-        .with_strict(strict);
-    method.validate()?;
-    Ok(method)
-}
-
-impl Spherical {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalKernel>> {
-        cached_with_groups(
-            self.groups.is_some(),
-            &self.base,
-            &self.cache,
-            n_atoms,
-            SphericalKernel::with_groups,
-        )
-    }
-}
-
-method_api!(Spherical, {
+aligner_api!(Spherical, {
     #[new]
-    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict))]
+    #[pyo3(signature = (scale, lmax, invert, n_peaks, n_refine_peaks, max_iter, strict))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         scale: f64,
         lmax: usize,
-        groups: Option<Vec<Vec<u32>>>,
         invert: bool,
         n_peaks: usize,
         n_refine_peaks: usize,
         max_iter: usize,
         strict: bool,
     ) -> PyResult<Self> {
-        let settings = (
-            scale,
-            lmax,
-            groups.clone(),
-            invert,
-            n_peaks,
-            n_refine_peaks,
-            max_iter,
-            strict,
-        );
-        let base = py
-            .detach(|| build_spherical(settings))
+        let aligner = py
+            .detach(|| {
+                let aligner = SphericalAlign::new(scale, lmax)?
+                    .with_n_peaks(n_peaks)?
+                    .with_n_refine_peaks(n_refine_peaks)
+                    .with_max_iter(max_iter)?
+                    .with_invert(invert)
+                    .with_strict(strict);
+                aligner.validate()?;
+                Ok(aligner)
+            })
             .map_err(core_error)?;
         Ok(Spherical {
             scale,
@@ -639,37 +466,10 @@ method_api!(Spherical, {
             n_refine_peaks,
             max_iter,
             strict,
-            groups,
-            base: Arc::new(base),
-            cache: Mutex::new(HashMap::new()),
+            aligner,
         })
     }
 });
-
-#[derive(Clone)]
-struct FrameSettings {
-    groups: Option<Vec<Vec<u32>>>,
-    k_ref: usize,
-    cutoff_factor: f64,
-    n_frames: usize,
-    invert: bool,
-    max_iter: usize,
-    strict: bool,
-}
-
-fn build_frame(s: &FrameSettings, n_atoms: usize) -> Result<FrameKernel, Error> {
-    let groups = match &s.groups {
-        None => Groups::single(n_atoms),
-        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
-    };
-    Ok(FrameKernel::new(groups)
-        .with_k_ref(s.k_ref)?
-        .with_cutoff_factor(s.cutoff_factor)?
-        .with_n_frames(s.n_frames)?
-        .with_invert(s.invert)
-        .with_max_iter(s.max_iter)?
-        .with_strict(s.strict))
-}
 
 #[pyclass(frozen, module = "congrust._core")]
 struct Frame {
@@ -685,36 +485,13 @@ struct Frame {
     max_iter: usize,
     #[pyo3(get)]
     strict: bool,
-    #[pyo3(get)]
-    groups: Option<Vec<Vec<u32>>>,
-    settings: FrameSettings,
-    cache: Mutex<HashMap<usize, Arc<FrameKernel>>>,
+    aligner: FrameAlign,
 }
 
-impl Frame {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<FrameKernel>> {
-        if self.groups.is_some() {
-            return Ok(Arc::clone(&self.cache_entry(0)?));
-        }
-        self.cache_entry(n_atoms)
-    }
-
-    fn cache_entry(&self, n_atoms: usize) -> PyResult<Arc<FrameKernel>> {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&n_atoms) {
-            return Ok(Arc::clone(found));
-        }
-        let built = Arc::new(build_frame(&self.settings, n_atoms).map_err(core_error)?);
-        cache.insert(n_atoms, Arc::clone(&built));
-        Ok(built)
-    }
-}
-
-method_api!(Frame, {
+aligner_api!(Frame, {
     #[new]
-    #[pyo3(signature = (groups, k_ref, cutoff_factor, n_frames, invert, max_iter, strict))]
+    #[pyo3(signature = (k_ref, cutoff_factor, n_frames, invert, max_iter, strict))]
     fn new(
-        groups: Option<Vec<Vec<u32>>>,
         k_ref: usize,
         cutoff_factor: f64,
         n_frames: usize,
@@ -722,16 +499,14 @@ method_api!(Frame, {
         max_iter: usize,
         strict: bool,
     ) -> PyResult<Self> {
-        let settings = FrameSettings {
-            groups: groups.clone(),
-            k_ref,
-            cutoff_factor,
-            n_frames,
-            invert,
-            max_iter,
-            strict,
-        };
-        build_frame(&settings, 1).map_err(core_error)?;
+        let aligner = FrameAlign::new()
+            .with_k_ref(k_ref)
+            .and_then(|a| a.with_cutoff_factor(cutoff_factor))
+            .and_then(|a| a.with_n_frames(n_frames))
+            .and_then(|a| a.with_max_iter(max_iter))
+            .map_err(core_error)?
+            .with_invert(invert)
+            .with_strict(strict);
         Ok(Frame {
             k_ref,
             cutoff_factor,
@@ -739,24 +514,10 @@ method_api!(Frame, {
             invert,
             max_iter,
             strict,
-            groups,
-            settings,
-            cache: Mutex::new(HashMap::new()),
+            aligner,
         })
     }
 });
-
-#[derive(Clone)]
-struct BranchBoundSettings {
-    groups: Option<Vec<Vec<u32>>>,
-    invert: bool,
-    abs_tol: f64,
-    rel_tol: f64,
-    max_cubes: usize,
-    seed: Seed,
-    max_iter: usize,
-    strict: bool,
-}
 
 fn parse_seed(seed: &str) -> PyResult<Seed> {
     match seed {
@@ -767,29 +528,6 @@ fn parse_seed(seed: &str) -> PyResult<Seed> {
             "seed must be 'spherical', 'iterative' or 'none', got {other:?}"
         ))),
     }
-}
-
-fn seed_name(seed: Seed) -> &'static str {
-    match seed {
-        Seed::Spherical => "spherical",
-        Seed::Iterative => "iterative",
-        Seed::None => "none",
-    }
-}
-
-fn build_branch_bound(s: &BranchBoundSettings, n_atoms: usize) -> Result<BranchBoundKernel, Error> {
-    let groups = match &s.groups {
-        None => Groups::single(n_atoms),
-        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
-    };
-    Ok(BranchBoundKernel::new(groups)
-        .with_invert(s.invert)
-        .with_abs_tol(s.abs_tol)?
-        .with_rel_tol(s.rel_tol)?
-        .with_max_cubes(s.max_cubes)?
-        .with_seed(s.seed)
-        .with_max_iter(s.max_iter)?
-        .with_strict(s.strict))
 }
 
 #[pyclass(frozen, module = "congrust._core")]
@@ -803,40 +541,19 @@ struct BranchBound {
     #[pyo3(get)]
     max_cubes: usize,
     #[pyo3(get)]
+    seed: String,
+    #[pyo3(get)]
     max_iter: usize,
     #[pyo3(get)]
     strict: bool,
-    #[pyo3(get)]
-    groups: Option<Vec<Vec<u32>>>,
-    settings: BranchBoundSettings,
-    cache: Mutex<HashMap<usize, Arc<BranchBoundKernel>>>,
+    aligner: BranchBoundAlign,
 }
 
-impl BranchBound {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<BranchBoundKernel>> {
-        let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&n_atoms) {
-            return Ok(Arc::clone(found));
-        }
-        let built = Arc::new(build_branch_bound(&self.settings, n_atoms).map_err(core_error)?);
-        cache.insert(n_atoms, Arc::clone(&built));
-        Ok(built)
-    }
-}
-
-method_api!(BranchBound, {
-    #[getter]
-    fn seed(&self) -> &'static str {
-        seed_name(self.settings.seed)
-    }
-
+aligner_api!(BranchBound, {
     #[new]
-    #[pyo3(signature = (groups, invert, abs_tol, rel_tol, max_cubes, seed, max_iter, strict))]
+    #[pyo3(signature = (invert, abs_tol, rel_tol, max_cubes, seed, max_iter, strict))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        py: Python<'_>,
-        groups: Option<Vec<Vec<u32>>>,
         invert: bool,
         abs_tol: f64,
         rel_tol: f64,
@@ -845,47 +562,28 @@ method_api!(BranchBound, {
         max_iter: usize,
         strict: bool,
     ) -> PyResult<Self> {
-        let settings = BranchBoundSettings {
-            groups: groups.clone(),
-            invert,
-            abs_tol,
-            rel_tol,
-            max_cubes,
-            seed: parse_seed(seed)?,
-            max_iter,
-            strict,
-        };
-        py.detach(|| build_branch_bound(&settings, 1))
-            .map_err(core_error)?;
+        let parsed = parse_seed(seed)?;
+        let aligner = BranchBoundAlign::new()
+            .with_abs_tol(abs_tol)
+            .and_then(|a| a.with_rel_tol(rel_tol))
+            .and_then(|a| a.with_max_cubes(max_cubes))
+            .and_then(|a| a.with_max_iter(max_iter))
+            .map_err(core_error)?
+            .with_invert(invert)
+            .with_seed(parsed)
+            .with_strict(strict);
         Ok(BranchBound {
             invert,
             abs_tol,
             rel_tol,
             max_cubes,
+            seed: seed.to_owned(),
             max_iter,
             strict,
-            groups,
-            settings,
-            cache: Mutex::new(HashMap::new()),
+            aligner,
         })
     }
 });
-
-#[derive(Clone)]
-struct PeriodicSettings {
-    lattice: Lattice,
-    groups: Option<Vec<Vec<u32>>>,
-    method: PeriodicMethod,
-    scale: Option<f64>,
-    symmetries: bool,
-    invert: bool,
-    n_peaks: usize,
-    max_iter: usize,
-    abs_tol: f64,
-    rel_tol: f64,
-    max_cubes: usize,
-    strict: bool,
-}
 
 fn parse_periodic_method(method: &str) -> PyResult<PeriodicMethod> {
     match method {
@@ -897,30 +595,10 @@ fn parse_periodic_method(method: &str) -> PyResult<PeriodicMethod> {
     }
 }
 
-fn build_periodic(s: &PeriodicSettings, n_atoms: usize) -> Result<PeriodicKernel, Error> {
-    let groups = match &s.groups {
-        None => Groups::single(n_atoms),
-        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
-    };
-    Ok(PeriodicKernel::new(Cell::new(s.lattice)?, groups)?
-        .with_method(s.method)
-        .with_scale(s.scale)?
-        .with_symmetries(s.symmetries)
-        .with_invert(s.invert)
-        .with_n_peaks(s.n_peaks)?
-        .with_max_iter(s.max_iter)?
-        .with_abs_tol(s.abs_tol)?
-        .with_rel_tol(s.rel_tol)?
-        .with_max_cubes(s.max_cubes)?
-        .with_strict(s.strict))
-}
-
 #[pyclass(frozen, module = "congrust._core")]
 struct Periodic {
     #[pyo3(get)]
-    lattice: Lattice,
-    #[pyo3(get)]
-    groups: Option<Vec<Vec<u32>>>,
+    method_name: String,
     #[pyo3(get)]
     scale: Option<f64>,
     #[pyo3(get)]
@@ -939,39 +617,15 @@ struct Periodic {
     max_cubes: usize,
     #[pyo3(get)]
     strict: bool,
-    settings: PeriodicSettings,
-    cache: Mutex<HashMap<usize, Arc<PeriodicKernel>>>,
+    aligner: PeriodicAlign,
 }
 
-impl Periodic {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<PeriodicKernel>> {
-        let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&n_atoms) {
-            return Ok(Arc::clone(found));
-        }
-        let built = Arc::new(build_periodic(&self.settings, n_atoms).map_err(core_error)?);
-        cache.insert(n_atoms, Arc::clone(&built));
-        Ok(built)
-    }
-}
-
-method_api!(Periodic, {
-    #[getter]
-    fn method_name(&self) -> &'static str {
-        match self.settings.method {
-            PeriodicMethod::Fourier => "fourier",
-            PeriodicMethod::BranchBound => "branch_bound",
-        }
-    }
-
+aligner_api!(Periodic, {
     #[new]
-    #[pyo3(signature = (lattice, groups, method, scale, symmetries, invert, n_peaks, max_iter, abs_tol, rel_tol, max_cubes, strict))]
+    #[pyo3(signature = (method, scale, symmetries, invert, n_peaks, max_iter, abs_tol, rel_tol, max_cubes, strict))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        lattice: Lattice,
-        groups: Option<Vec<Vec<u32>>>,
         method: &str,
         scale: Option<f64>,
         symmetries: bool,
@@ -983,25 +637,24 @@ method_api!(Periodic, {
         max_cubes: usize,
         strict: bool,
     ) -> PyResult<Self> {
-        let settings = PeriodicSettings {
-            lattice,
-            groups: groups.clone(),
-            method: parse_periodic_method(method)?,
-            scale,
-            symmetries,
-            invert,
-            n_peaks,
-            max_iter,
-            abs_tol,
-            rel_tol,
-            max_cubes,
-            strict,
-        };
-        py.detach(|| build_periodic(&settings, 1))
-            .map_err(core_error)?;
+        let parsed = parse_periodic_method(method)?;
+        let aligner = py
+            .detach(|| {
+                PeriodicAlign::new()?
+                    .with_scale(scale)?
+                    .with_n_peaks(n_peaks)?
+                    .with_max_iter(max_iter)?
+                    .with_abs_tol(abs_tol)?
+                    .with_rel_tol(rel_tol)?
+                    .with_max_cubes(max_cubes)
+            })
+            .map_err(core_error)?
+            .with_method(parsed)
+            .with_symmetries(symmetries)
+            .with_invert(invert)
+            .with_strict(strict);
         Ok(Periodic {
-            lattice,
-            groups,
+            method_name: method.to_owned(),
             scale,
             symmetries,
             invert,
@@ -1011,34 +664,8 @@ method_api!(Periodic, {
             rel_tol,
             max_cubes,
             strict,
-            settings,
-            cache: Mutex::new(HashMap::new()),
+            aligner,
         })
-    }
-
-    /// The target moved by a periodic alignment, wrapped into the cell.
-    fn apply<'py>(
-        &self,
-        py: Python<'py>,
-        rotation: PyReadonlyArray2<'py, f64>,
-        translation: [f64; 3],
-        inverted: bool,
-        permutation: Vec<u32>,
-        target: PyReadonlyArray2<'py, f64>,
-    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let rotation = rotation_matrix(&rotation)?;
-        let target = points(&target)?;
-        let alignment = Alignment::new(
-            0.0,
-            rotation,
-            translation,
-            inverted,
-            Permutation(permutation),
-        )
-        .with_cell(Cell::new(self.lattice).map_err(core_error)?);
-        let moved = py.detach(|| alignment.apply(target)).map_err(core_error)?;
-        let rows: Vec<Vec<f64>> = moved.iter().map(|p| p.to_vec()).collect();
-        PyArray2::from_vec2(py, &rows).map_err(value_error)
     }
 });
 
@@ -1052,247 +679,104 @@ fn rotation_matrix(array: &PyReadonlyArray2<'_, f64>) -> PyResult<[[f64; 3]; 3]>
     }))
 }
 
-enum Member {
-    Iterative {
-        groups: Option<Vec<Vec<u32>>>,
-        invert: bool,
-        max_iter: usize,
-    },
-    Spherical(Arc<SphericalKernel>, bool),
-    Frame(FrameSettings),
-    BranchBound(BranchBoundSettings),
-    Periodic(PeriodicSettings),
-}
-
-impl Member {
-    fn explicit_groups(&self) -> Option<Vec<Vec<u32>>> {
-        match self {
-            Member::Iterative { groups, .. } => groups.clone(),
-            Member::Spherical(base, true) => Some(explicit_partition(base.groups())),
-            Member::Spherical(..) => None,
-            Member::Frame(s) => s.groups.clone(),
-            Member::BranchBound(s) => s.groups.clone(),
-            Member::Periodic(s) => s.groups.clone(),
-        }
+fn member(obj: &Bound<'_, PyAny>) -> PyResult<AnyAligner> {
+    if let Ok(m) = obj.cast::<Iterative>() {
+        return Ok(m.get().aligner.clone().into());
     }
-
-    /// Members without groups of their own adopt `partition`, the explicit groups of another member.
-    fn build(&self, n_atoms: usize, partition: Option<&[Vec<u32>]>) -> PyResult<AnyKernel> {
-        let adopted = || partition.map(<[Vec<u32>]>::to_vec);
-        Ok(match self {
-            Member::Iterative {
-                groups,
-                invert,
-                max_iter,
-            } => AnyKernel::Iterative(aligner(
-                groups.clone().or_else(adopted),
-                n_atoms,
-                *invert,
-                *max_iter,
-            )?),
-            Member::Spherical(base, true) => AnyKernel::Spherical((**base).clone()),
-            Member::Spherical(base, false) => {
-                AnyKernel::Spherical(base.with_groups(adopt_groups(partition, n_atoms)?))
-            }
-            Member::Frame(s) => {
-                let mut s = s.clone();
-                s.groups = s.groups.or_else(adopted);
-                AnyKernel::Frame(build_frame(&s, n_atoms).map_err(core_error)?)
-            }
-            Member::BranchBound(s) => {
-                let mut s = s.clone();
-                s.groups = s.groups.or_else(adopted);
-                AnyKernel::BranchBound(build_branch_bound(&s, n_atoms).map_err(core_error)?)
-            }
-            Member::Periodic(s) => {
-                let mut s = s.clone();
-                s.groups = s.groups.or_else(adopted);
-                AnyKernel::Periodic(build_periodic(&s, n_atoms).map_err(core_error)?)
-            }
-        })
+    if let Ok(m) = obj.cast::<Spherical>() {
+        return Ok(m.get().aligner.clone().into());
     }
-}
-
-fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
-    if let Ok(s) = obj.cast::<Spherical>() {
-        let s = s.get();
-        return Ok(Member::Spherical(Arc::clone(&s.base), s.groups.is_some()));
+    if let Ok(m) = obj.cast::<Frame>() {
+        return Ok(m.get().aligner.clone().into());
     }
-    if let Ok(f) = obj.cast::<Frame>() {
-        return Ok(Member::Frame(f.get().settings.clone()));
+    if let Ok(m) = obj.cast::<BranchBound>() {
+        return Ok(m.get().aligner.clone().into());
     }
-    if let Ok(b) = obj.cast::<BranchBound>() {
-        return Ok(Member::BranchBound(b.get().settings.clone()));
+    if let Ok(m) = obj.cast::<Periodic>() {
+        return Ok(m.get().aligner.clone().into());
     }
-    if let Ok(p) = obj.cast::<Periodic>() {
-        return Ok(Member::Periodic(p.get().settings.clone()));
-    }
-    let (groups, invert, max_iter) = obj
-        .extract::<(Option<Vec<Vec<u32>>>, bool, usize)>()
-        .map_err(|_| value_error("unsupported best-of member"))?;
-    Ok(Member::Iterative {
-        groups,
-        invert,
-        max_iter,
-    })
+    Err(value_error("unsupported best-of member"))
 }
 
 #[pyclass(frozen, module = "congrust._core")]
 struct Best {
-    members: Vec<Member>,
-    partition: Option<Vec<Vec<u32>>>,
-    fixed: Option<usize>,
-    cache: Mutex<HashMap<usize, Arc<BestOfKernel>>>,
+    aligner: BestOf,
 }
 
-impl Best {
-    fn build(
-        members: &[Member],
-        n_atoms: usize,
-        partition: Option<&[Vec<u32>]>,
-    ) -> PyResult<BestOfKernel> {
-        let built = members
-            .iter()
-            .map(|m| m.build(n_atoms, partition))
-            .collect::<PyResult<Vec<_>>>()?;
-        BestOfKernel::new(built).map_err(core_error)
-    }
-
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<BestOfKernel>> {
-        let n_atoms = self.fixed.unwrap_or(n_atoms);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = cache.get(&n_atoms) {
-            return Ok(Arc::clone(found));
-        }
-        let built = Arc::new(Self::build(
-            &self.members,
-            n_atoms,
-            self.partition.as_deref(),
-        )?);
-        cache.insert(n_atoms, Arc::clone(&built));
-        Ok(built)
-    }
-}
-
-method_api!(Best, {
+aligner_api!(Best, {
     #[new]
     fn new(members: Vec<Bound<'_, PyAny>>) -> PyResult<Self> {
         let members = members
             .iter()
             .map(member)
-            .collect::<PyResult<Vec<Member>>>()?;
-        let partition = members.iter().find_map(Member::explicit_groups);
-        let fixed = partition.as_ref().map(|p| p.iter().map(Vec::len).sum());
-        Self::build(&members, fixed.unwrap_or(1), partition.as_deref())?;
+            .collect::<PyResult<Vec<AnyAligner>>>()?;
         Ok(Best {
-            members,
-            partition,
-            fixed,
-            cache: Mutex::new(HashMap::new()),
+            aligner: BestOf::new(members).map_err(core_error)?,
         })
     }
 });
 
-type Lattice = [[f64; 3]; 3];
+type MatchScalars = (f64, f64, f64, bool, bool, u8, i64);
 
 type SubArrays<'py> = (
-    f64,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    bool,
-    Bound<'py, PyArray1<u32>>,
-    Bound<'py, PyArray1<u32>>,
-    Option<Bound<'py, PyArray2<i32>>>,
-    bool,
-    u8,
-    i64,
+    MatchScalars,
+    (
+        Bound<'py, PyArray2<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    ),
+    (
+        Bound<'py, PyArray1<u32>>,
+        Bound<'py, PyArray1<u32>>,
+        Option<Bound<'py, PyArray2<i32>>>,
+    ),
+    Option<&'static str>,
 );
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::A => "a",
+        Side::B => "b",
+    }
+}
+
+fn images_array<'py>(
+    py: Python<'py>,
+    images: Option<&[[i32; 3]]>,
+) -> PyResult<Option<Bound<'py, PyArray2<i32>>>> {
+    match images {
+        None => Ok(None),
+        Some(images) => {
+            let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
+            Ok(Some(PyArray2::from_vec2(py, &rows).map_err(value_error)?))
+        }
+    }
+}
 
 fn sub_arrays<'py>(py: Python<'py>, a: MotifMatch) -> PyResult<SubArrays<'py>> {
     let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
-    let images = match a.images() {
-        None => None,
-        Some(images) => {
-            let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
-            Some(PyArray2::from_vec2(py, &rows).map_err(value_error)?)
-        }
-    };
     Ok((
-        a.distance(),
-        PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-        PyArray1::from_slice(py, &a.translation()),
-        PyArray1::from_slice(py, &a.matched_centroid()),
-        a.inverted(),
-        PyArray1::from_slice(py, a.permutation()),
-        PyArray1::from_slice(py, a.unmatched()),
-        images,
-        a.swapped(),
-        a.source().code(),
-        a.source().rank().map_or(-1, i64::from),
+        (
+            a.distance(),
+            a.rmsd(),
+            a.max_deviation(),
+            a.inverted(),
+            a.swapped(),
+            a.source().code(),
+            a.source().rank().map_or(-1, i64::from),
+        ),
+        (
+            PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
+            PyArray1::from_slice(py, &a.translation()),
+            PyArray1::from_slice(py, &a.matched_centroid()),
+        ),
+        (
+            PyArray1::from_slice(py, a.permutation()),
+            PyArray1::from_slice(py, a.unmatched()),
+            images_array(py, a.images())?,
+        ),
+        a.periodic().map(side_name),
     ))
-}
-
-fn cell(lattice: Option<Lattice>) -> PyResult<Option<Cell>> {
-    lattice.map(Cell::new).transpose().map_err(core_error)
-}
-
-/// The two structures of a search, the cell going to the larger one (to `b` when the sizes are equal).
-fn search_pair<'a>(
-    a: (&'a [Point], &[String]),
-    b: (&'a [Point], &[String]),
-    cell: Option<Cell>,
-) -> PyResult<(Structure<'a>, Structure<'a>)> {
-    let build = |(p, l): (&'a [Point], &[String])| Structure::new(p).with_labels(l);
-    let (mut sa, mut sb) = (build(a).map_err(core_error)?, build(b).map_err(core_error)?);
-    if let Some(cell) = cell {
-        if a.0.len() > b.0.len() {
-            sa = sa.with_cell(cell);
-        } else {
-            sb = sb.with_cell(cell);
-        }
-    }
-    Ok((sa, sb))
-}
-
-type Batch<'a> = (Structure<'a>, Vec<Structure<'a>>);
-
-/// The first structure and each of the others as a search pair, each cell going to the larger of its pair.
-fn search_batch<'a>(
-    first: &'a [Point],
-    first_labels: &[String],
-    structures: &'a [PyReadonlyArray2<'_, f64>],
-    labels: &[Vec<String>],
-    cells: Vec<Option<Lattice>>,
-) -> PyResult<Batch<'a>> {
-    if labels.len() != structures.len() || cells.len() != structures.len() {
-        return Err(value_error(
-            "structures, labels and cells must have the same length",
-        ));
-    }
-    let head = Structure::new(first)
-        .with_labels(first_labels)
-        .map_err(core_error)?;
-    let mut set = Vec::with_capacity(structures.len());
-    for (k, ((s, l), c)) in structures.iter().zip(labels).zip(cells).enumerate() {
-        let p = points(s)?;
-        let mut structure = Structure::new(p).with_labels(l).map_err(core_error)?;
-        if let Some(cell) = self::cell(c)? {
-            if p.len() < first.len() {
-                return Err(value_error(format!(
-                    "cells[{k}] is given for a structure smaller than the first argument, whose cell the batch would use; give the cell with the larger structure"
-                )));
-            }
-            structure = structure.with_cell(cell);
-        }
-        set.push(structure);
-    }
-    Ok((head, set))
-}
-
-#[pyfunction]
-fn check_cell(lattice: Lattice) -> PyResult<()> {
-    Cell::new(lattice).map(|_| ()).map_err(core_error)
 }
 
 #[pyclass(frozen, module = "congrust._core")]
@@ -1348,95 +832,72 @@ impl Motif {
         })
     }
 
-    #[pyo3(signature = (motif, motif_labels, structure, structure_labels, cell))]
     fn align<'py>(
         &self,
         py: Python<'py>,
-        motif: PyReadonlyArray2<'py, f64>,
-        motif_labels: Vec<String>,
-        structure: PyReadonlyArray2<'py, f64>,
-        structure_labels: Vec<String>,
-        cell: Option<Lattice>,
+        motif: In<'py>,
+        target: In<'py>,
     ) -> PyResult<SubArrays<'py>> {
-        let (motif, structure) = (points(&motif)?, points(&structure)?);
-        let (motif, structure) = search_pair(
-            (motif, &motif_labels),
-            (structure, &structure_labels),
-            self::cell(cell)?,
-        )?;
+        let (motif, target) = (
+            structure(&motif).map_err(core_error)?,
+            structure(&target).map_err(core_error)?,
+        );
         let result = py
-            .detach(|| self.method.align(&motif, &structure))
+            .detach(|| self.method.align(&motif, &target))
             .map_err(core_error)?;
         sub_arrays(py, result)
     }
 
-    #[pyo3(signature = (motif, motif_labels, structure, structure_labels, cell, max_rmsd, top_k, max_overlap))]
-    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (motif, target, max_rmsd, top_k, max_overlap))]
     fn find_all<'py>(
         &self,
         py: Python<'py>,
-        motif: PyReadonlyArray2<'py, f64>,
-        motif_labels: Vec<String>,
-        structure: PyReadonlyArray2<'py, f64>,
-        structure_labels: Vec<String>,
-        cell: Option<Lattice>,
+        motif: In<'py>,
+        target: In<'py>,
         max_rmsd: Option<f64>,
         top_k: Option<usize>,
         max_overlap: f64,
     ) -> PyResult<Vec<SubArrays<'py>>> {
-        let (motif, structure) = (points(&motif)?, points(&structure)?);
-        let (motif, structure) = search_pair(
-            (motif, &motif_labels),
-            (structure, &structure_labels),
-            self::cell(cell)?,
-        )?;
+        let (motif, target) = (
+            structure(&motif).map_err(core_error)?,
+            structure(&target).map_err(core_error)?,
+        );
         let results = py
             .detach(|| {
                 self.method
-                    .find_all_with(&motif, &structure, max_rmsd, top_k, max_overlap)
+                    .find_all_with(&motif, &target, max_rmsd, top_k, max_overlap)
             })
             .map_err(core_error)?;
         results.into_iter().map(|r| sub_arrays(py, r)).collect()
     }
 
-    #[pyo3(signature = (motif, motif_labels, structures, structures_labels, cells, threads))]
-    #[allow(clippy::too_many_arguments)]
-    fn one_to_many<'py>(
+    fn align_many<'py>(
         &self,
         py: Python<'py>,
-        motif: PyReadonlyArray2<'py, f64>,
-        motif_labels: Vec<String>,
-        structures: Vec<PyReadonlyArray2<'py, f64>>,
-        structures_labels: Vec<Vec<String>>,
-        cells: Vec<Option<Lattice>>,
+        motif: In<'py>,
+        targets: Vec<In<'py>>,
         threads: Option<usize>,
     ) -> PyResult<Vec<SubArrays<'py>>> {
-        if structures_labels.len() != structures.len() || cells.len() != structures.len() {
-            return Err(value_error(
-                "structures, labels and cells must have the same length",
-            ));
-        }
-        let motif = points(&motif)?;
-        let (motif, set) =
-            search_batch(motif, &motif_labels, &structures, &structures_labels, cells)?;
+        let motif = structure(&motif).map_err(core_error)?;
+        let targets = structures(&targets, in_structure).map_err(core_error)?;
         let opts = BatchOptions {
             threads,
             ..BatchOptions::default()
         };
         let results = py
-            .detach(|| self.method.align_many(&motif, &set, &opts))
+            .detach(|| self.method.align_many(&motif, &targets, &opts))
             .map_err(core_error)?;
         results.into_iter().map(|r| sub_arrays(py, r)).collect()
     }
 }
 
 type CommonMotion<'py> = (
-    f64,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    Bound<'py, PyArray1<f64>>,
-    bool,
-    f64,
+    (f64, f64, f64, bool, f64),
+    (
+        Bound<'py, PyArray2<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    ),
 );
 
 type CommonPairs<'py> = (
@@ -1462,32 +923,28 @@ fn common_arrays<'py>(
         return Ok(None);
     };
     let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
-    let images = match a.images() {
-        None => None,
-        Some(images) => {
-            let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
-            Some(PyArray2::from_vec2(py, &rows).map_err(value_error)?)
-        }
-    };
     Ok(Some((
         (
-            a.distance(),
-            PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-            PyArray1::from_slice(py, &a.translation()),
-            PyArray1::from_slice(py, &a.matched_centroid()),
-            a.inverted(),
-            a.tolerance(),
+            (
+                a.distance(),
+                a.rmsd(),
+                a.max_deviation(),
+                a.inverted(),
+                a.tolerance(),
+            ),
+            (
+                PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
+                PyArray1::from_slice(py, &a.translation()),
+                PyArray1::from_slice(py, &a.matched_centroid()),
+            ),
         ),
         (
             PyArray1::from_slice(py, a.pairs_a()),
             PyArray1::from_slice(py, a.pairs_b()),
             PyArray1::from_slice(py, a.unmatched_a()),
             PyArray1::from_slice(py, a.unmatched_b()),
-            images,
-            a.periodic().map(|side| match side {
-                Side::A => "a",
-                Side::B => "b",
-            }),
+            images_array(py, a.images())?,
+            a.periodic().map(side_name),
         ),
         (
             a.source().code(),
@@ -1584,49 +1041,37 @@ impl Common {
         })
     }
 
-    #[pyo3(signature = (a, a_labels, b, b_labels, cell))]
     fn align<'py>(
         &self,
         py: Python<'py>,
-        a: PyReadonlyArray2<'py, f64>,
-        a_labels: Vec<String>,
-        b: PyReadonlyArray2<'py, f64>,
-        b_labels: Vec<String>,
-        cell: Option<Lattice>,
+        a: In<'py>,
+        b: In<'py>,
     ) -> PyResult<Option<CommonArrays<'py>>> {
-        let (a, b) = (points(&a)?, points(&b)?);
-        let (a, b) = search_pair((a, &a_labels), (b, &b_labels), self::cell(cell)?)?;
+        let (a, b) = (
+            structure(&a).map_err(core_error)?,
+            structure(&b).map_err(core_error)?,
+        );
         let result = py
             .detach(|| self.method.align(&a, &b))
             .map_err(core_error)?;
         common_arrays(py, result)
     }
 
-    #[pyo3(signature = (a, a_labels, structures, structures_labels, cells, threads))]
-    #[allow(clippy::too_many_arguments)]
-    fn one_to_many<'py>(
+    fn align_many<'py>(
         &self,
         py: Python<'py>,
-        a: PyReadonlyArray2<'py, f64>,
-        a_labels: Vec<String>,
-        structures: Vec<PyReadonlyArray2<'py, f64>>,
-        structures_labels: Vec<Vec<String>>,
-        cells: Vec<Option<Lattice>>,
+        a: In<'py>,
+        targets: Vec<In<'py>>,
         threads: Option<usize>,
     ) -> PyResult<Vec<Option<CommonArrays<'py>>>> {
-        if structures_labels.len() != structures.len() || cells.len() != structures.len() {
-            return Err(value_error(
-                "structures, labels and cells must have the same length",
-            ));
-        }
-        let a = points(&a)?;
-        let (a, set) = search_batch(a, &a_labels, &structures, &structures_labels, cells)?;
+        let a = structure(&a).map_err(core_error)?;
+        let targets = structures(&targets, in_structure).map_err(core_error)?;
         let opts = BatchOptions {
             threads,
             ..BatchOptions::default()
         };
         let results = py
-            .detach(|| self.method.align_many(&a, &set, &opts))
+            .detach(|| self.method.align_many(&a, &targets, &opts))
             .map_err(core_error)?;
         results.into_iter().map(|r| common_arrays(py, r)).collect()
     }
@@ -1753,18 +1198,15 @@ fn rotations_to_euler<'py>(
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add_function(wrap_pyfunction!(align, m)?)?;
     m.add_function(wrap_pyfunction!(kabsch_fit, m)?)?;
     m.add_function(wrap_pyfunction!(assign, m)?)?;
-    m.add_function(wrap_pyfunction!(check_cell, m)?)?;
-    m.add_function(wrap_pyfunction!(one_to_many, m)?)?;
-    m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
-    m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(inverse, m)?)?;
     m.add_function(wrap_pyfunction!(real_wigner_d, m)?)?;
     m.add_function(wrap_pyfunction!(complex_wigner_d, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_l, m)?)?;
     m.add_function(wrap_pyfunction!(euler_to_rotations, m)?)?;
     m.add_function(wrap_pyfunction!(rotations_to_euler, m)?)?;
+    m.add_class::<Iterative>()?;
     m.add_class::<Spherical>()?;
     m.add_class::<Frame>()?;
     m.add_class::<BranchBound>()?;

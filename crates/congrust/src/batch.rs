@@ -9,12 +9,14 @@ use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::{Alignment, Error, Permutation, Point, Result, Source};
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-pub struct StructureSet<'a> {
+pub(crate) struct StructureSet<'a> {
     pub coords: &'a [Point],
     pub n_atoms: usize,
 }
 
+#[cfg(test)]
 impl<'a> StructureSet<'a> {
     pub fn new(coords: &'a [Point], n_atoms: usize) -> Result<Self> {
         if n_atoms == 0 {
@@ -33,17 +35,13 @@ impl<'a> StructureSet<'a> {
         self.coords.len() / self.n_atoms
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.coords.is_empty()
-    }
-
     pub fn get(&self, i: usize) -> &'a [Point] {
         &self.coords[i * self.n_atoms..(i + 1) * self.n_atoms]
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Output {
+pub(crate) enum Output {
     Full,
     DistancesOnly,
 }
@@ -71,29 +69,120 @@ impl BatchOptions {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "raw::AlignmentsData"))]
 pub struct Alignments {
-    pub shape: (usize, usize),
-    pub n_atoms: usize,
-    pub distance: Vec<f64>,
+    pub(crate) shape: (usize, usize),
+    pub(crate) n_atoms: usize,
+    pub(crate) distance: Vec<f64>,
     /// `distance / sqrt(n_atoms)` per cell, filled in every output mode.
-    pub rmsd: Vec<f64>,
+    pub(crate) rmsd: Vec<f64>,
     /// The largest single-atom deviation per cell, filled in every output mode.
-    pub max_deviation: Vec<f64>,
-    pub rotation: Vec<[[f64; 3]; 3]>,
-    pub translation: Vec<Point>,
-    pub inverted: Vec<bool>,
-    pub permutation: Vec<u32>,
+    pub(crate) max_deviation: Vec<f64>,
+    pub(crate) rotation: Vec<[[f64; 3]; 3]>,
+    pub(crate) translation: Vec<Point>,
+    pub(crate) inverted: Vec<bool>,
+    pub(crate) permutation: Vec<u32>,
     /// The `Source` of each cell, filled in every output mode.
-    pub sources: Vec<Source>,
-    /// The proven lower bound on each cell's distance; NaN where the method computes none (the diagonal of `all_pairs` is an exact 0). Filled in every output mode.
+    pub(crate) sources: Vec<Source>,
+    /// The proven lower bound on each cell's distance; NaN where the method computes none (the diagonal of `pairwise` is an exact 0). Filled in every output mode.
     #[cfg_attr(feature = "serde", serde(with = "crate::alignment::nan_as_none"))]
-    pub lower_bound: Vec<f64>,
-    /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
-    pub certified: Vec<bool>,
+    pub(crate) lower_bound: Vec<f64>,
+    /// Whether each cell's distance is certified against its lower bound; the diagonal of `pairwise` is always certified.
+    pub(crate) certified: Vec<bool>,
     /// The cell of periodic results.
-    pub cell: Option<Cell>,
+    pub(crate) cell: Option<Cell>,
     /// The class name of the method behind each cell, the winning member for a `BestOf`; filled in every output mode.
     pub(crate) methods: Vec<Method>,
+}
+
+#[cfg(feature = "serde")]
+mod raw {
+    use super::{Alignments, Method};
+    use crate::blocks::cell::Cell;
+    use crate::{Point, Source};
+
+    /// The serialised form of [`Alignments`]; deserialising checks every length against `shape` and `n_atoms` so that no accessor can index out of range.
+    #[derive(serde::Deserialize)]
+    pub(super) struct AlignmentsData {
+        shape: (usize, usize),
+        n_atoms: usize,
+        distance: Vec<f64>,
+        rmsd: Vec<f64>,
+        max_deviation: Vec<f64>,
+        rotation: Vec<[[f64; 3]; 3]>,
+        translation: Vec<Point>,
+        inverted: Vec<bool>,
+        permutation: Vec<u32>,
+        sources: Vec<Source>,
+        #[serde(with = "crate::alignment::nan_as_none")]
+        lower_bound: Vec<f64>,
+        certified: Vec<bool>,
+        cell: Option<Cell>,
+        methods: Vec<Method>,
+    }
+
+    impl TryFrom<AlignmentsData> for Alignments {
+        type Error = String;
+
+        fn try_from(d: AlignmentsData) -> Result<Self, String> {
+            let cells = d.shape.0.checked_mul(d.shape.1).ok_or("shape overflows")?;
+            for (name, len) in [
+                ("distance", d.distance.len()),
+                ("rmsd", d.rmsd.len()),
+                ("max_deviation", d.max_deviation.len()),
+                ("sources", d.sources.len()),
+                ("lower_bound", d.lower_bound.len()),
+                ("certified", d.certified.len()),
+                ("methods", d.methods.len()),
+            ] {
+                if len != cells {
+                    return Err(format!(
+                        "{name} has {len} entries for shape {:?} ({cells} cells)",
+                        d.shape
+                    ));
+                }
+            }
+            let atoms = cells.checked_mul(d.n_atoms).ok_or("n_atoms overflows")?;
+            let full = [
+                d.rotation.len() == cells,
+                d.translation.len() == cells,
+                d.inverted.len() == cells,
+                d.permutation.len() == atoms,
+            ];
+            let distances_only = d.rotation.is_empty()
+                && d.translation.is_empty()
+                && d.inverted.is_empty()
+                && d.permutation.is_empty();
+            if !(full.iter().all(|&ok| ok) || distances_only) {
+                return Err(format!(
+                    "rotation, translation, inverted and permutation must all be empty or have {cells} cells of {} atoms",
+                    d.n_atoms
+                ));
+            }
+            if let Some(&p) = d.permutation.iter().find(|&&p| p as usize >= d.n_atoms) {
+                return Err(format!(
+                    "permutation index {p} is out of range for {} atoms",
+                    d.n_atoms
+                ));
+            }
+            Ok(Alignments {
+                shape: d.shape,
+                n_atoms: d.n_atoms,
+                distance: d.distance,
+                rmsd: d.rmsd,
+                max_deviation: d.max_deviation,
+                rotation: d.rotation,
+                translation: d.translation,
+                inverted: d.inverted,
+                permutation: d.permutation,
+                sources: d.sources,
+                lower_bound: d.lower_bound,
+                certified: d.certified,
+                cell: d.cell,
+                methods: d.methods,
+            })
+        }
+    }
 }
 
 pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -342,8 +431,8 @@ impl Slot<'_> {
         *self.certified = a.certified;
     }
 
-    fn write_identity(self, method: &'static str) {
-        *self.method = Method::from_name(method);
+    fn write_identity(self, method: Method) {
+        *self.method = method;
         *self.distance = 0.0;
         *self.rmsd = 0.0;
         *self.max_deviation = 0.0;
@@ -563,6 +652,7 @@ impl Drop for PooledThreads {
     }
 }
 
+#[cfg(test)]
 fn check_set<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<()> {
     let expected = m.groups().n_atoms();
     if set.n_atoms != expected {
@@ -574,6 +664,7 @@ fn check_set<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn prepare_all<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>> {
     prepare_with(m, set.len(), |i| set.get(i)).map_err(|(_, e)| e)
 }
@@ -620,7 +711,8 @@ pub(crate) fn run_grid<A: GroupAligner>(
     Ok(result)
 }
 
-pub fn one_to_many<A: GroupAligner>(
+#[cfg(test)]
+pub(crate) fn one_to_many<A: GroupAligner>(
     m: &A,
     reference: &[Point],
     targets: &StructureSet,
@@ -635,7 +727,8 @@ pub fn one_to_many<A: GroupAligner>(
     })?
 }
 
-pub fn many_to_many<A: GroupAligner>(
+#[cfg(test)]
+pub(crate) fn many_to_many<A: GroupAligner>(
     m: &A,
     references: &StructureSet,
     targets: &StructureSet,
@@ -651,7 +744,8 @@ pub fn many_to_many<A: GroupAligner>(
     })?
 }
 
-pub fn all_pairs<A: GroupAligner>(
+#[cfg(test)]
+pub(crate) fn all_pairs<A: GroupAligner>(
     m: &A,
     set: &StructureSet,
     out: Output,
@@ -715,7 +809,7 @@ pub(crate) fn run_pairs<A: GroupAligner>(
         |cell, _, slot| {
             let (i, j) = (cell / n, cell % n);
             match i.cmp(&j) {
-                std::cmp::Ordering::Equal => slot.write_identity(m.method_name()),
+                std::cmp::Ordering::Equal => slot.write_identity(m.producer()),
                 std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
                 std::cmp::Ordering::Greater => {
                     let k = tri_index(j, i);

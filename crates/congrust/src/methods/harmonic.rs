@@ -1,4 +1,5 @@
 use crate::aligner::GroupAligner;
+use crate::alignment::Method;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::radial::{self, panel_count, Projection, Rule};
@@ -139,8 +140,8 @@ impl GroupAligner for HarmonicAlign {
     type Prepared = HarmonicPrepared;
     type Workspace = HarmonicWorkspace;
 
-    fn method_name(&self) -> &'static str {
-        "HarmonicAlign"
+    fn producer(&self) -> Method {
+        Method::HarmonicAlign
     }
 
     fn groups(&self) -> &Groups {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import operator
 import sys
 from collections.abc import Sequence
@@ -11,30 +12,29 @@ import numpy as np
 from . import _core
 from ._errors import Error
 from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch
-from ._structure import Structure
+from ._structure import Structure, _is_atoms, as_structure
 
 __all__ = [
     "Alignment",
     "Alignments",
-    "BatchAlignment",
     "BestOf",
     "BranchBoundAlign",
-    "CommonAlignment",
     "CommonMatch",
     "CommonSearch",
+    "Error",
     "FrameAlign",
     "IterativeAlign",
     "MotifMatch",
     "MotifSearch",
     "PeriodicAlign",
-    "Error",
     "SOURCES",
     "SphericalAlign",
     "Structure",
-    "SubAlignment",
-    "groups_from_labels",
+    "align",
+    "align_many",
     "kabsch",
     "linear_assignment",
+    "pairwise",
     "rotation",
 ]
 
@@ -42,417 +42,169 @@ __version__ = _core.__version__
 
 _MAX_COST = 1e150
 
-_FALLBACK = FALLBACK
-
-
-def _points(x, name, *, ndim=2):
-    try:
-        a = np.ascontiguousarray(x, dtype=np.float64)
-    except TypeError as e:
-        raise ValueError(f"{name} must be a numeric array: {e}") from None
-    if a.ndim != ndim or a.shape[-1] != 3:
-        shape = "(n, 3)" if ndim == 2 else "(m, n, 3)"
-        raise ValueError(f"{name} must have shape {shape}, got {a.shape}")
-    no_structures = ndim == 3 and a.shape[0] == 0 and a.shape[1] > 0
-    if a.size == 0 and not no_structures:
-        raise ValueError(f"{name} is empty")
-    if not np.isfinite(a).all():
-        raise ValueError(f"{name} contains NaN or infinity")
-    return a
-
 
 def _threads(threads):
     return None if threads is None else _count(threads, "threads", 1)
 
 
-def _groups(groups):
-    if groups is None:
-        return None
-    if isinstance(groups, (str, bytes)):
-        raise ValueError("groups must be a sequence of index sequences, not a string")
+def _finite_points(a, name):
+    if a.ndim != 2 or a.shape[1] != 3 or a.shape[0] == 0:
+        raise Error(f"{name} must have shape (n, 3) with n > 0, got {a.shape}")
+    if not np.isfinite(a).all():
+        raise Error(f"{name} contains NaN or infinity")
+    return a
+
+
+def _pack(x, name):
+    """The raw form of one structure input that the extension reads."""
+    if isinstance(x, np.ndarray) and x.dtype == np.float64:
+        return (np.ascontiguousarray(_finite_points(x, name)), None, None, None)
+    s = as_structure(x, name)
+    return (
+        np.ascontiguousarray(s.positions),
+        None if s.labels is None else s.labels.tolist(),
+        None if s.weights is None else np.ascontiguousarray(s.weights),
+        None if s.cell is None else s.cell.tolist(),
+    )
+
+
+def _stack(items, name):
     try:
-        members_list = list(groups)
+        a = np.ascontiguousarray(items, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array: {e}") from None
+    if a.ndim != 3 or a.shape[2] != 3 or (a.shape[0] and a.shape[1] == 0):
+        raise Error(f"{name} must be an (m, n, 3) array, got shape {a.shape}")
+    bad = np.flatnonzero(~np.isfinite(a).all(axis=(1, 2)))
+    if bad.size:
+        raise Error(f"{name}[{bad[0]}] contains NaN or infinity")
+    return [(a[i], None, None, None) for i in range(len(a))]
+
+
+def _pack_many(items, name):
+    """The raw forms of a sequence of structure inputs or of an (m, n, 3) array."""
+    if isinstance(items, np.ndarray):
+        return _stack(items, name)
+    if isinstance(items, (str, bytes)):
+        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array")
+    try:
+        items = list(items)
     except TypeError:
-        raise ValueError(f"groups must be a sequence of index sequences, got {groups!r}") from None
-    if not members_list:
-        raise ValueError("groups must not be empty")
-    out = []
-    for g, members in enumerate(members_list):
+        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array") from None
+    if items and not any(isinstance(i, Structure) or _is_atoms(i) for i in items):
         try:
-            a = np.asarray(members)
+            return _stack(np.asarray(items, dtype=np.float64), name)
         except (TypeError, ValueError):
-            raise ValueError(f"group {g} must be a 1-D sequence of integer indices") from None
-        if a.ndim != 1 or (a.size and a.dtype.kind not in "iu"):
-            raise ValueError(f"group {g} must be a 1-D sequence of integer indices")
-        if a.size == 0:
-            raise ValueError(f"group {g} is empty")
-        if a.min() < 0 or a.max() > np.iinfo(np.uint32).max:
-            raise ValueError(f"group {g} contains an index out of range")
-        out.append(a.astype(np.int64).tolist())
-    n = sum(len(g) for g in out)
-    seen = np.zeros(n, dtype=bool)
-    for members in out:
-        for i in members:
-            if i >= n:
-                raise ValueError(
-                    f"groups must contain each index 0 to {n - 1} exactly once; "
-                    f"index {i} is out of range"
-                )
-            if seen[i]:
-                raise ValueError(
-                    f"groups must contain each index 0 to {n - 1} exactly once; "
-                    f"index {i} appears twice"
-                )
-            seen[i] = True
-    return out
+            pass
+    return [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
 
 
-def _apply_periodic(method, rotation, translation, inverted, permutation, target):
-    return method._core.apply(
-        np.ascontiguousarray(rotation, dtype=np.float64), np.asarray(translation).tolist(),
-        bool(inverted), np.asarray(permutation, dtype=np.int64).tolist(), target,
+def _has_cell(x) -> bool:
+    if isinstance(x, Structure):
+        return x.cell is not None
+    return _is_atoms(x) and bool(np.asarray(x.get_pbc()).all())
+
+
+def _alignment(raw) -> Alignment:
+    ((distance, rmsd, max_deviation, inverted, source, rank, lower_bound, certified),
+     (rotation, translation, permutation), method, cell) = raw
+    return Alignment(
+        distance, rmsd, max_deviation, rotation, translation, inverted, permutation,
+        SOURCES[source], rank, lower_bound, certified, method, cell,
     )
 
 
-def _apply(rotation, translation, inverted, permutation, target):
-    picked = np.take_along_axis(target, permutation[..., None], axis=-2)
-    sign = np.where(inverted, -1.0, 1.0)[..., None, None]
-    return sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
-
-
-class _LegacyAlignment:
-    """Result of aligning one target onto one reference.
-
-    ``aligned[i] = s * rotation @ target[permutation[i]] + translation``, with ``s = -1`` if
-    ``inverted`` else ``1``. ``distance`` is the Euclidean norm of the per-atom deviations from the
-    reference, ``rmsd = distance / sqrt(n_atoms)`` and ``max_deviation`` the largest single-atom
-    deviation (minimum image for periodic results).
-
-    ``source`` names where the winning start came from (one of ``SOURCES``) and
-    ``source_rank`` is its rank among the candidates of that kind, or -1 when not applicable.
-
-    ``lower_bound`` is a proven lower bound on the best distance (the Euclidean norm, like
-    ``distance``) and ``certified`` says it is within the method's tolerance of ``distance``, so
-    ``distance`` is the global minimum up to that tolerance. Only `BranchBoundAlign`,
-    `PeriodicAlign` with `method="branch_bound"` (and `BestOf` containing them) prove bounds; for
-    every other method ``lower_bound`` is ``None`` and ``certified`` is ``False``.
-
-    Results of `PeriodicAlign` are periodic: ``aligned = wrap(s * rotation @ target + translation)[permutation]``
-    (no centring, wrapped into the cell) and are compared with the reference by minimum image.
-    Their `apply` uses that convention and the cell of the method that made them.
-    """
-
-    __slots__ = (
-        "distance", "rotation", "translation", "inverted", "permutation", "source", "source_rank",
-        "lower_bound", "certified", "rmsd", "max_deviation", "_periodic",
+def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
+    (distance, rmsd, max_deviation, source, lower_bound, certified, codes), full, table, cell = raw
+    method = np.array(table, dtype=str)[codes].reshape(shape) if len(codes) else np.empty(shape, dtype=str)
+    common = dict(
+        distance=distance.reshape(shape), rmsd=rmsd.reshape(shape),
+        max_deviation=max_deviation.reshape(shape), source=source.reshape(shape),
+        lower_bound=lower_bound.reshape(shape), certified=certified.reshape(shape),
+        method=method, cell=cell,
     )
-
-    def __init__(self, distance, rotation, translation, inverted, permutation,
-                 source="identity", source_rank=-1, lower_bound=None, certified=False,
-                 rmsd=None, max_deviation=None, _periodic=None):
-        self.distance = distance
-        self.rotation = rotation
-        self.translation = translation
-        self.inverted = inverted
-        self.permutation = permutation
-        self.source = source
-        self.source_rank = source_rank
-        self.lower_bound = lower_bound
-        self.certified = certified
-        self.rmsd = distance / np.sqrt(len(permutation)) if rmsd is None else rmsd
-        self.max_deviation = np.nan if max_deviation is None else max_deviation
-        self._periodic = _periodic
-
-    @property
-    def periodic(self) -> bool:
-        return self._periodic is not None
-
-    @property
-    def cell(self):
-        """The cell of a periodic result (a (3, 3) array), otherwise ``None``."""
-        return None if self._periodic is None else self._periodic.cell
-
-    def apply(self, target) -> np.ndarray:
-        target = _points(target, "target")
-        if len(target) != len(self.permutation):
-            raise ValueError(
-                f"target has {len(target)} atoms, expected {len(self.permutation)}"
-            )
-        if self._periodic is not None:
-            return _apply_periodic(
-                self._periodic, self.rotation, self.translation, self.inverted,
-                self.permutation, target,
-            )
-        return _apply(self.rotation, self.translation, self.inverted, self.permutation, target)
-
-    def __repr__(self):
-        return f"Alignment(distance={self.distance:.6g}, inverted={self.inverted})"
-
-
-class BatchAlignment:
-    """Results of aligning many targets onto many references.
-
-    Arrays have leading shape ``(A, B)`` (references by targets), or ``(B,)`` for
-    ``one_to_many``. Everything but ``distance``, ``rmsd``, ``max_deviation`` and ``source`` is
-    ``None`` for distance-only runs. ``source`` is a uint8 array of the winning start's code (indices into ``SOURCES``).
-
-    ``lower_bound`` is a float array of proven lower bounds on the best distances and
-    ``certified`` a bool array saying which cells are within the method's tolerance of their
-    bound, as for `Alignment`. ``lower_bound`` is NaN, and ``certified`` False, in every cell
-    where no bound is proven (every method except `BranchBoundAlign`, `PeriodicAlign` with
-    ``method="branch_bound"`` and `BestOf` containing them,
-    and cells where a `BestOf` ignores the bound, see there), exactly where `align` returns a
-    ``lower_bound`` of ``None``. The diagonal of `all_pairs` (a structure against itself) is
-    certified for every method, with a lower bound of 0. ``lower_bound`` and ``certified`` are
-    filled in ``distances_only`` runs too.
-
-    Results of `PeriodicAlign` are periodic: ``aligned = wrap(s * rotation @ target + translation)[permutation]``
-    (no centring, wrapped into the cell), compared with the reference by minimum image, and `apply`
-    uses that convention and the cell of the method that made them.
-    """
-
-    __slots__ = (
-        "distance", "rotation", "translation", "inverted", "permutation", "source",
-        "lower_bound", "certified", "rmsd", "max_deviation", "_periodic",
-    )
-
-    def __init__(self, distance, rotation, translation, inverted, permutation, source,
-                 lower_bound=None, certified=None, rmsd=None, max_deviation=None,
-                 _periodic=None):
-        self.distance = distance
-        self.rotation = rotation
-        self.translation = translation
-        self.inverted = inverted
-        self.permutation = permutation
-        self.source = source
-        self.lower_bound = lower_bound
-        self.certified = certified
-        self.rmsd = rmsd
-        self.max_deviation = max_deviation
-        self._periodic = _periodic
-
-    @property
-    def periodic(self) -> bool:
-        return self._periodic is not None
-
-    @property
-    def cell(self):
-        """The cell of periodic results (a (3, 3) array), otherwise ``None``."""
-        return None if self._periodic is None else self._periodic.cell
-
-    @property
-    def fallbacks(self) -> int:
-        """Number of pairs whose winning start was a fallback."""
-        return int(np.count_nonzero(self.source == _FALLBACK))
-
-    def apply(self, targets) -> np.ndarray:
-        if self.permutation is None:
-            raise ValueError("apply needs a full result, not distances_only")
-        targets = _points(targets, "targets", ndim=3)
-        n_targets = self.distance.shape[-1]
-        if targets.shape[0] != n_targets or targets.shape[1] != self.permutation.shape[-1]:
-            raise ValueError(
-                f"targets must have shape ({n_targets}, {self.permutation.shape[-1]}, 3), "
-                f"got {targets.shape}"
-            )
-        squeezed = self.distance.ndim == 1
-        if self._periodic is not None:
-            n_atoms = self.permutation.shape[-1]
-            flat = [
-                _apply_periodic(
-                    self._periodic, self.rotation.reshape(-1, 3, 3)[k],
-                    self.translation.reshape(-1, 3)[k], self.inverted.reshape(-1)[k],
-                    self.permutation.reshape(-1, n_atoms)[k], targets[k % n_targets],
-                )
-                for k in range(self.distance.size)
-            ]
-            return np.array(flat).reshape(*self.distance.shape, n_atoms, 3)
-        parts = (self.rotation, self.translation, self.inverted, self.permutation)
-        if squeezed:
-            parts = tuple(p[None] for p in parts)
-        out = _apply(*parts, targets[None])
-        return out[0] if squeezed else out
-
-    def __repr__(self):
-        return f"BatchAlignment(shape={self.distance.shape})"
-
-
-def _alignment(raw, periodic=None) -> _LegacyAlignment:
-    distance, rotation, translation, inverted, permutation, source, source_rank = raw[:7]
-    lower_bound, certified, rmsd, max_deviation = raw[7:]
-    return _LegacyAlignment(
-        distance, rotation, translation, inverted, permutation.view(np.int32),
-        SOURCES[source], source_rank, lower_bound, certified, rmsd, max_deviation, periodic,
+    if full is None:
+        if distances_only:
+            return Alignments(inverted=None, **common)
+        full = (np.empty(0), np.empty(0), np.empty(0, bool), np.empty(0, np.uint32), np.empty(0, np.int32))
+    rotation, translation, inverted, permutation, rank = full
+    return Alignments(
+        inverted=inverted.reshape(shape), rotation=rotation.reshape(*shape, 3, 3),
+        translation=translation.reshape(*shape, 3), permutation=permutation.reshape(*shape, n_atoms),
+        source_rank=rank.reshape(shape), **common,
     )
 
 
-def _batch(raw, shape, n_atoms, periodic=None) -> BatchAlignment:
-    (distance, rotation, translation, inverted, permutation, source, lower_bound, certified,
-     rmsd, max_deviation) = raw
-    rmsd = rmsd.reshape(shape)
-    max_deviation = max_deviation.reshape(shape)
-    source = source.reshape(shape)
-    certified = certified.reshape(shape)
-    lower_bound = lower_bound.reshape(shape)
-    if rotation is None:
-        return BatchAlignment(
-            distance.reshape(shape), None, None, None, None, source, lower_bound, certified,
-            rmsd, max_deviation, periodic,
-        )
-    return BatchAlignment(
-        distance.reshape(shape),
-        rotation.reshape(*shape, 3, 3),
-        translation.reshape(*shape, 3),
-        inverted.reshape(shape),
-        permutation.view(np.int32).reshape(*shape, n_atoms),
-        source,
-        lower_bound,
-        certified,
-        rmsd,
-        max_deviation,
-        periodic,
-    )
+class _Aligner:
+    """The three verbs shared by the alignment methods."""
 
+    def align(self, reference, target) -> Alignment:
+        """Align `target` onto `reference`; each is a `Structure`, an (n, 3) array or an `ase.Atoms`.
 
-class _Method:
-    """Input checking and result wrapping shared by the alignment methods."""
-
-    _periodic = None
-
-    def _call(self, name, arrays, n_atoms, threads, distances_only):
-        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
-        return getattr(self._core, name)(*arrays, *extra)
-
-    def align(self, reference, target) -> _LegacyAlignment:
-        """Align ``target`` onto ``reference``.
-
-        Arrays are read without holding the GIL, so they must not be modified from another
-        thread while the call runs.
+        Atoms pair only within equal labels. Arrays are read without holding the GIL, so they
+        must not be modified from another thread while the call runs.
         """
-        reference = _points(reference, "reference")
-        target = _points(target, "target")
-        if reference.shape != target.shape:
-            raise ValueError(
-                f"reference has shape {reference.shape} but target has shape {target.shape}"
-            )
         return _alignment(
-            self._call("align", (reference, target), None, None, None), self._periodic
+            self._core.align(_pack(reference, "reference"), _pack(target, "target"))
         )
 
-    def one_to_many(self, reference, targets, threads=None, distances_only=False) -> BatchAlignment:
-        """Align every structure in ``targets`` (shape ``(B, n, 3)``) onto ``reference``.
+    def align_many(self, reference, targets, threads=None, distances_only=False) -> Alignments:
+        """Align every structure of `targets` onto `reference`, giving results of shape `(len(targets),)`.
 
-        Arrays are read without holding the GIL, so they must not be modified from another
-        thread while the call runs. Zero targets give empty results.
+        `targets` is a sequence of structure inputs or an (m, n, 3) array. Structures of the same
+        composition may list their atoms in different orders; `permutation` indexes each
+        caller's arrays. Results do not depend on `threads`. `distances_only=True` keeps only the
+        distances, metrics, sources and certificates (a full result adds about
+        `12 * 8 + 4 * n_atoms` bytes per pair). An invalid target raises `Error` naming its index.
+        Arrays are read without holding the GIL, so they must not be modified from another thread
+        while the call runs. Zero targets give empty results.
         """
-        reference = _points(reference, "reference")
-        targets = _points(targets, "targets", ndim=3)
-        n_atoms = len(reference)
-        if targets.shape[1] != n_atoms:
-            raise ValueError(f"targets have {targets.shape[1]} atoms, reference has {n_atoms}")
-        raw = self._call(
-            "one_to_many", (reference, targets.reshape(-1, 3)), n_atoms,
-            _threads(threads), bool(distances_only),
+        packed = _pack(reference, "reference")
+        raw = self._core.align_many(
+            packed, _pack_many(targets, "targets"), _threads(threads), bool(distances_only)
         )
-        return _batch(raw, (len(targets),), n_atoms, self._periodic)
+        shape = (len(raw[0][0]),)
+        return _alignments(raw, shape, len(packed[0]), distances_only)
 
-    def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
-        """Align every structure in ``targets`` onto every structure in ``references``.
+    def pairwise(self, structures, others=None, threads=None, distances_only=False) -> Alignments:
+        """Align structures against each other.
 
-        Arrays are read without holding the GIL, so they must not be modified from another
-        thread while the call runs. Zero references or targets give empty results.
+        Without `others` the result has shape `(n, n)`, cell `(i, j)` aligning structure `j` onto
+        structure `i`, with an exact zero on the diagonal; each pair is aligned once for
+        symmetric methods, and for `FrameAlign` (and a `BestOf` containing one) both directions
+        are aligned and the lower distance kept, which costs twice as much. With `others` the
+        shape is `(len(structures), len(others))` and cell `(i, j)` aligns `others[j]` onto
+        `structures[i]`. The first structure sets the label layout of the call. An invalid
+        structure raises `Error` naming its index (`others[j]` for the second set). Other
+        arguments are as in `align_many`.
         """
-        references = _points(references, "references", ndim=3)
-        targets = _points(targets, "targets", ndim=3)
-        n_atoms = references.shape[1]
-        if targets.shape[1] != n_atoms:
-            raise ValueError(f"targets have {targets.shape[1]} atoms, references have {n_atoms}")
-        raw = self._call(
-            "many_to_many", (references.reshape(-1, 3), targets.reshape(-1, 3)), n_atoms,
-            _threads(threads), bool(distances_only),
-        )
-        return _batch(raw, (len(references), len(targets)), n_atoms, self._periodic)
-
-    def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
-        """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
-
-        The result is symmetric: each pair is aligned once and the other triangle is its
-        transpose. For methods that are not symmetric (`FrameAlign`, and `BestOf` containing
-        one) both directions of every pair are aligned and the lower distance is kept, so
-        `all_pairs` can be lower than the corresponding `many_to_many` cells and costs twice
-        as much.
-
-        Arrays are read without holding the GIL, so they must not be modified from another
-        thread while the call runs. Zero structures give empty results.
-        """
-        structures = _points(structures, "structures", ndim=3)
-        n = len(structures)
-        raw = self._call(
-            "all_pairs", (structures.reshape(-1, 3),), structures.shape[1],
-            _threads(threads), bool(distances_only),
-        )
-        return _batch(raw, (n, n), structures.shape[1], self._periodic)
+        rows = _pack_many(structures, "structures")
+        columns = None if others is None else _pack_many(others, "others")
+        raw = self._core.pairwise(rows, columns, _threads(threads), bool(distances_only))
+        n = len(rows)
+        shape = (n, n if columns is None else len(columns))
+        return _alignments(raw, shape, len(rows[0][0]) if rows else 0, distances_only)
 
 
-def _count(value, name, minimum):
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be an integer, got {value!r}")
-    try:
-        n = operator.index(value)
-    except TypeError:
-        raise ValueError(f"{name} must be an integer, got {value!r}") from None
-    if n < minimum:
-        raise ValueError(f"{name} must be at least {minimum}, got {n}")
-    if n > sys.maxsize:
-        raise ValueError(f"{name} must be at most {sys.maxsize}, got {n}")
-    return n
-
-
-def _work(value):
-    if value is None:
-        return None
-    if isinstance(value, (float, np.floating)):
-        if not (np.isfinite(value) and float(value).is_integer()):
-            raise ValueError(f"max_work must be an integer, got {value!r}")
-        value = int(value)
-    return _count(value, "max_work", 1)
-
-
-class IterativeAlign(_Method):
+class IterativeAlign(_Aligner):
     """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
 
-    `groups` is a list of index sequences; atoms are only matched within a group. The same
-    index groups apply to both structures, so each group names the same atoms (for example
-    one element) in the reference and in the target. They must contain each index
-    `0..n-1` exactly once. With `None` all atoms form one group sized to each input.
-    `invert` also tries mirror images; `max_iter` is the maximum number of rounds of
-    alternating assignment and rotation fits per start. Settings are fixed at construction.
+    Atoms are only matched within equal labels of the structures. `invert` also tries mirror
+    images; `max_iter` is the maximum number of rounds of alternating assignment and rotation
+    fits per start. Settings are fixed at construction.
     """
 
-    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = False, max_iter: int = 50):
-        self._groups = _groups(groups)
-        self._invert = bool(invert)
-        self._max_iter = _count(max_iter, "max_iter", 1)
+    def __init__(self, invert: bool = False, max_iter: int = 50):
+        self._core = _core.Iterative(bool(invert), _count(max_iter, "max_iter", 1))
 
     def __reduce__(self):
-        return (IterativeAlign, (self.groups, self.invert, self.max_iter))
+        return (IterativeAlign, (self.invert, self.max_iter))
 
-    groups = property(
-        lambda self: None if self._groups is None else [list(g) for g in self._groups]
-    )
-    invert = property(lambda self: self._invert)
-    max_iter = property(lambda self: self._max_iter)
-
-    def _call(self, name, arrays, n_atoms, threads, distances_only):
-        extra = () if n_atoms is None else (n_atoms,)
-        tail = () if threads is None and distances_only is None else (threads, distances_only)
-        return getattr(_core, name)(
-            *arrays, *extra, self._groups, self._invert, self._max_iter, *tail
-        )
+    invert = property(lambda self: self._core.invert)
+    max_iter = property(lambda self: self._core.max_iter)
 
 
-class SphericalAlign(_Method):
+class SphericalAlign(_Aligner):
     """Global alignment by Gaussian overlap over a grid of rotations, with every peak refined.
 
     `scale` is the absolute Gaussian width sigma (positive), in the length units of the
@@ -461,35 +213,30 @@ class SphericalAlign(_Method):
     `n_peaks` is the number of grid peaks used as starting rotations for permutational
     refinement (alternating assignment and Kabsch fits); `n_refine_peaks` is how many of
     the best peaks first get a local refinement off the grid by quasi-Newton (BFGS) steps on the
-    overlap (0 to `n_peaks`; 0 turns it off). `groups`
-    restricts matching as in `IterativeAlign`; with `None` all atoms form one group sized
-    to each input. The rotation grid is built once at construction and shared by all atom
-    counts. Settings are fixed at construction.
+    overlap (0 to `n_peaks`; 0 turns it off). Atoms pair only within equal labels of the structures. The rotation grid is built once
+    at construction and shared by all structures. Settings are fixed at construction.
 
     If the grid has no peak the method falls back to an identity start, reported as source
-    `fallback`; with `strict=True` it raises `ValueError` instead.
+    `fallback`; with `strict=True` it raises `Error` instead.
     """
 
-    def __init__(self, scale: float = 0.8, lmax: int = 10,
-                 groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = False, n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
+    def __init__(self, scale: float = 0.8, lmax: int = 10, invert: bool = False,
+                 n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Spherical(
-            _real(scale, "scale"), _count(lmax, "lmax", 0), _groups(groups), bool(invert),
-            _count(n_peaks, "n_peaks", 1),
-            _count(n_refine_peaks, "n_refine_peaks", 0), _count(max_iter, "max_iter", 1),
-            bool(strict),
+            _real(scale, "scale"), _count(lmax, "lmax", 0), bool(invert),
+            _count(n_peaks, "n_peaks", 1), _count(n_refine_peaks, "n_refine_peaks", 0),
+            _count(max_iter, "max_iter", 1), bool(strict),
         )
 
     def __reduce__(self):
         return (SphericalAlign, (
-            self.scale, self.lmax, self.groups, self.invert,
-            self.n_peaks, self.n_refine_peaks, self.max_iter, self.strict,
+            self.scale, self.lmax, self.invert, self.n_peaks, self.n_refine_peaks,
+            self.max_iter, self.strict,
         ))
 
     scale = property(lambda self: self._core.scale)
     lmax = property(lambda self: self._core.lmax)
-    groups = property(lambda self: self._core.groups)
     invert = property(lambda self: self._core.invert)
     n_peaks = property(lambda self: self._core.n_peaks)
     n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
@@ -497,14 +244,14 @@ class SphericalAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
-class FrameAlign(_Method):
+class FrameAlign(_Aligner):
     """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
 
     Reference frames come from ordered non-collinear pairs among the `k_ref` atoms nearest the
     reference centroid. Target atom pairs within `cutoff_factor` times the largest reference
     basis radius of the target centroid, matching in group, give candidate rotations (and
     mirrored ones when `invert`); the best `n_frames` by Hausdorff distance of a greedy
-    group-wise assignment are refined. `groups` restricts matching as in `IterativeAlign`.
+    label-wise assignment are refined.
     Settings are fixed at construction.
 
     For each ordered reference pair only the 64 target pairs whose two distances to the
@@ -513,38 +260,36 @@ class FrameAlign(_Method):
     The cost is therefore about `k_ref * (k_ref - 1) * 64` assignments, twice that with
     `invert`, however many atoms there are, and each assignment grows quadratically with the
     number of atoms; only `n_frames` candidates are refined. If the cutoff leaves too few
-    target atoms to form any pair, the `k_ref` target atoms nearest the centroid in each group
+    target atoms to form any pair, the `k_ref` target atoms nearest the centroid in each label
     of the reference basis are used instead.
 
     `FrameAlign` on its own is weaker than `SphericalAlign` on thermally distorted
     structures, because its candidates come from a few atoms; it is meant as a complement
     inside `BestOf`, where it recovers exact or nearly exact copies cheaply. It is not
-    symmetric, see `all_pairs`.
+    symmetric, see `pairwise`.
 
     The method falls back to principal-axis starts, reported as source `fallback`, only when
     no frame can be built: the reference has fewer than two atoms away from its centroid, or
     all its frame pairs are collinear with it, or the target has no usable atom pair in the
-    matching groups. With `strict=True` that raises `ValueError` instead. Atoms within 1e-8
+    matching labels. With `strict=True` that raises `Error` instead. Atoms within 1e-8
     length units of a centre are not used for frames; coordinates are expected in units like
     Angstrom, and much smaller units (metres) make the frame methods fall back.
     """
 
-    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
-                 max_iter: int = 50, strict: bool = False):
+    def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2,
+                 n_frames: int = 8, max_iter: int = 50, strict: bool = False):
         self._core = _core.Frame(
-            _groups(groups), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
+            _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
             _count(n_frames, "n_frames", 1), bool(invert), _count(max_iter, "max_iter", 1),
             bool(strict),
         )
 
     def __reduce__(self):
         return (FrameAlign, (
-            self.groups, self.invert, self.k_ref, self.cutoff_factor, self.n_frames,
-            self.max_iter, self.strict,
+            self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.max_iter,
+            self.strict,
         ))
 
-    groups = property(lambda self: self._core.groups)
     invert = property(lambda self: self._core.invert)
     k_ref = property(lambda self: self._core.k_ref)
     cutoff_factor = property(lambda self: self._core.cutoff_factor)
@@ -553,17 +298,17 @@ class FrameAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
-class BranchBoundAlign(_Method):
+class BranchBoundAlign(_Aligner):
     """Global alignment with a certificate, by branch and bound over the rotation ball.
 
     Searches rotations (and mirror images when `invert`) with best-first branch and bound;
-    atoms are matched optimally within `groups` (as in `IterativeAlign`) at every rotation.
+    atoms are matched optimally within equal labels at every rotation.
     The result carries a proven lower bound on the best distance (`lower_bound`) and is
     `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance
     found, so the distance is the global minimum up to that tolerance. When `max_cubes`
     bound evaluations are used up first the best alignment so far is returned with
     `certified=False` and the remaining gap visible in `lower_bound`; with `strict=True` that
-    raises `ValueError` instead.
+    raises `Error` instead.
 
     `max_cubes` counts every cube bound computed, including the root cubes (two with `invert`, one without); near-tied alignments or very noisy pairs may need a larger `max_cubes` to certify. `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
     alignment and principal-axis starts), `"iterative"` (principal-axis starts only) or
@@ -573,25 +318,23 @@ class BranchBoundAlign(_Method):
     threads. Alignments found by the search report source `branch_bound`.
     """
 
-    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = False, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
+    def __init__(self, invert: bool = False, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
                  max_cubes: int = 200_000, seed: str = "spherical", max_iter: int = 50,
                  strict: bool = False):
         if not isinstance(seed, str):
-            raise ValueError(f"seed must be a string, got {seed!r}")
+            raise Error(f"seed must be a string, got {seed!r}")
         self._core = _core.BranchBound(
-            _groups(groups), bool(invert), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
+            bool(invert), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
             _count(max_cubes, "max_cubes", 1), seed, _count(max_iter, "max_iter", 1),
             bool(strict),
         )
 
     def __reduce__(self):
         return (BranchBoundAlign, (
-            self.groups, self.invert, self.abs_tol, self.rel_tol, self.max_cubes, self.seed,
+            self.invert, self.abs_tol, self.rel_tol, self.max_cubes, self.seed,
             self.max_iter, self.strict,
         ))
 
-    groups = property(lambda self: self._core.groups)
     invert = property(lambda self: self._core.invert)
     abs_tol = property(lambda self: self._core.abs_tol)
     rel_tol = property(lambda self: self._core.rel_tol)
@@ -601,17 +344,18 @@ class BranchBoundAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
-class PeriodicAlign(_Method):
+class PeriodicAlign(_Aligner):
     """Alignment of two configurations of one orthorhombic periodic system.
 
-    `cell` is the (3, 3) cell or its three lengths; only orthorhombic cells are supported. Both
-    structures are wrapped into it. The alignment is a translation, with `symmetries=True` also one
-    of the lattice symmetry operations (48 for a cubic cell, 16 for a tetragonal one, 8 for an
-    orthorhombic one, mirror images only when `invert`), and a permutation within `groups` (as in `IterativeAlign`; without groups
-    all atoms form one group). It minimises the minimum-image distance, and the result satisfies
-    ``aligned = wrap(s * rotation @ target + translation)[permutation]`` with ``s = -1`` if
-    ``inverted``, compared with the reference by minimum image. Use `apply` of the result or of this
-    method to move a target; a generic cluster `apply` is not defined for this convention.
+    Both structures must carry the same cell (a `Structure` with `cell`, or an `ase.Atoms` with
+    all `pbc` true); only orthorhombic cells are supported and both structures are wrapped into
+    it. The alignment is a translation, with `symmetries=True` also one of the lattice symmetry
+    operations (48 for a cubic cell, 16 for a tetragonal one, 8 for an orthorhombic one, mirror
+    images only when `invert`), and a permutation within equal labels. It minimises the
+    minimum-image distance, and the result satisfies
+    ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
+    ``inverted``, compared with the reference by minimum image. The result carries its cell and
+    its `apply` wraps into it.
 
     `method="fourier"` (default) finds translation peaks of a Gaussian-smoothed density overlap on
     an FFT grid (`n_peaks` candidates over all operations, `scale` the Gaussian width, default a third
@@ -620,7 +364,7 @@ class PeriodicAlign(_Method):
     searches fractional translations with proven bounds: the result carries `lower_bound` and is
     `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance found; when
     `max_cubes` bound evaluations are used up first it returns the best alignment so far
-    uncertified, or raises `ValueError` with `strict=True`. Without `symmetries` the bound covers
+    uncertified, or raises `Error` with `strict=True`. Without `symmetries` the bound covers
     translations only. Results do not depend on the number of threads; settings are fixed at
     construction. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 
@@ -634,48 +378,30 @@ class PeriodicAlign(_Method):
 
     Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per group
     (36,041 complex modes per group at 1000 atoms), and a batch call keeps every structure prepared
-    at once, so `n_structures * n_atoms * n_groups * 577` bytes. Each worker thread also holds an FFT
+    at once, so `n_structures * n_atoms * n_labels * 577` bytes. Each worker thread also holds an FFT
     grid (up to about 400 MB for a very large cell or small `scale`). A failed allocation raises
-    `MemoryError`; a cell too large for the default `scale` raises `ValueError` asking for a larger one.
+    `MemoryError`; a cell too large for the default `scale` raises `Error` asking for a larger one.
     """
 
-    def __init__(self, cell, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 method: str = "fourier", scale: float | None = None, symmetries: bool = False,
-                 invert: bool = False, n_peaks: int = 8, max_iter: int = 50,
-                 abs_tol: float = 1e-6, rel_tol: float = 1e-2, max_cubes: int = 200_000,
-                 strict: bool = False):
-        lattice = _cell(cell)
-        if lattice is None:
-            raise ValueError("cell is required")
+    def __init__(self, method: str = "fourier", scale: float | None = None,
+                 symmetries: bool = False, invert: bool = False, n_peaks: int = 8,
+                 max_iter: int = 50, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
+                 max_cubes: int = 200_000, strict: bool = False):
         if not isinstance(method, str):
-            raise ValueError(f"method must be a string, got {method!r}")
+            raise Error(f"method must be a string, got {method!r}")
         self._core = _core.Periodic(
-            lattice, _groups(groups), method, None if scale is None else _real(scale, "scale"),
-            bool(symmetries), bool(invert), _count(n_peaks, "n_peaks", 1),
-            _count(max_iter, "max_iter", 1), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
+            method, None if scale is None else _real(scale, "scale"), bool(symmetries),
+            bool(invert), _count(n_peaks, "n_peaks", 1), _count(max_iter, "max_iter", 1),
+            _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
             _count(max_cubes, "max_cubes", 1), bool(strict),
         )
 
     def __reduce__(self):
         return (PeriodicAlign, (
-            self.cell.tolist(), self.groups, self.method, self.scale, self.symmetries,
-            self.invert, self.n_peaks, self.max_iter, self.abs_tol, self.rel_tol,
-            self.max_cubes, self.strict,
+            self.method, self.scale, self.symmetries, self.invert, self.n_peaks,
+            self.max_iter, self.abs_tol, self.rel_tol, self.max_cubes, self.strict,
         ))
 
-    def apply(self, alignment, target) -> np.ndarray:
-        """Moves `target` (or `targets` for a batch) by a periodic result, wrapped into this cell."""
-        if not isinstance(alignment, (_LegacyAlignment, BatchAlignment)) or not alignment.periodic:
-            raise ValueError(
-                "not a periodic alignment; PeriodicAlign.apply needs a result of a periodic method"
-            )
-        if not np.allclose(alignment.cell, self.cell):
-            raise ValueError("the alignment was made for a different cell than this method's")
-        return alignment.apply(target)
-
-    _periodic = property(lambda self: self)
-    cell = property(lambda self: np.array(self._core.lattice))
-    groups = property(lambda self: self._core.groups)
     method = property(lambda self: self._core.method_name)
     scale = property(lambda self: self._core.scale)
     symmetries = property(lambda self: self._core.symmetries)
@@ -688,7 +414,7 @@ class PeriodicAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
-class BestOf(_Method):
+class BestOf(_Aligner):
     """Runs several methods and keeps the lowest distance for each pair.
 
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`,
@@ -703,47 +429,32 @@ class BestOf(_Method):
     holds for lattice operations: a `PeriodicAlign` bound is ignored when its member does not search
     mirror images (`invert=False` or `symmetries=False`) while another member does, or when it
     does not search lattice symmetry operations (`symmetries=False`) while another member does.
-    All members must partition the atoms the same way, otherwise a match of one member could
-    cross the groups of another. Members with explicit groups must all have the same
-    partition (the order of groups and of atoms within them does not matter), or
-    `ValueError` is raised; members without groups adopt that partition, and with no explicit
-    partition at all every member treats the atoms as one group sized to each input. Members
-    are read when the object is built.
+    Members are read when the object is built; the result's `method` names the winning member.
     """
 
     def __init__(
         self,
         methods: Sequence[
-            IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign
-            | PeriodicAlign
+            IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign | PeriodicAlign
         ],
     ):
         if isinstance(methods, (str, bytes)):
-            raise ValueError("methods must be a sequence of alignment methods")
+            raise Error("methods must be a sequence of alignment methods")
         try:
             methods = tuple(methods)
         except TypeError:
-            raise ValueError("methods must be a sequence of alignment methods") from None
-        specs = []
+            raise Error("methods must be a sequence of alignment methods") from None
+        kinds = (IterativeAlign, SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
         for m in methods:
-            if isinstance(m, IterativeAlign):
-                specs.append((m.groups, m.invert, m.max_iter))
-            elif isinstance(
-                m, (SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
-            ):
-                specs.append(m._core)
-            else:
-                raise ValueError(
+            if not isinstance(m, kinds):
+                raise Error(
                     "methods must be IterativeAlign, SphericalAlign, FrameAlign, "
                     f"BranchBoundAlign or PeriodicAlign objects, got {type(m).__name__}"
                 )
-        if not specs:
-            raise ValueError("methods must not be empty")
+        if not methods:
+            raise Error("methods must not be empty")
         self._methods = methods
-        self._core = _core.Best(specs)
-        self._periodic = next(
-            (m for m in methods if isinstance(m, PeriodicAlign)), None
-        )
+        self._core = _core.Best([m._core for m in methods])
 
     def __reduce__(self):
         return (BestOf, (list(self._methods),))
@@ -751,15 +462,41 @@ class BestOf(_Method):
     methods = property(lambda self: self._methods)
 
 
-def kabsch(reference, target, inverted: bool = False) -> _LegacyAlignment:
+def _count(value, name, minimum):
+    if isinstance(value, (bool, np.bool_)):
+        raise Error(f"{name} must be an integer, got {value!r}")
+    try:
+        n = operator.index(value)
+    except TypeError:
+        raise Error(f"{name} must be an integer, got {value!r}") from None
+    if n < minimum:
+        raise Error(f"{name} must be at least {minimum}, got {n}")
+    if n > sys.maxsize:
+        raise Error(f"{name} must be at most {sys.maxsize}, got {n}")
+    return n
+
+
+def _work(value):
+    if value is None:
+        return None
+    if isinstance(value, (float, np.floating)):
+        if not (np.isfinite(value) and float(value).is_integer()):
+            raise Error(f"max_work must be an integer, got {value!r}")
+        value = int(value)
+    return _count(value, "max_work", 1)
+
+
+def kabsch(reference, target, inverted: bool = False) -> Alignment:
     """Best rotation for atoms already in matching order; with ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise), and the two orientations are never compared."""
-    reference = _points(reference, "reference")
-    target = _points(target, "target")
+    reference = as_structure(reference, "reference").positions
+    target = as_structure(target, "target").positions
     if reference.shape != target.shape:
-        raise ValueError(
+        raise Error(
             f"reference has shape {reference.shape} but target has shape {target.shape}"
         )
-    return _alignment(_core.kabsch_fit(reference, target, bool(inverted)))
+    return _alignment(_core.kabsch_fit(
+        np.ascontiguousarray(reference), np.ascontiguousarray(target), bool(inverted)
+    ))
 
 
 def linear_assignment(cost):
@@ -767,13 +504,13 @@ def linear_assignment(cost):
     try:
         cost = np.ascontiguousarray(cost, dtype=np.float64)
     except (TypeError, ValueError) as e:
-        raise ValueError(f"cost must be a numeric array: {e}") from None
+        raise Error(f"cost must be a numeric array: {e}") from None
     if cost.ndim != 2:
-        raise ValueError(f"cost must be 2-D, got shape {cost.shape}")
+        raise Error(f"cost must be 2-D, got shape {cost.shape}")
     if not np.isfinite(cost).all():
-        raise ValueError("cost contains NaN or infinity")
+        raise Error("cost contains NaN or infinity")
     if cost.size and np.abs(cost).max() > _MAX_COST:
-        raise ValueError(f"cost entries must not exceed {_MAX_COST:g} in magnitude")
+        raise Error(f"cost entries must not exceed {_MAX_COST:g} in magnitude")
     n_rows, n_cols = cost.shape
     if cost.size == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
@@ -786,160 +523,22 @@ def linear_assignment(cost):
 
 def _real(value, name):
     if isinstance(value, (bool, np.bool_)):
-        raise ValueError(f"{name} must be a number, got {value!r}")
+        raise Error(f"{name} must be a number, got {value!r}")
     try:
         return float(value)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError(f"{name} must be a number, got {value!r}") from None
-
-
-def _cell(cell):
-    if cell is None:
-        return None
-    try:
-        a = np.asarray(cell, dtype=np.float64)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"cell must be numeric: {e}") from None
-    if a.shape == (3,):
-        a = np.diag(a)
-    if a.shape != (3, 3):
-        raise ValueError(f"cell must have shape (3, 3) or (3,), got {a.shape}")
-    lattice = a.tolist()
-    _core.check_cell(lattice)
-    return lattice
-
-
-def _labels(symbols, n, name):
-    if isinstance(symbols, (str, bytes)):
-        raise ValueError(f"{name} must be a sequence of labels, not a single string")
-    labels = []
-    try:
-        for s in symbols:
-            hash(s)
-            labels.append(str(s))
-    except TypeError:
-        raise ValueError(f"{name} must be a sequence of hashable labels") from None
-    if len(labels) != n:
-        raise ValueError(f"{name} has {len(labels)} labels for {n} atoms")
-    return labels
-
-
-def _label_pair(a, a_symbols, b, b_symbols, names):
-    if (a_symbols is None) != (b_symbols is None):
-        raise ValueError(f"{names[0]} and {names[1]} must both be given or both be None")
-    if a_symbols is None:
-        return ["0"] * len(a), ["0"] * len(b)
-    return _labels(a_symbols, len(a), names[0]), _labels(b_symbols, len(b), names[1])
-
-
-def _structure_labels(first, first_symbols, structures, structures_symbols, first_name):
-    if (first_symbols is None) != (structures_symbols is None):
-        raise ValueError(
-            f"{first_name} and structures_symbols must both be given or both be None"
-        )
-    if structures_symbols is None:
-        return ["0"] * len(first), [["0"] * len(s) for s in structures]
-    structures_symbols = list(structures_symbols)
-    if len(structures_symbols) != len(structures):
-        raise ValueError(
-            f"structures_symbols has {len(structures_symbols)} entries for "
-            f"{len(structures)} structures"
-        )
-    return _labels(first_symbols, len(first), first_name), [
-        _labels(sym, len(s), f"structures_symbols[{i}]")
-        for i, (sym, s) in enumerate(zip(structures_symbols, structures))
-    ]
-
-
-class SubAlignment:
-    """Result of matching a smaller structure (the motif) inside a larger one.
-
-    The smaller structure is the reference and the larger is moved onto it, whichever order the
-    arguments came in; `swapped` is true when the first argument was the larger one. With
-    `target_u` the target positions unwrapped around the winning centre (the raw positions for
-    a cluster), the aligned matched atoms are
-    `aligned[i] = s * rotation @ target_u[permutation[i]] + translation`, with `s = -1` if
-    `inverted` else 1; `matched_centroid` is the centroid of the matched target atoms.
-
-    `permutation` holds, for every motif atom, the index of its match in the larger structure;
-    `unmatched` lists the other atoms of the larger structure. `images` is `None` for a
-    cluster, else an integer array of shape `(n_motif, 3)` with the lattice shift of each matched
-    atom. `source` and `source_rank` are as in `Alignment`.
-    """
-
-    __slots__ = (
-        "distance", "rotation", "translation", "matched_centroid", "inverted", "permutation",
-        "unmatched", "images", "swapped", "source", "source_rank",
-    )
-
-    def __init__(self, distance, rotation, translation, matched_centroid, inverted, permutation,
-                 unmatched, images, swapped, source="direct", source_rank=-1):
-        self.distance = distance
-        self.rotation = rotation
-        self.translation = translation
-        self.matched_centroid = matched_centroid
-        self.inverted = inverted
-        self.permutation = permutation
-        self.unmatched = unmatched
-        self.images = images
-        self.swapped = swapped
-        self.source = source
-        self.source_rank = source_rank
-
-    @property
-    def rmsd(self) -> float:
-        return self.distance / np.sqrt(len(self.permutation))
-
-    def _transform(self, points):
-        sign = -1.0 if self.inverted else 1.0
-        return sign * (points @ self.rotation.T) + self.translation
-
-    def apply(self, structure) -> np.ndarray:
-        """Moves every atom of the larger structure; not available for periodic matches."""
-        if self.images is not None:
-            raise ValueError("apply is not defined for a periodic match, use matched_positions")
-        return self._transform(_points(structure, "structure"))
-
-    def matched_positions(self, structure, cell=None) -> np.ndarray:
-        """The aligned matched atoms in motif order, unwrapped when the match is periodic."""
-        structure = _points(structure, "structure")
-        if len(self.permutation) and self.permutation.max() >= len(structure):
-            raise ValueError(
-                f"structure has {len(structure)} atoms but the match uses index "
-                f"{self.permutation.max()}"
-            )
-        picked = structure[self.permutation]
-        if self.images is not None:
-            lattice = _cell(cell)
-            if lattice is None:
-                raise ValueError("a periodic match needs the cell to unwrap its atoms")
-            picked = picked + self.images @ np.asarray(lattice)
-        return self._transform(picked)
-
-    def __repr__(self):
-        return (f"SubAlignment(distance={self.distance:.6g}, inverted={self.inverted}, "
-                f"swapped={self.swapped})")
-
-
-def _sub_alignment(raw) -> SubAlignment:
-    (distance, rotation, translation, centroid, inverted, permutation, unmatched, images,
-     swapped, source, source_rank) = raw
-    return SubAlignment(
-        distance, rotation, translation, centroid, inverted,
-        permutation.astype(np.int64), unmatched.astype(np.int64), images, swapped,
-        SOURCES[source], source_rank,
-    )
+        raise Error(f"{name} must be a number, got {value!r}") from None
 
 
 class MotifSearch:
     """Finds a smaller structure (the motif) inside a larger one, a cluster or a periodic box.
 
     The smaller of the two structures is the motif, whichever is passed first. Atoms are paired
-    by label (`symbols`, any hashable values converted with `str`; `None` gives every atom the
-    same label, and both structures must then be unlabelled): the motif may use a subset of the
-    atoms of each label of the larger structure, target atoms with labels absent from the
-    motif are never matched, and a motif label missing from the larger structure, or with more
-    atoms than it has, raises `ValueError`.
+    by label (the `labels` of each structure; unlabelled structures pair freely, and mixing labelled
+    with unlabelled structures raises): the motif may use a subset of the atoms of each label of the
+    larger structure, target atoms with labels absent from the motif are never matched, and a motif
+    label missing from the larger structure, or with more atoms than it has, raises `Error`.
+    Structures with weights are rejected.
 
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
     nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
@@ -950,12 +549,13 @@ class MotifSearch:
     1e-8 length units of a centre are not used for frames; coordinates are expected in units
     like Angstrom, and much smaller units (metres) make the method fall back. If no
     centre yields a candidate the method falls back to principal-axis starts reported as source
-    `fallback`, or with `strict=True` raises `ValueError`.
+    `fallback`, or with `strict=True` raises `Error`.
 
-    A `cell` is a (3, 3) array of lattice rows or a length-3 diagonal; it is the cell of the larger
-    structure (the periodic box), whichever argument that is, and of the second argument when
-    both have the same size. The extraction radius must not exceed half the shortest perpendicular width of the
-    cell, otherwise `ValueError` names the supercell needed. Settings are fixed at construction.
+    Only the larger structure's cell is used (the periodic box; `b`'s of the two when the sizes
+    are equal, and both cells must then agree), the motif is always a finite set of atoms, and the
+    result's `periodic` names the side whose cell was used. The extraction radius must not exceed
+    half the shortest perpendicular width of the cell, otherwise `Error` names the supercell needed.
+    Settings are fixed at construction.
     Arrays are read without holding the GIL, so they must not be modified from another thread
     while a call runs.
     """
@@ -983,188 +583,71 @@ class MotifSearch:
     max_iter = property(lambda self: self._core.max_iter)
     strict = property(lambda self: self._core.strict)
 
-    def align(self, motif, structure, motif_symbols=None, structure_symbols=None,
-              cell=None) -> SubAlignment:
-        """The best match of the smaller of `motif` and `structure` inside the larger.
-
-        `cell` is the cell of the larger structure (the periodic box).
-        """
-        motif = _points(motif, "motif")
-        structure = _points(structure, "structure")
-        labels = _label_pair(
-            motif, motif_symbols, structure, structure_symbols,
-            ("motif_symbols", "structure_symbols"),
+    def align(self, motif, structure) -> MotifMatch:
+        """The best match of the smaller of `motif` and `structure` inside the larger."""
+        return _motif_match(
+            self._core.align(_pack(motif, "motif"), _pack(structure, "structure"))
         )
-        return _sub_alignment(self._core.align(motif, labels[0], structure, labels[1], _cell(cell)))
 
-    def find_all(self, motif, structure, motif_symbols=None, structure_symbols=None, cell=None,
-                 max_rmsd=None, top_k=None, max_overlap=0.5) -> list[SubAlignment]:
+    def find_all(self, motif, structure, max_rmsd=None, top_k=None,
+                 max_overlap=0.5) -> list[MotifMatch]:
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
         Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
         rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
         atoms with a better one already kept. When no frame candidate exists the single
-        fallback result is returned (subject to the filters). `cell` is the cell of the larger
-        structure (the periodic box).
+        fallback result is returned (subject to the filters).
         """
-        motif = _points(motif, "motif")
-        structure = _points(structure, "structure")
-        labels = _label_pair(
-            motif, motif_symbols, structure, structure_symbols,
-            ("motif_symbols", "structure_symbols"),
-        )
         raw = self._core.find_all(
-            motif, labels[0], structure, labels[1], _cell(cell),
+            _pack(motif, "motif"), _pack(structure, "structure"),
             None if max_rmsd is None else _real(max_rmsd, "max_rmsd"),
             None if top_k is None else _count(top_k, "top_k", 1),
             _real(max_overlap, "max_overlap"),
         )
-        return [_sub_alignment(r) for r in raw]
+        return [_motif_match(r) for r in raw]
 
-    def one_to_many(self, motif, structures, motif_symbols=None, structures_symbols=None,
-                    cells=None, threads=None) -> list[SubAlignment]:
-        """`align` of one motif against each structure of a list of arrays of any sizes.
+    def align_many(self, motif, structures, threads=None) -> list[MotifMatch]:
+        """`align` of one motif against each structure of a sequence of any sizes.
 
-        `structures_symbols` and `cells` are lists with one entry per structure (`cells`
-        entries may be `None`), each the cell of that structure (the periodic box), which must not be
-        smaller than the motif. Results are in input order and do not depend on `threads`; the first
-        failing structure raises.
+        Each structure carries its own labels and cell; a cell must not be on a structure smaller
+        than the motif. Results are in input order and do not depend on `threads`; the first
+        failing structure raises `Error` naming its index.
         """
-        motif = _points(motif, "motif")
-        structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
-        motif_labels, labels = _structure_labels(
-            motif, motif_symbols, structures, structures_symbols, "motif_symbols"
+        raw = self._core.align_many(
+            _pack(motif, "motif"), _pack_many(structures, "structures"), _threads(threads)
         )
-        raw = self._core.one_to_many(
-            motif, motif_labels, structures, labels, _cells(cells, len(structures)),
-            _threads(threads),
-        )
-        return [_sub_alignment(r) for r in raw]
+        return [_motif_match(r) for r in raw]
 
 
-class CommonAlignment:
-    """Largest common part of two structures A and B found by `CommonSearch`.
-
-    `pairs_a[k]` and `pairs_b[k]` are the matched atoms (`pairs_a` is sorted); `unmatched_a` and
-    `unmatched_b` list the others. With `a_u` and `b_u` the atoms of A and B, those of the
-    periodic structure (`periodic`) unwrapped as `x_u[pairs[k]] = x[pairs[k]] + images[k] @ cell`
-    and those of a cluster unchanged, the matched atoms of B move onto those of A as
-    `aligned[k] = s * rotation @ b_u[pairs_b[k]] + translation`, with `s = -1` if `inverted` else 1;
-    `matched_centroid` is the centroid of the matched atoms of B.
-    Every matched pair lies within `tolerance` after the motion; `distance` is the Euclidean norm
-    of the pair distances and `rmsd = distance / sqrt(n_matched)`.
-
-    `images` is `None` for a cluster, else an integer array of shape `(n_matched, 3)` with
-    the lattice shift of each matched atom of the periodic structure, which `periodic` names
-    (`'a'` or `'b'`, `None` for a cluster). `source` and
-    `source_rank` are as in `Alignment`. The exact method sets `upper_bound`, a proven
-    bound on the size of the common part, and `exact_completed`; `certified` is true when the
-    match reaches the bound. A result of the exact method that is not certified may come from the
-    frames search that follows it (`source` `'frame'`, `exact_completed` true, `upper_bound` set).
-    `search_complete` is false when the frames search stopped at `max_work`: the result then
-    comes from the best candidates found by that point and may be smaller than the best common part.
-    """
-
-    __slots__ = (
-        "distance", "rotation", "translation", "matched_centroid", "inverted", "pairs_a",
-        "pairs_b", "unmatched_a", "unmatched_b", "images", "tolerance", "source", "source_rank",
-        "upper_bound", "exact_completed", "periodic", "search_complete",
+def _motif_match(raw) -> MotifMatch:
+    ((distance, rmsd, max_deviation, inverted, swapped, source, rank),
+     (rotation, translation, centroid), (permutation, unmatched, images), periodic) = raw
+    return MotifMatch(
+        distance, rmsd, max_deviation, rotation, translation, centroid, inverted, permutation,
+        unmatched, images, swapped, periodic, SOURCES[source], rank,
     )
 
-    def __init__(self, distance, rotation, translation, matched_centroid, inverted, pairs_a,
-                 pairs_b, unmatched_a, unmatched_b, images, tolerance, source="direct",
-                 source_rank=-1, upper_bound=None, exact_completed=False, periodic=None,
-                 search_complete=True):
-        self.distance = distance
-        self.rotation = rotation
-        self.translation = translation
-        self.matched_centroid = matched_centroid
-        self.inverted = inverted
-        self.pairs_a = pairs_a
-        self.pairs_b = pairs_b
-        self.unmatched_a = unmatched_a
-        self.unmatched_b = unmatched_b
-        self.images = images
-        self.tolerance = tolerance
-        self.source = source
-        self.source_rank = source_rank
-        self.upper_bound = upper_bound
-        self.exact_completed = exact_completed
-        self.periodic = periodic
-        self.search_complete = search_complete
 
-    @property
-    def n_matched(self) -> int:
-        return len(self.pairs_a)
-
-    @property
-    def rmsd(self) -> float:
-        return self.distance / np.sqrt(len(self.pairs_a))
-
-    @property
-    def certified(self) -> bool:
-        return self.upper_bound is not None and self.upper_bound == len(self.pairs_a)
-
-    def apply(self, b) -> np.ndarray:
-        """Moves every atom of B; not available when B is the periodic structure."""
-        if self.periodic == "b":
-            raise ValueError("apply is not defined when b is the periodic structure, unwrap its atoms with images")
-        sign = -1.0 if self.inverted else 1.0
-        b = _points(b, "b")
-        return sign * (b @ self.rotation.T) + self.translation
-
-    def __getstate__(self):
-        return tuple(getattr(self, name) for name in self.__slots__)
-
-    def __setstate__(self, state):
-        self.search_complete = True
-        for name, value in zip(self.__slots__, state):
-            setattr(self, name, value)
-
-    def __repr__(self):
-        return (f"CommonAlignment(n_matched={self.n_matched}, rmsd={self.rmsd:.6g}, "
-                f"inverted={self.inverted}, source={self.source!r})")
-
-
-def _common_alignment(raw) -> CommonAlignment | None:
+def _common_match(raw) -> CommonMatch | None:
     if raw is None:
         return None
-    ((distance, rotation, translation, centroid, inverted, tolerance),
+    (((distance, rmsd, max_deviation, inverted, tolerance), (rotation, translation, centroid)),
      (pairs_a, pairs_b, unmatched_a, unmatched_b, images, periodic),
-     (source, source_rank, upper_bound, completed, search_complete)) = raw
-    return CommonAlignment(
-        distance, rotation, translation, centroid, inverted,
-        pairs_a.astype(np.int64), pairs_b.astype(np.int64),
-        unmatched_a.astype(np.int64), unmatched_b.astype(np.int64), images, tolerance,
-        SOURCES[source], source_rank, upper_bound, completed, periodic, search_complete,
+     (source, rank, upper_bound, completed, search_complete)) = raw
+    return CommonMatch(
+        distance, rmsd, max_deviation, rotation, translation, centroid, inverted, pairs_a,
+        pairs_b, unmatched_a, unmatched_b, images, periodic, tolerance, SOURCES[source], rank,
+        upper_bound, completed, search_complete,
     )
-
-
-def _cells(cells, n):
-    if cells is None:
-        return [None] * n
-    try:
-        ambiguous = np.shape(cells) == (3, 3)
-    except ValueError:
-        ambiguous = False
-    if ambiguous:
-        raise ValueError(
-            "cells of shape (3, 3) is ambiguous (one 3x3 cell or three diagonals); "
-            "pass a list with one 3x3 cell per structure, e.g. [cell] * len(structures)"
-        )
-    lattices = [_cell(c) for c in cells]
-    if len(lattices) != n:
-        raise ValueError(f"cells has {len(lattices)} entries for {n} structures")
-    return lattices
 
 
 class CommonSearch:
     """Finds the largest set of same-label atom pairs of two structures that one rigid motion
     brings within `tolerance` (required, in the unit of the coordinates).
 
-    Atoms are paired by label (`symbols`, any hashable values converted with `str`; `None`
-    gives every atom the same label, and both structures must then be unlabelled); only labels
-    present in both structures can match. A result with fewer than `min_matched` pairs is no
+    Atoms are paired by label (the `labels` of each structure; unlabelled structures pair freely,
+    and mixing labelled with unlabelled structures raises); only labels present in both
+    structures can match. Structures with weights are rejected. A result with fewer than `min_matched` pairs is no
     common part and `align` returns `None`.
 
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
@@ -1175,7 +658,7 @@ class CommonSearch:
     search and 1000 per clique visited (each visit runs two refinements; the default is at most
     about a thousand visits, a few seconds on clusters of tens of atoms). It reports a proven
     `upper_bound` and does not support a cell. When a guard is reached the frames result is
-    returned with `exact_completed=False`, or with `strict=True` `ValueError` is raised.
+    returned with `exact_completed=False`, or with `strict=True` `Error` is raised.
     `invert` also tries mirror images.
 
     `max_work` limits the frames search (also the frames result used when the exact search
@@ -1188,21 +671,19 @@ class CommonSearch:
     single-label case takes about 20 s. About 1e9 units take a second or so, so `max_work=1e10`
     bounds a search to tens of seconds. Once the limit is exceeded the search stops collecting
     candidates, refines the best found so far and returns the result with `search_complete`
-    false; with `strict=True` `ValueError` naming `max_work` is raised instead. The limit is
+    false; with `strict=True` `Error` naming `max_work` is raised instead. The limit is
     applied to each role separately when equal sizes are searched twice. A search stopped by the
-    limit that finds no common part of `min_matched` atoms raises `ValueError` too, since
+    limit that finds no common part of `min_matched` atoms raises `Error` too, since
     there is no result to flag.
 
     The smaller structure is the reference; equal sizes without a cell are searched with both roles,
     each with its own `max_expansions` budget so the cost can double, and the better result kept,
     so the order of the arguments does not matter. Atoms within 1e-8 length units of a centre are
     not used for frames; coordinates are expected in units like Angstrom, and much smaller units
-    (metres) make the frame search fall back. A `cell` is a (3, 3)
-    array of lattice rows or a length-3 diagonal; it is the cell of the larger structure (of
-    `b` when equal), and `images` of the result belong to its atoms, `periodic` naming that
+    (metres) make the frame search fall back. The cell of the larger structure (of `b` when equal, where both cells must agree) is used, `images` of the result belong to its atoms, and `periodic` names that
     side. Centres whose environment (the extent of the smaller structure around the atom plus twice
     the tolerance) exceeds half the shortest perpendicular width of the cell are skipped; if none
-    fits, `ValueError` names the supercell needed. Settings are fixed at
+    fits, `Error` names the supercell needed. Settings are fixed at
     construction. Arrays are read without holding the GIL, so they must not be modified from
     another thread while a call runs.
     """
@@ -1213,9 +694,9 @@ class CommonSearch:
                  strict: bool = False, max_work: int | float | None = None):
         tolerance = _real(tolerance, "tolerance")
         if not (np.isfinite(tolerance) and tolerance > 0.0):
-            raise ValueError(f"tolerance must be finite and positive, got {tolerance!r}")
+            raise Error(f"tolerance must be finite and positive, got {tolerance!r}")
         if method not in ("frames", "exact"):
-            raise ValueError(f"method must be 'frames' or 'exact', got {method!r}")
+            raise Error(f"method must be 'frames' or 'exact', got {method!r}")
         self._core = _core.Common(
             tolerance, method, bool(invert), _count(k_ref, "k_ref", 2),
             _count(n_frames, "n_frames", 1), _count(max_pairs, "max_pairs", 1),
@@ -1244,44 +725,74 @@ class CommonSearch:
     max_work = property(lambda self: self._core.max_work)
     strict = property(lambda self: self._core.strict)
 
-    def align(self, a, b, a_symbols=None, b_symbols=None, cell=None) -> CommonAlignment | None:
-        """The largest common part of `a` and `b`, or `None` below `min_matched` pairs.
+    def align(self, a, b) -> CommonMatch | None:
+        """The largest common part of `a` and `b`, or `None` below `min_matched` pairs."""
+        return _common_match(self._core.align(_pack(a, "a"), _pack(b, "b")))
 
-        `cell` is the cell of the larger structure (of `b` when the sizes are equal).
+    def align_many(self, a, structures, threads=None) -> list[CommonMatch | None]:
+        """`align` of `a` against each structure of a sequence of any sizes.
+
+        Each structure carries its own labels and cell, a cell going with the larger structure
+        of its pair. Results are in input order and do not depend on `threads`; the first
+        failing structure raises `Error` naming its index.
         """
-        a = _points(a, "a")
-        b = _points(b, "b")
-        labels = _label_pair(a, a_symbols, b, b_symbols, ("a_symbols", "b_symbols"))
-        return _common_alignment(self._core.align(a, labels[0], b, labels[1], _cell(cell)))
-
-    def one_to_many(self, a, structures, a_symbols=None, structures_symbols=None, cells=None,
-                    threads=None) -> list[CommonAlignment | None]:
-        """`align` of `a` against each structure of a list of arrays of any sizes.
-
-        `structures_symbols` and `cells` are lists with one entry per structure (`cells`
-        entries may be `None`), each the cell of that structure, which must not be smaller than `a`. Results
-        are in input order and do not depend on `threads`; the first failing structure raises.
-        """
-        a = _points(a, "a")
-        structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
-        a_labels, labels = _structure_labels(
-            a, a_symbols, structures, structures_symbols, "a_symbols"
+        raw = self._core.align_many(
+            _pack(a, "a"), _pack_many(structures, "structures"), _threads(threads)
         )
-        raw = self._core.one_to_many(
-            a, a_labels, structures, labels, _cells(cells, len(structures)), _threads(threads),
-        )
-        return [_common_alignment(r) for r in raw]
+        return [_common_match(r) for r in raw]
 
 
-def groups_from_labels(labels) -> list[np.ndarray]:
-    """Index groups of equal labels, ordered by first appearance."""
-    if isinstance(labels, (str, bytes)):
-        raise ValueError("labels must be a sequence of labels, not a single string")
-    slots: dict = {}
-    for i, label in enumerate(labels):
-        slots.setdefault(label, []).append(i)
-    return [np.asarray(members, dtype=np.int64) for members in slots.values()]
+def _resolve(method, periodic):
+    if method is None:
+        return _default_aligner(periodic)
+    if not isinstance(method, _Aligner):
+        raise Error(f"method must be an alignment method or None, got {type(method).__name__}")
+    return method
 
 
-from . import ase  # noqa: E402,F401
+@functools.cache
+def _default_aligner(periodic):
+    return PeriodicAlign() if periodic else BestOf([SphericalAlign(), FrameAlign()])
+
+
+def align(reference, target, method=None) -> Alignment:
+    """Align `target` onto `reference` with `method`, by default `BestOf([SphericalAlign(), FrameAlign()])`.
+
+    Structures that carry a cell (a `Structure` with `cell`, or an `ase.Atoms` with all `pbc` true)
+    use `PeriodicAlign()` instead. The defaults do not search mirror images or lattice symmetries,
+    and `SphericalAlign` can miss exact copies in tiny or highly symmetric structures; pass another
+    method (for example `BranchBoundAlign()` for a certified optimum, or one with `invert=True`)
+    when that matters. See `IterativeAlign.align`.
+    """
+    reference = as_structure(reference, "reference")
+    target = as_structure(target, "target")
+    periodic = reference.cell is not None or target.cell is not None
+    return _resolve(method, periodic).align(reference, target)
+
+
+def align_many(reference, targets, method=None, threads=None, distances_only=False) -> Alignments:
+    """`method.align_many` with the default method of `align`."""
+    reference = as_structure(reference, "reference")
+    if not isinstance(targets, np.ndarray):
+        targets = list(targets)
+    periodic = reference.cell is not None or (
+        not isinstance(targets, np.ndarray) and any(_has_cell(t) for t in targets)
+    )
+    return _resolve(method, periodic).align_many(reference, targets, threads, distances_only)
+
+
+def pairwise(structures, others=None, method=None, threads=None,
+             distances_only=False) -> Alignments:
+    """`method.pairwise` with the default method of `align`."""
+    if not isinstance(structures, np.ndarray):
+        structures = list(structures)
+    if others is not None and not isinstance(others, np.ndarray):
+        others = list(others)
+    periodic = any(
+        _has_cell(x) for group in (structures, others or ())
+        if not isinstance(group, np.ndarray) for x in group
+    )
+    return _resolve(method, periodic).pairwise(structures, others, threads, distances_only)
+
+
 from . import rotation  # noqa: E402,F401

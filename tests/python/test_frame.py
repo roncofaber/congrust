@@ -34,7 +34,7 @@ def test_frame_aligns_mirrored_copy(rng):
 def test_frame_defaults_and_read_only_settings():
     method = congrust.FrameAlign()
     assert (method.k_ref, method.cutoff_factor, method.n_frames) == (4, 1.2, 8)
-    assert (method.invert, method.max_iter, method.strict, method.groups) == (False, 50, False, None)
+    assert (method.invert, method.max_iter, method.strict) == (False, 50, False)
     with pytest.raises(AttributeError):
         method.n_frames = 3
 
@@ -45,9 +45,9 @@ def test_degenerate_reference_falls_back_or_raises(rng):
     result = congrust.FrameAlign().align(line, moved)
     assert result.source == "fallback"
     assert result.distance < 1e-8
-    batch = congrust.FrameAlign().one_to_many(line, moved[None])
+    batch = congrust.FrameAlign().align_many(line, moved[None])
     assert batch.fallbacks == 1
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         congrust.FrameAlign(strict=True).align(line, moved)
 
 
@@ -55,8 +55,8 @@ def test_best_of_never_worse_than_members_and_mixes_sources(rng):
     references, targets = seeded_pairs(rng)
     members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
     best = congrust.BestOf(members)
-    combined = best.many_to_many(references, targets, distances_only=True)
-    singles = [m.many_to_many(references, targets, distances_only=True) for m in members]
+    combined = best.pairwise(references, targets, distances_only=True)
+    singles = [m.pairwise(references, targets, distances_only=True) for m in members]
     for single in singles:
         assert (combined.distance <= single.distance).all()
     assert np.array_equal(combined.distance, np.minimum(*(s.distance for s in singles)))
@@ -68,7 +68,7 @@ def test_best_of_align_matches_batch(rng):
     target = moved_copy(rng, reference)
     best = congrust.BestOf([congrust.IterativeAlign(), congrust.FrameAlign()])
     single = best.align(reference, target)
-    batch = best.one_to_many(reference, target[None])
+    batch = best.align_many(reference, target[None])
     assert single.distance == batch.distance[0]
     assert single.distance < 1e-8
 
@@ -102,81 +102,61 @@ def test_best_of_settings_and_pickle_keep_members():
 def test_threads_give_identical_results(rng, make):
     method = make()
     references, targets = seeded_pairs(rng, 6)
-    one = method.many_to_many(references, targets, threads=1)
-    four = method.many_to_many(references, targets, threads=4)
+    one = method.pairwise(references, targets, threads=1)
+    four = method.pairwise(references, targets, threads=4)
     for name in ("distance", "rotation", "translation", "inverted", "permutation", "source"):
         assert np.array_equal(getattr(one, name), getattr(four, name))
 
 
-def test_explicit_groups(rng):
+def test_labels(rng):
     labels = [0] * 7 + [1] * 7
-    groups = congrust.groups_from_labels(labels)
     reference = random_cluster(rng, N)
     q = np.concatenate([rng.permutation(7), 7 + rng.permutation(7)])
     target = (reference @ random_rotation(rng).T)[q]
-    assert congrust.FrameAlign(groups=groups).align(reference, target).distance < 1e-8
-    assert congrust.BestOf([congrust.FrameAlign(groups=groups)]).align(reference, target).distance < 1e-8
+    reference, target = congrust.Structure(reference, labels), congrust.Structure(target, labels)
+    assert congrust.FrameAlign().align(reference, target).distance < 1e-8
+    assert congrust.BestOf([congrust.FrameAlign()]).align(reference, target).distance < 1e-8
 
 
 @pytest.mark.parametrize("kwargs", [
     {"k_ref": 1}, {"k_ref": 2.5}, {"cutoff_factor": 0.5}, {"cutoff_factor": float("nan")},
     {"cutoff_factor": "x"}, {"n_frames": 0}, {"max_iter": 0}, {"k_ref": 2**70},
-    {"groups": [[0, 0]]},
 ])
 def test_frame_rejects_bad_settings(kwargs):
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         congrust.FrameAlign(**kwargs)
 
 
 @pytest.mark.parametrize("methods", [
     [], "frame", [object()], [congrust.FrameAlign(), 3],
-    [congrust.FrameAlign(groups=[[0, 1, 2]]), congrust.IterativeAlign(groups=[[0, 1]])],
 ])
 def test_best_of_rejects_bad_members(methods):
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         congrust.BestOf(methods)
 
 
-def test_best_of_rejects_wrong_atom_count_for_explicit_groups(rng):
-    best = congrust.BestOf([congrust.FrameAlign(groups=[[0, 1, 2, 3]])])
-    with pytest.raises(ValueError):
-        best.align(random_cluster(rng, 5), random_cluster(rng, 5))
-
-
-def test_best_of_members_adopt_the_explicit_partition(rng):
+def test_best_of_members_respect_the_labels(rng):
     labels = [0] * 7 + [1] * 7
-    groups = congrust.groups_from_labels(labels)
-    members = [congrust.SphericalAlign(lmax=6, n_peaks=3, groups=groups), congrust.FrameAlign()]
+    members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
     best = congrust.BestOf(members)
     crossed = 0
     for _ in range(10):
-        reference = random_cluster(rng, N)
-        target = random_cluster(rng, N)
+        reference = congrust.Structure(random_cluster(rng, N), labels)
+        target = congrust.Structure(random_cluster(rng, N), labels)
         result = best.align(reference, target)
         crossed += any((i < 7) != (p < 7) for i, p in enumerate(result.permutation))
-        assert best.one_to_many(reference, target[None]).distance[0] == result.distance
+        assert best.align_many(reference, [target]).distance[0] == result.distance
     assert crossed == 0
 
 
-def test_best_of_rejects_different_partitions():
-    halves = [list(range(7)), list(range(7, 14))]
-    other = [list(range(6)), list(range(6, 14))]
-    with pytest.raises(ValueError):
-        congrust.BestOf([congrust.SphericalAlign(lmax=6, groups=halves), congrust.FrameAlign(groups=other)])
-    best = congrust.BestOf(
-        [congrust.FrameAlign(groups=halves[::-1]), congrust.IterativeAlign(groups=halves)]
-    )
-    assert best.align(np.zeros((14, 3)) + np.arange(14)[:, None], np.arange(14)[:, None] * [1.0, 2, 3]).distance >= 0
-
-
-def test_all_pairs_is_symmetric_and_takes_the_better_direction(rng):
+def test_pairwise_is_symmetric_and_takes_the_better_direction(rng):
     structures = np.stack([random_cluster(rng, N) for _ in range(8)])
     for method in (
         congrust.FrameAlign(),
         congrust.BestOf([congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]),
     ):
-        pairs = method.all_pairs(structures)
-        grid = method.many_to_many(structures, structures)
+        pairs = method.pairwise(structures)
+        grid = method.pairwise(structures, structures)
         np.testing.assert_array_equal(pairs.distance, pairs.distance.T)
         assert (pairs.distance <= np.minimum(grid.distance, grid.distance.T) + 1e-12).all()
         applied = pairs.apply(structures)

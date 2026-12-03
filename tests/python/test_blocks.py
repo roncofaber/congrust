@@ -60,21 +60,3 @@ def test_kabsch_inverted(rng):
 def test_kabsch_rejects_mismatched_shapes(rng):
     with pytest.raises(ValueError):
         congrust.kabsch(random_cluster(rng, 4), random_cluster(rng, 5))
-
-
-def test_groups_from_labels():
-    groups = congrust.groups_from_labels(["O", "C", "O", "H", "C"])
-    assert [g.tolist() for g in groups] == [[0, 2], [1, 4], [3]]
-    assert all(g.dtype == np.int64 for g in groups)
-    with pytest.raises(ValueError):
-        congrust.groups_from_labels("OH2")
-
-
-def test_ase_helpers():
-    ase = pytest.importorskip("ase")
-    from congrust import ase as cg_ase
-
-    water = ase.Atoms("OH2", positions=[[0, 0, 0], [0.76, 0.59, 0], [-0.76, 0.59, 0]])
-    assert cg_ase.positions(water).shape == (3, 3)
-    assert cg_ase.positions([water, water]).shape == (2, 3, 3)
-    assert [g.tolist() for g in cg_ase.groups_by_element(water)] == [[0], [1, 2]]

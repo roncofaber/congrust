@@ -121,20 +121,6 @@ impl Method {
             Method::HarmonicAlign => "HarmonicAlign",
         }
     }
-
-    pub(crate) fn from_name(name: &str) -> Method {
-        [
-            Method::IterativeAlign,
-            Method::SphericalAlign,
-            Method::FrameAlign,
-            Method::BranchBoundAlign,
-            Method::PeriodicAlign,
-            Method::HarmonicAlign,
-        ]
-        .into_iter()
-        .find(|m| m.name() == name)
-        .unwrap_or_default()
-    }
 }
 
 #[cfg(feature = "serde")]
@@ -272,8 +258,8 @@ impl Alignment {
         self
     }
 
-    pub(crate) fn named(mut self, method: &'static str) -> Self {
-        self.method = Method::from_name(method);
+    pub(crate) fn named(mut self, method: Method) -> Self {
+        self.method = method;
         self
     }
 

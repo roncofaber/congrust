@@ -8,6 +8,9 @@ pub mod methods;
 pub mod motif_match;
 pub mod structure;
 
+#[cfg(test)]
+mod tests;
+
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use batch::{Alignments, BatchOptions};

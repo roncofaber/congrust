@@ -23,15 +23,15 @@ def structures(rng):
 def test_shapes(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
-    b = aligner.many_to_many(references, targets)
+    b = aligner.pairwise(references, targets)
     assert b.distance.shape == (3, 5)
     assert b.rotation.shape == (3, 5, 3, 3)
     assert b.translation.shape == (3, 5, 3)
     assert b.inverted.shape == (3, 5) and b.inverted.dtype == bool
-    assert b.permutation.shape == (3, 5, N) and b.permutation.dtype == np.int32
+    assert b.permutation.shape == (3, 5, N) and b.permutation.dtype == np.uint32
     assert b.apply(targets).shape == (3, 5, N, 3)
 
-    o = aligner.one_to_many(references[0], targets)
+    o = aligner.align_many(references[0], targets)
     assert o.distance.shape == (5,)
     assert o.rotation.shape == (5, 3, 3)
     assert o.translation.shape == (5, 3)
@@ -40,14 +40,14 @@ def test_shapes(structures):
     assert o.apply(targets).shape == (5, N, 3)
     np.testing.assert_array_equal(o.distance, b.distance[0])
 
-    p = aligner.all_pairs(targets)
+    p = aligner.pairwise(targets)
     assert p.distance.shape == (5, 5)
     assert p.permutation.shape == (5, 5, N)
 
 
 def test_apply_matches_distance(structures):
     references, targets = structures
-    batch = congrust.IterativeAlign().many_to_many(references, targets)
+    batch = congrust.IterativeAlign().pairwise(references, targets)
     aligned = batch.apply(targets)
     for i in range(3):
         for j in range(5):
@@ -55,9 +55,9 @@ def test_apply_matches_distance(structures):
             assert abs(direct - batch.distance[i, j]) < 1e-9
 
 
-def test_all_pairs_apply_matches_distance(structures):
+def test_pairwise_apply_matches_distance(structures):
     _, targets = structures
-    batch = congrust.IterativeAlign().all_pairs(targets)
+    batch = congrust.IterativeAlign().pairwise(targets)
     aligned = batch.apply(targets)
     for i in range(5):
         for j in range(5):
@@ -71,69 +71,101 @@ def test_zero_structures_give_empty_results(structures, distances_only):
     none = np.empty((0, N, 3))
     kwargs = {"distances_only": distances_only}
     results = {
-        (0,): aligner.one_to_many(references[0], none, **kwargs),
-        (0, 5): aligner.many_to_many(none, targets, **kwargs),
-        (3, 0): aligner.many_to_many(references, none, **kwargs),
-        (0, 0): aligner.all_pairs(none, **kwargs),
+        (0,): aligner.align_many(references[0], none, **kwargs),
+        (0, 5): aligner.pairwise(none, targets, **kwargs),
+        (3, 0): aligner.pairwise(references, none, **kwargs),
+        (0, 0): aligner.pairwise(none, **kwargs),
     }
     for shape, batch in results.items():
         assert batch.distance.shape == shape
         if not distances_only:
             assert batch.rotation.shape == (*shape, 3, 3)
-            assert batch.permutation.shape == (*shape, N)
+            assert batch.permutation.shape[:-1] == shape
 
 
 def test_distances_only(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
-    full = aligner.many_to_many(references, targets)
-    light = aligner.many_to_many(references, targets, distances_only=True)
+    full = aligner.pairwise(references, targets)
+    light = aligner.pairwise(references, targets, distances_only=True)
     assert light.rotation is None and light.translation is None
     assert light.inverted is None and light.permutation is None
     np.testing.assert_array_equal(light.distance, full.distance)
-    with pytest.raises(ValueError):
+    with pytest.raises(congrust.Error):
         light.apply(targets)
 
 
 def test_results_do_not_depend_on_threads(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
-    one = aligner.many_to_many(references, targets, threads=1)
-    many = aligner.many_to_many(references, targets, threads=4)
+    one = aligner.pairwise(references, targets, threads=1)
+    many = aligner.pairwise(references, targets, threads=4)
     np.testing.assert_array_equal(one.distance, many.distance)
     np.testing.assert_array_equal(one.permutation, many.permutation)
 
 
 @pytest.mark.parametrize("threads", [0, -1])
-def test_invalid_threads_raise_value_error(structures, threads):
+def test_invalid_threads_raise_error(structures, threads):
     references, targets = structures
-    with pytest.raises(ValueError):
-        congrust.IterativeAlign().many_to_many(references, targets, threads=threads)
+    with pytest.raises(congrust.Error):
+        congrust.IterativeAlign().pairwise(references, targets, threads=threads)
 
 
-def test_invalid_batches_raise_value_error(structures):
+def test_invalid_batches_raise_error(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
-    with pytest.raises(ValueError):
-        aligner.many_to_many(references, targets[:, :5])
-    with pytest.raises(ValueError):
-        aligner.one_to_many(references[0], targets[:, :5])
-    with pytest.raises(ValueError):
-        aligner.many_to_many(references[0], targets)
+    with pytest.raises(congrust.Error):
+        aligner.pairwise(references, targets[:, :5])
+    with pytest.raises(congrust.Error):
+        aligner.align_many(references[0], targets[:, :5])
+    with pytest.raises(congrust.Error):
+        aligner.pairwise(references[0], targets)
     bad = targets.copy()
     bad[1, 2, 0] = np.inf
-    with pytest.raises(ValueError):
-        aligner.all_pairs(bad)
-    with pytest.raises(ValueError):
-        congrust.IterativeAlign(groups=[[0, 1]]).one_to_many(references[0], targets)
+    with pytest.raises(congrust.Error):
+        aligner.pairwise(bad)
+    labelled = congrust.Structure(references[0], [0, 0, 0, 1, 1, 1, 1, 1])
+    with pytest.raises(congrust.Error):
+        aligner.align_many(labelled, targets)
 
 
-def test_groups_none_adapts_to_each_call(rng):
+def test_errors_name_the_offending_index(structures):
+    references, targets = structures
+    aligner = congrust.IterativeAlign()
+    odd = list(targets)
+    odd[3] = odd[3][:5]
+    with pytest.raises(congrust.Error, match=r"structure 3"):
+        aligner.align_many(references[0], odd)
+    with pytest.raises(congrust.Error, match=r"structure 3"):
+        aligner.pairwise(odd)
+    with pytest.raises(congrust.Error, match=r"others\[3\]"):
+        aligner.pairwise(list(references), odd)
+    nan = np.array(targets)
+    nan[2, 0, 0] = np.nan
+    with pytest.raises(congrust.Error, match=r"targets\[2\]"):
+        aligner.align_many(references[0], list(nan))
+
+
+def test_batch_inputs_agree(structures):
+    references, targets = structures
+    aligner = congrust.IterativeAlign()
+    from_array = aligner.align_many(references[0], targets)
+    from_structures = aligner.align_many(
+        congrust.Structure(references[0]), [congrust.Structure(t) for t in targets]
+    )
+    from_lists = aligner.align_many(references[0].tolist(), [t.tolist() for t in targets])
+    for other in (from_structures, from_lists):
+        np.testing.assert_array_equal(from_array.distance, other.distance)
+        np.testing.assert_array_equal(from_array.permutation, other.permutation)
+        np.testing.assert_array_equal(from_array.rotation, other.rotation)
+
+
+def test_unlabelled_adapts_to_each_call(rng):
     aligner = congrust.IterativeAlign()
     for n in (4, 9):
         a = random_cluster(rng, n)
         assert aligner.align(a, a).distance < 1e-9
-        assert aligner.one_to_many(a, a[None]).distance[0] < 1e-9
+        assert aligner.align_many(a, a[None]).distance[0] < 1e-9
 
 
 @pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two cores")
@@ -143,7 +175,7 @@ def test_releases_gil(rng):
     aligner = congrust.IterativeAlign()
 
     def work():
-        aligner.many_to_many(sets, sets, threads=1, distances_only=True)
+        aligner.pairwise(sets, sets, threads=1, distances_only=True)
 
     work()
     start = time.perf_counter()
@@ -163,12 +195,12 @@ def test_releases_gil(rng):
 def test_forked_child_can_run_batches_after_parent_used_the_pool(rng):
     sets = np.stack([random_cluster(rng, 8) for _ in range(6)])
     aligner = congrust.IterativeAlign()
-    aligner.many_to_many(sets, sets, threads=2, distances_only=True)
+    aligner.pairwise(sets, sets, threads=2, distances_only=True)
     pid = os.fork()
     if pid == 0:
         code = 1
         try:
-            aligner.many_to_many(sets, sets, threads=2, distances_only=True)
+            aligner.pairwise(sets, sets, threads=2, distances_only=True)
             code = 0
         finally:
             os._exit(code)

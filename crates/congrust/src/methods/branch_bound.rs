@@ -1,5 +1,5 @@
-use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
-use crate::alignment::Source;
+use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::alignment::{Method, Source};
 use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds::{
     self, norms, pair_costs, reduce_costs, rotate, upper_bound_rotated, Problem,
@@ -32,12 +32,16 @@ pub enum Seed {
     None,
 }
 
-/// The labelled form of [`BranchBoundKernel`].
-pub type BranchBoundAlign = Labelled<BranchBoundKernel>;
+public_aligner! {
+    /// Global alignment with a certificate, by branch and bound over the rotation ball.
+    BranchBoundAlign(BranchBoundKernel)
+}
 
 impl BranchBoundAlign {
     pub fn new() -> Self {
-        Labelled::from_kernel(BranchBoundKernel::new(Groups::single(0)))
+        Self(Labelled::from_kernel(BranchBoundKernel::new(
+            Groups::single(0),
+        )))
     }
 }
 
@@ -71,8 +75,7 @@ impl Recompose for BranchBoundKernel {
 
 /// Global alignment by best-first branch and bound over the rotation ball, with a lower bound that stays valid for every rotation in a cube. The result carries a proven `lower_bound` on the best distance; it is `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance found, and otherwise the search ran out of `max_cubes` bounds.
 #[derive(Debug, Clone)]
-#[doc(hidden)]
-pub struct BranchBoundKernel {
+pub(crate) struct BranchBoundKernel {
     groups: Groups,
     abs_tol: f64,
     rel_tol: f64,
@@ -158,22 +161,6 @@ impl BranchBoundKernel {
 
     pub fn rel_tol(&self) -> f64 {
         self.rel_tol
-    }
-
-    pub fn max_cubes(&self) -> usize {
-        self.max_cubes
-    }
-
-    pub fn seed(&self) -> Seed {
-        self.seed
-    }
-
-    pub fn max_iter(&self) -> usize {
-        self.iterative.max_iter
-    }
-
-    pub fn strict(&self) -> bool {
-        self.strict
     }
 
     fn tolerance(&self, distance: f64) -> f64 {
@@ -309,7 +296,7 @@ impl Space for CubeSpace<'_> {
 }
 
 #[derive(Debug, Clone)]
-pub struct BranchBoundPrepared {
+pub(crate) struct BranchBoundPrepared {
     centred: Vec<Point>,
     centroid: Point,
     norms: Vec<f64>,
@@ -318,7 +305,7 @@ pub struct BranchBoundPrepared {
 }
 
 #[derive(Debug)]
-pub struct BranchBoundWorkspace {
+pub(crate) struct BranchBoundWorkspace {
     bounds: bnb_bounds::Workspace,
     refine: refine::Workspace,
     spherical: Option<SphericalWorkspace>,
@@ -332,8 +319,8 @@ impl GroupAligner for BranchBoundKernel {
     type Prepared = BranchBoundPrepared;
     type Workspace = BranchBoundWorkspace;
 
-    fn method_name(&self) -> &'static str {
-        "BranchBoundAlign"
+    fn producer(&self) -> Method {
+        Method::BranchBoundAlign
     }
 
     fn groups(&self) -> &Groups {

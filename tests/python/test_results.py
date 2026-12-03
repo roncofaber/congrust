@@ -231,18 +231,35 @@ def test_periodic_apply_rejects_a_different_cell(rng):
 
 
 def test_alignments_validates_source_and_targets():
-    shape = (2,)
-    args = (np.zeros(shape), np.zeros(shape), np.zeros(shape), None)
-    tail = (np.full(shape, np.nan), np.zeros(shape, bool))
-    for source in ([1, 1], [300, 1], [-1, 1], [10, 1]):
-        try:
-            congrust.Alignments(*args, source, *tail)
-        except congrust.Error:
-            continue
-        assert source == [1, 1]
+    def build(shape, source):
+        args = (np.zeros(shape), np.zeros(shape), np.zeros(shape), None)
+        return congrust.Alignments(*args, source, np.full(shape, np.nan), np.zeros(shape, bool))
+
+    assert build((2,), [1, 1]).source.tolist() == [1, 1]
+    assert build((0,), []).source.shape == (0,)
+    for source in ([300, 1], [-1, 1], [10, 1]):
+        with pytest.raises(congrust.Error, match="source"):
+            build((2,), source)
     batch, _ = make_batch(np.random.default_rng(1), (2,))
     with pytest.raises(congrust.Error):
         batch.apply(5)
+
+
+@pytest.mark.parametrize("cell", [None, np.diag([5.0, 6.0, 7.0])])
+@pytest.mark.parametrize("inverted", [False, True])
+def test_python_inverse_matches_the_rust_inverse(rng, cell, inverted):
+    from congrust import _core
+
+    alignment, _, _ = make(rng, inverted=inverted, cell=cell)
+    inverse = alignment.inverse()
+    raw = _core.inverse(
+        alignment.rotation, alignment.translation, alignment.inverted,
+        alignment.permutation.tolist(), None if cell is None else alignment.cell.tolist(),
+    )
+    rust_rotation, rust_translation, rust_permutation = raw[1]
+    np.testing.assert_array_equal(inverse.rotation, rust_rotation)
+    np.testing.assert_allclose(inverse.translation, rust_translation, atol=1e-12)
+    np.testing.assert_array_equal(inverse.permutation, rust_permutation)
 
 
 def test_pickle_and_deepcopy_round_trip(rng):

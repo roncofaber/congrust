@@ -3,25 +3,61 @@ from numpy.typing import NDArray
 
 __version__: str
 
+_Labels = list[int] | list[str] | None
+_Cell = list[list[float]] | None
+_In = tuple[NDArray[np.float64], _Labels, NDArray[np.float64] | None, _Cell]
 _Alignment = tuple[
-    float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32], int, int,
-    float | None, bool, float, float,
+    tuple[float, float, float, bool, int, int, float | None, bool],
+    tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.uint32]],
+    str,
+    _Cell,
 ]
 _Batch = tuple[
-    NDArray[np.float64],
-    NDArray[np.float64] | None,
-    NDArray[np.float64] | None,
-    NDArray[np.bool_] | None,
-    NDArray[np.uint32] | None,
-    NDArray[np.uint8],
-    NDArray[np.float64],
-    NDArray[np.bool_],
-    NDArray[np.float64],
-    NDArray[np.float64],
+    tuple[
+        NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.uint8],
+        NDArray[np.float64], NDArray[np.bool_], NDArray[np.uint8],
+    ],
+    tuple[
+        NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_], NDArray[np.uint32],
+        NDArray[np.int32],
+    ] | None,
+    list[str],
+    _Cell,
 ]
-_Groups = list[list[int]] | None
+_Match = tuple[
+    tuple[float, float, float, bool, bool, int, int],
+    tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    tuple[NDArray[np.uint32], NDArray[np.uint32], NDArray[np.int32] | None],
+    str | None,
+]
+_CommonResult = tuple[
+    tuple[
+        tuple[float, float, float, bool, float],
+        tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    ],
+    tuple[
+        NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32],
+        NDArray[np.int32] | None, str | None,
+    ],
+    tuple[int, int, int | None, bool, bool],
+]
 
-class Spherical:
+class _Aligner:
+    def align(self, reference: _In, target: _In) -> _Alignment: ...
+    def align_many(
+        self, reference: _In, targets: list[_In], threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def pairwise(
+        self, structures: list[_In], others: list[_In] | None, threads: int | None,
+        distances_only: bool,
+    ) -> _Batch: ...
+
+class Iterative(_Aligner):
+    invert: bool
+    max_iter: int
+    def __init__(self, invert: bool, max_iter: int) -> None: ...
+
+class Spherical(_Aligner):
     scale: float
     lmax: int
     invert: bool
@@ -29,52 +65,24 @@ class Spherical:
     n_refine_peaks: int
     max_iter: int
     strict: bool
-    groups: _Groups
     def __init__(
-        self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int,
-        n_refine_peaks: int, max_iter: int, strict: bool,
+        self, scale: float, lmax: int, invert: bool, n_peaks: int, n_refine_peaks: int,
+        max_iter: int, strict: bool,
     ) -> None: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
 
-class Frame:
+class Frame(_Aligner):
     k_ref: int
     cutoff_factor: float
     n_frames: int
     invert: bool
     max_iter: int
     strict: bool
-    groups: _Groups
     def __init__(
-        self, groups: _Groups, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool,
-        max_iter: int, strict: bool,
+        self, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool, max_iter: int,
+        strict: bool,
     ) -> None: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
 
-class BranchBound:
+class BranchBound(_Aligner):
     invert: bool
     abs_tol: float
     rel_tol: float
@@ -82,28 +90,12 @@ class BranchBound:
     seed: str
     max_iter: int
     strict: bool
-    groups: _Groups
     def __init__(
-        self, groups: _Groups, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int,
-        seed: str, max_iter: int, strict: bool,
+        self, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int, seed: str,
+        max_iter: int, strict: bool,
     ) -> None: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
 
-class Periodic:
-    lattice: list[list[float]]
-    groups: _Groups
+class Periodic(_Aligner):
     method_name: str
     scale: float | None
     symmetries: bool
@@ -115,33 +107,12 @@ class Periodic:
     max_cubes: int
     strict: bool
     def __init__(
-        self, lattice: list[list[float]], groups: _Groups, method: str, scale: float | None,
-        symmetries: bool, invert: bool, n_peaks: int, max_iter: int, abs_tol: float,
-        rel_tol: float, max_cubes: int, strict: bool,
+        self, method: str, scale: float | None, symmetries: bool, invert: bool, n_peaks: int,
+        max_iter: int, abs_tol: float, rel_tol: float, max_cubes: int, strict: bool,
     ) -> None: ...
-    def apply(
-        self, rotation: NDArray[np.float64], translation: list[float], inverted: bool,
-        permutation: list[int], target: NDArray[np.float64],
-    ) -> NDArray[np.float64]: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
 
-_Sub = tuple[
-    float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool,
-    NDArray[np.uint32], NDArray[np.uint32], NDArray[np.int32] | None, bool, int, int,
-]
-_Lattice = list[list[float]] | None
+class Best(_Aligner):
+    def __init__(self, members: list[object]) -> None: ...
 
 class Motif:
     invert: bool
@@ -155,29 +126,14 @@ class Motif:
         self, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int,
         n_per_centre: int, max_iter: int, strict: bool,
     ) -> None: ...
-    def align(
-        self, motif: NDArray[np.float64], motif_labels: list[str],
-        structure: NDArray[np.float64], structure_labels: list[str], cell: _Lattice,
-    ) -> _Sub: ...
+    def align(self, motif: _In, target: _In) -> _Match: ...
     def find_all(
-        self, motif: NDArray[np.float64], motif_labels: list[str],
-        structure: NDArray[np.float64], structure_labels: list[str], cell: _Lattice,
-        max_rmsd: float | None, top_k: int | None, max_overlap: float,
-    ) -> list[_Sub]: ...
-    def one_to_many(
-        self, motif: NDArray[np.float64], motif_labels: list[str],
-        structures: list[NDArray[np.float64]], structures_labels: list[list[str]],
-        cells: list[_Lattice], threads: int | None,
-    ) -> list[_Sub]: ...
-
-_CommonResult = tuple[
-    tuple[float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool, float],
-    tuple[
-        NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32],
-        NDArray[np.int32] | None, str | None,
-    ],
-    tuple[int, int, int | None, bool, bool],
-]
+        self, motif: _In, target: _In, max_rmsd: float | None, top_k: int | None,
+        max_overlap: float,
+    ) -> list[_Match]: ...
+    def align_many(
+        self, motif: _In, targets: list[_In], threads: int | None,
+    ) -> list[_Match]: ...
 
 class Common:
     tolerance: float
@@ -197,38 +153,17 @@ class Common:
         max_pairs: int, min_matched: int, max_iter: int, max_nodes: int, max_expansions: int,
         strict: bool, max_work: int | None,
     ) -> None: ...
-    def align(
-        self, a: NDArray[np.float64], a_labels: list[str],
-        b: NDArray[np.float64], b_labels: list[str], cell: _Lattice,
-    ) -> _CommonResult | None: ...
-    def one_to_many(
-        self, a: NDArray[np.float64], a_labels: list[str],
-        structures: list[NDArray[np.float64]], structures_labels: list[list[str]],
-        cells: list[_Lattice], threads: int | None,
+    def align(self, a: _In, b: _In) -> _CommonResult | None: ...
+    def align_many(
+        self, a: _In, targets: list[_In], threads: int | None,
     ) -> list[_CommonResult | None]: ...
 
-class Best:
-    def __init__(self, members: list[object]) -> None: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-
-def align(
-    reference: NDArray[np.float64], target: NDArray[np.float64],
-    groups: _Groups, invert: bool, max_iter: int,
-) -> _Alignment: ...
 def kabsch_fit(
     reference: NDArray[np.float64], target: NDArray[np.float64], inverted: bool
+) -> _Alignment: ...
+def inverse(
+    rotation: NDArray[np.float64], translation: list[float], inverted: bool,
+    permutation: list[int], cell: _Cell,
 ) -> _Alignment: ...
 def real_wigner_d(
     l: int, rotations: NDArray[np.float64], order: str
@@ -243,19 +178,3 @@ def rotate_l(
 def euler_to_rotations(angles: NDArray[np.float64]) -> NDArray[np.float64]: ...
 def rotations_to_euler(rotations: NDArray[np.float64]) -> NDArray[np.float64]: ...
 def assign(cost: NDArray[np.float64]) -> NDArray[np.int64]: ...
-def check_cell(lattice: list[list[float]]) -> None: ...
-def one_to_many(
-    reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-    groups: _Groups, invert: bool, max_iter: int,
-    threads: int | None, distances_only: bool,
-) -> _Batch: ...
-def many_to_many(
-    references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-    groups: _Groups, invert: bool, max_iter: int,
-    threads: int | None, distances_only: bool,
-) -> _Batch: ...
-def all_pairs(
-    structures: NDArray[np.float64], n_atoms: int,
-    groups: _Groups, invert: bool, max_iter: int,
-    threads: int | None, distances_only: bool,
-) -> _Batch: ...
