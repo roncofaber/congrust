@@ -75,7 +75,7 @@ impl Source {
 /// The result of aligning a target onto a reference.
 ///
 /// `aligned[i] = s * R @ target[permutation[i]] + translation` with `s = -1` when `inverted`; a periodic result also wraps each aligned atom into its cell. `distance` is the Euclidean norm of the deviations, `rmsd` is `distance / sqrt(n)` and `max_deviation` is the largest single-atom deviation (minimum image for periodic results).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Alignment {
     pub(crate) distance: f64,
@@ -91,6 +91,22 @@ pub struct Alignment {
     pub(crate) cell: Option<Cell>,
 }
 
+impl PartialEq for Alignment {
+    fn eq(&self, other: &Self) -> bool {
+        self.distance == other.distance
+            && self.rmsd == other.rmsd
+            && self.max_deviation.to_bits() == other.max_deviation.to_bits()
+            && self.rotation == other.rotation
+            && self.translation == other.translation
+            && self.inverted == other.inverted
+            && self.permutation == other.permutation
+            && self.source == other.source
+            && self.lower_bound.map(f64::to_bits) == other.lower_bound.map(f64::to_bits)
+            && self.certified == other.certified
+            && self.cell == other.cell
+    }
+}
+
 fn rms(distance: f64, n: usize) -> f64 {
     if n == 0 {
         0.0
@@ -104,7 +120,7 @@ fn rotate(r: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
 }
 
 impl Alignment {
-    /// `max_deviation` is NaN until set with [`Alignment::with_max_deviation`].
+    /// `max_deviation` is NaN until the producer records it.
     pub fn new(
         distance: f64,
         rotation: [[f64; 3]; 3],
@@ -176,11 +192,6 @@ impl Alignment {
 
     pub fn with_cell(mut self, cell: Cell) -> Self {
         self.cell = Some(cell);
-        self
-    }
-
-    pub fn with_max_deviation(mut self, max_deviation: f64) -> Self {
-        self.max_deviation = max_deviation;
         self
     }
 
@@ -333,6 +344,13 @@ mod tests {
     #[test]
     fn apply_with_inversion_negates_before_rotation() {
         check_roundtrip(true);
+    }
+
+    #[test]
+    fn a_result_without_max_deviation_equals_its_clone() {
+        let a = Alignment::new(1.0, RZ, [0.0; 3], false, Permutation::identity(4));
+        assert!(a.max_deviation().is_nan());
+        assert_eq!(a, a.clone());
     }
 
     #[test]

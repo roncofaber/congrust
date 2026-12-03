@@ -1,0 +1,301 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::blocks::cell::Cell;
+use crate::blocks::groups::Groups;
+use crate::{Alignment, Error, Point, Result};
+
+const CELL_RTOL: f64 = 1e-5;
+const CELL_ATOL: f64 = 1e-8;
+
+/// An atom label: an integer or a string. Labels compare exactly; an integer never equals a string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Label {
+    Int(i64),
+    Str(Arc<str>),
+}
+
+impl From<&str> for Label {
+    fn from(s: &str) -> Self {
+        Label::Str(s.into())
+    }
+}
+
+impl From<String> for Label {
+    fn from(s: String) -> Self {
+        Label::Str(s.into())
+    }
+}
+
+impl From<&String> for Label {
+    fn from(s: &String) -> Self {
+        Label::Str(s.as_str().into())
+    }
+}
+
+macro_rules! label_from_int {
+    ($($t:ty),*) => {$(
+        impl From<$t> for Label {
+            fn from(i: $t) -> Self {
+                Label::Int(i64::from(i))
+            }
+        }
+    )*};
+}
+label_from_int!(i8, i16, i32, i64, u8, u16, u32);
+
+macro_rules! label_try_from_int {
+    ($($t:ty),*) => {$(
+        impl TryFrom<$t> for Label {
+            type Error = Error;
+            fn try_from(i: $t) -> Result<Self> {
+                i64::try_from(i).map(Label::Int).map_err(|_| {
+                    Error::InvalidParameter(format!("integer label {i} does not fit in i64"))
+                })
+            }
+        }
+    )*};
+}
+label_try_from_int!(u64, usize, i128, u128);
+
+#[derive(Debug, Clone)]
+struct Labels {
+    /// Per atom, the index of its label in order of first appearance.
+    ids: Vec<u32>,
+    distinct: Vec<Label>,
+}
+
+/// Atom positions with optional labels, weights and a periodic cell.
+///
+/// Atoms pair only within equal labels, and the atom order may differ between two structures. Labels are interned when they are set and compared exactly.
+#[derive(Debug, Clone)]
+pub struct Structure<'a> {
+    positions: &'a [Point],
+    labels: Option<Labels>,
+    weights: Option<&'a [f64]>,
+    cell: Option<Cell>,
+}
+
+impl<'a> Structure<'a> {
+    pub fn new(positions: &'a [Point]) -> Structure<'a> {
+        Structure {
+            positions,
+            labels: None,
+            weights: None,
+            cell: None,
+        }
+    }
+
+    /// One label per atom; atoms pair only within equal labels.
+    pub fn with_labels<L: Clone + Into<Label>>(mut self, labels: &[L]) -> Result<Self> {
+        if labels.len() != self.positions.len() {
+            return Err(Error::ShapeMismatch {
+                expected: self.positions.len(),
+                found: labels.len(),
+            });
+        }
+        let mut slot: HashMap<Label, u32> = HashMap::new();
+        let mut distinct: Vec<Label> = Vec::new();
+        let mut ids = Vec::with_capacity(labels.len());
+        for label in labels {
+            let label: Label = label.clone().into();
+            let id = match slot.get(&label) {
+                Some(&id) => id,
+                None => {
+                    let id = distinct.len() as u32;
+                    slot.insert(label.clone(), id);
+                    distinct.push(label);
+                    id
+                }
+            };
+            ids.push(id);
+        }
+        let ints = distinct
+            .iter()
+            .filter(|l| matches!(l, Label::Int(_)))
+            .count();
+        if ints != 0 && ints != distinct.len() {
+            return Err(Error::InvalidGroups(
+                "labels mix integers and strings".into(),
+            ));
+        }
+        self.labels = Some(Labels { ids, distinct });
+        Ok(self)
+    }
+
+    /// One weight per atom; the aligners do not use weights yet and reject structures that carry them.
+    pub fn with_weights(mut self, weights: &'a [f64]) -> Result<Self> {
+        if weights.len() != self.positions.len() {
+            return Err(Error::ShapeMismatch {
+                expected: self.positions.len(),
+                found: weights.len(),
+            });
+        }
+        self.weights = Some(weights);
+        Ok(self)
+    }
+
+    pub fn with_cell(mut self, cell: Cell) -> Self {
+        self.cell = Some(cell);
+        self
+    }
+
+    pub fn positions(&self) -> &'a [Point] {
+        self.positions
+    }
+
+    pub fn weights(&self) -> Option<&'a [f64]> {
+        self.weights
+    }
+
+    pub fn cell(&self) -> Option<&Cell> {
+        self.cell.as_ref()
+    }
+
+    pub fn len(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+}
+
+fn cells_agree(a: &Cell, b: &Cell) -> bool {
+    a.lattice()
+        .iter()
+        .flatten()
+        .zip(b.lattice().iter().flatten())
+        .all(|(x, y)| (x - y).abs() <= CELL_ATOL + CELL_RTOL * y.abs())
+}
+
+/// The target laid out in the reference's atom order, with the reference's label ids and the cell they share.
+pub(crate) struct Canonical<'a> {
+    pub reference: &'a [Point],
+    pub target: Cow<'a, [Point]>,
+    /// The reference's label id per atom, in order of first appearance; the group layout.
+    pub ids: Vec<u32>,
+    pub cell: Option<Cell>,
+    target_order: Option<Vec<u32>>,
+}
+
+impl<'a> Canonical<'a> {
+    pub fn new(reference: &Structure<'a>, target: &Structure<'a>) -> Result<Self> {
+        if reference.weights.is_some() || target.weights.is_some() {
+            return Err(Error::InvalidParameter(
+                "weights are not supported yet".into(),
+            ));
+        }
+        let cell = match (&reference.cell, &target.cell) {
+            (None, None) => None,
+            (Some(a), Some(b)) if cells_agree(a, b) => Some(a.clone()),
+            (Some(_), Some(_)) => {
+                return Err(Error::InvalidParameter(
+                    "the cells of the two structures disagree".into(),
+                ))
+            }
+            _ => {
+                return Err(Error::InvalidParameter(
+                    "only one of the two structures has a cell".into(),
+                ))
+            }
+        };
+        if reference.len() != target.len() {
+            return Err(Error::ShapeMismatch {
+                expected: reference.len(),
+                found: target.len(),
+            });
+        }
+        let (ids, target_order) = match (&reference.labels, &target.labels) {
+            (None, None) => (vec![0u32; reference.len()], None),
+            (Some(r), Some(t)) => {
+                let known: HashMap<&Label, u32> = r
+                    .distinct
+                    .iter()
+                    .enumerate()
+                    .map(|(id, l)| (l, id as u32))
+                    .collect();
+                let mut extra = 0u32;
+                let mapped: Vec<u32> = t
+                    .distinct
+                    .iter()
+                    .map(|l| {
+                        known.get(l).copied().unwrap_or_else(|| {
+                            extra += 1;
+                            r.distinct.len() as u32 + extra - 1
+                        })
+                    })
+                    .collect();
+                let target_ids: Vec<u32> = t.ids.iter().map(|&id| mapped[id as usize]).collect();
+                let n_ids = r.distinct.len() + extra as usize;
+                let count = |ids: &[u32]| {
+                    let mut counts = vec![0u32; n_ids];
+                    for &id in ids {
+                        counts[id as usize] += 1;
+                    }
+                    counts
+                };
+                let (reference_counts, target_counts) = (count(&r.ids), count(&target_ids));
+                if reference_counts != target_counts {
+                    return Err(Error::InvalidGroups(format!(
+                        "the structures have different label counts: reference {:?}, target {:?} (labels in order of first appearance in the reference, then labels only in the target)",
+                        &reference_counts[..r.distinct.len()],
+                        target_counts
+                    )));
+                }
+                let order: Option<Vec<u32>> = if target_ids == r.ids {
+                    None
+                } else {
+                    let mut queues: Vec<std::collections::VecDeque<u32>> =
+                        vec![Default::default(); n_ids];
+                    for (j, &id) in target_ids.iter().enumerate() {
+                        queues[id as usize].push_back(j as u32);
+                    }
+                    Some(
+                        r.ids
+                            .iter()
+                            .map(|&id| queues[id as usize].pop_front().unwrap_or(0))
+                            .collect(),
+                    )
+                };
+                (r.ids.clone(), order)
+            }
+            _ => {
+                return Err(Error::InvalidGroups(
+                    "one structure has labels and the other has none".into(),
+                ))
+            }
+        };
+        let target_points = match &target_order {
+            None => Cow::Borrowed(target.positions),
+            Some(order) => Cow::Owned(
+                order
+                    .iter()
+                    .map(|&j| target.positions[j as usize])
+                    .collect(),
+            ),
+        };
+        Ok(Canonical {
+            reference: reference.positions,
+            target: target_points,
+            ids,
+            cell,
+            target_order,
+        })
+    }
+
+    pub fn groups(&self) -> Groups {
+        Groups::from_labels(&self.ids)
+    }
+
+    /// Rewrites the permutation of a result found on the reordered target so that it indexes the caller's target.
+    pub fn restore(&self, mut alignment: Alignment) -> Alignment {
+        if let Some(order) = &self.target_order {
+            for p in &mut alignment.permutation.0 {
+                *p = order[*p as usize];
+            }
+        }
+        alignment
+    }
+}

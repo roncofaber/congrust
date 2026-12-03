@@ -1,6 +1,13 @@
+use congrust::aligner::GroupAligner;
+use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
+use congrust::methods::{
+    AnyKernel, BestOf, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel,
+    PeriodicKernel, SphericalKernel,
+};
 use congrust::{
-    Aligner, Alignment, BranchBoundAlign, FrameAlign, IterativeAlign, Point, SphericalAlign,
+    Aligner, Alignment, BranchBoundAlign, Error, FrameAlign, IterativeAlign, Label, PeriodicAlign,
+    Point, SphericalAlign, Structure,
 };
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -63,15 +70,8 @@ fn cube_with_centre() -> Vec<Point> {
     pts
 }
 
-fn two_groups(first: usize, n: usize) -> Groups {
-    Groups::new(
-        vec![
-            (0..first as u32).collect(),
-            (first as u32..n as u32).collect(),
-        ],
-        n,
-    )
-    .unwrap()
+fn two_labels(first: usize, n: usize) -> Vec<u8> {
+    (0..n).map(|i| u8::from(i >= first)).collect()
 }
 
 fn scrambled(
@@ -96,7 +96,7 @@ fn scrambled(
     q.iter().map(|&i| moved[i as usize]).collect()
 }
 
-fn pairs() -> Vec<(Vec<Point>, Vec<Point>, Groups)> {
+fn pairs() -> Vec<(Vec<Point>, Vec<Point>, Vec<u8>)> {
     let mut rng = ChaCha8Rng::seed_from_u64(2026);
     let mut out = Vec::new();
     for i in 0..N_PAIRS - 2 {
@@ -113,13 +113,13 @@ fn pairs() -> Vec<(Vec<Point>, Vec<Point>, Groups)> {
         let s = if i % 2 == 0 { 1.0 } else { -1.0 };
         let noise = if i % 3 == 0 { 0.2 } else { 0.0 };
         let target = scrambled(&mut rng, &reference, 6, s, noise);
-        out.push((reference, target, two_groups(6, n)));
+        out.push((reference, target, two_labels(6, n)));
     }
     let cube = cube_with_centre();
     let target = scrambled(&mut rng, &cube, 8, 1.0, 0.0);
-    out.push((cube.clone(), target, two_groups(8, 9)));
+    out.push((cube.clone(), target, two_labels(8, 9)));
     let target = scrambled(&mut rng, &cube, 8, -1.0, 0.05);
-    out.push((cube, target, two_groups(8, 9)));
+    out.push((cube, target, two_labels(8, 9)));
     out
 }
 
@@ -136,22 +136,36 @@ fn record(out: &mut String, label: &str, a: &Alignment) {
             write!(out, " {:016x}", x.to_bits()).unwrap();
         }
     }
+    for x in a.translation() {
+        write!(out, " {:016x}", x.to_bits()).unwrap();
+    }
     for j in &a.permutation().0 {
         write!(out, " {j}").unwrap();
     }
     out.push('\n');
 }
 
+fn align(
+    aligner: &impl Aligner,
+    reference: &[Point],
+    target: &[Point],
+    labels: &[u8],
+) -> Alignment {
+    let reference = Structure::new(reference).with_labels(labels).unwrap();
+    let target = Structure::new(target).with_labels(labels).unwrap();
+    aligner.align(&reference, &target).unwrap()
+}
+
 fn snapshot() -> String {
     let mut out = String::new();
-    for (i, (reference, target, groups)) in pairs().into_iter().enumerate() {
-        let iterative = IterativeAlign::new(groups.clone());
+    for (i, (reference, target, labels)) in pairs().into_iter().enumerate() {
+        let iterative = IterativeAlign::new();
         record(
             &mut out,
             &format!("iterative {i}"),
-            &iterative.align(&reference, &target).unwrap(),
+            &align(&iterative, &reference, &target, &labels),
         );
-        let spherical = SphericalAlign::new(groups, 1.0, 8)
+        let spherical = SphericalAlign::new(1.0, 8)
             .unwrap()
             .with_n_peaks(6)
             .unwrap()
@@ -159,7 +173,7 @@ fn snapshot() -> String {
         record(
             &mut out,
             &format!("spherical {i}"),
-            &spherical.align(&reference, &target).unwrap(),
+            &align(&spherical, &reference, &target, &labels),
         );
     }
     out
@@ -193,23 +207,20 @@ fn deviations(reference: &[Point], aligned: &[Point]) -> (f64, f64) {
 
 fn results() -> Vec<(Vec<Point>, Vec<Point>, Alignment)> {
     let mut out = Vec::new();
-    for (i, (reference, target, groups)) in pairs().into_iter().enumerate() {
-        let spherical = SphericalAlign::new(groups.clone(), 1.0, 8).unwrap();
+    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    for (i, (reference, target, labels)) in pairs().into_iter().enumerate() {
         let mut found = vec![
-            IterativeAlign::new(groups.clone())
-                .align(&reference, &target)
-                .unwrap(),
-            spherical.align(&reference, &target).unwrap(),
-            FrameAlign::new(groups.clone())
-                .align(&reference, &target)
-                .unwrap(),
+            align(&IterativeAlign::new(), &reference, &target, &labels),
+            align(&spherical, &reference, &target, &labels),
+            align(&FrameAlign::new(), &reference, &target, &labels),
         ];
         if i < 2 {
-            found.push(
-                BranchBoundAlign::new(groups)
-                    .align(&reference, &target)
-                    .unwrap(),
-            );
+            found.push(align(
+                &BranchBoundAlign::new(),
+                &reference,
+                &target,
+                &labels,
+            ));
         }
         out.extend(
             found
@@ -252,6 +263,262 @@ fn inverse_round_trips() {
             for k in 0..3 {
                 assert!((b[k] - t[k]).abs() < 1e-12);
             }
+        }
+    }
+}
+
+fn labelled<'a>(positions: &'a [Point], labels: &[&str]) -> Structure<'a> {
+    Structure::new(positions).with_labels(labels).unwrap()
+}
+
+#[test]
+fn label_order_independent() {
+    let names = ["O", "H"];
+    for (i, (reference, target, labels)) in pairs().into_iter().enumerate().take(6) {
+        let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+        let mut rng = ChaCha8Rng::seed_from_u64(900 + i as u64);
+        let mut order: Vec<usize> = (0..target.len()).collect();
+        order.shuffle(&mut rng);
+        let shuffled: Vec<Point> = order.iter().map(|&k| target[k]).collect();
+        let shuffled_labels: Vec<&str> = order.iter().map(|&k| labels[k]).collect();
+        assert_ne!(shuffled_labels, labels);
+        let mut sorted_order: Vec<usize> = (0..target.len()).collect();
+        sorted_order.sort_by_key(|&k| shuffled_labels[k] != "O");
+        let sorted: Vec<Point> = sorted_order.iter().map(|&k| shuffled[k]).collect();
+        let sorted_labels: Vec<&str> = sorted_order.iter().map(|&k| shuffled_labels[k]).collect();
+        let reference_structure = labelled(&reference, &labels);
+        let spherical = SphericalAlign::new(1.0, 8).unwrap();
+        for aligner in [
+            &IterativeAlign::new() as &dyn Aligner,
+            &spherical,
+            &FrameAlign::new(),
+        ] {
+            let a = aligner
+                .align(&reference_structure, &labelled(&shuffled, &shuffled_labels))
+                .unwrap();
+            let b = aligner
+                .align(&reference_structure, &labelled(&sorted, &sorted_labels))
+                .unwrap();
+            assert_eq!(a.distance().to_bits(), b.distance().to_bits(), "pair {i}");
+            assert_eq!(a.rotation(), b.rotation());
+            let (distance, _) = deviations(&reference, &a.apply(&shuffled).unwrap());
+            assert!((distance - a.distance()).abs() < 1e-12, "pair {i}");
+        }
+    }
+}
+
+fn index_groups(labels: &[u8]) -> Groups {
+    let mut members: Vec<Vec<u32>> = vec![Vec::new(); 2];
+    for (i, &l) in labels.iter().enumerate() {
+        members[l as usize].push(i as u32);
+    }
+    Groups::new(members, labels.len()).unwrap()
+}
+
+fn periodic_pair() -> (Vec<Point>, Vec<Point>, Vec<u8>, Cell) {
+    let mut rng = ChaCha8Rng::seed_from_u64(77);
+    let cell = Cell::new([[8.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 10.0]]).unwrap();
+    let mut points = || -> Vec<Point> {
+        (0..12)
+            .map(|_| {
+                [
+                    rng.gen_range(0.0..8.0),
+                    rng.gen_range(0.0..9.0),
+                    rng.gen_range(0.0..10.0),
+                ]
+            })
+            .collect()
+    };
+    (points(), points(), two_labels(7, 12), cell)
+}
+
+#[test]
+fn index_groups_equivalent() {
+    let strings = |labels: &[u8]| labels.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    for (i, (reference, target, labels)) in pairs().into_iter().enumerate() {
+        let groups = index_groups(&labels);
+        let names = strings(&labels);
+        let (a, b) = (
+            Structure::new(&reference).with_labels(&names).unwrap(),
+            Structure::new(&target).with_labels(&names).unwrap(),
+        );
+        let mut cases: Vec<(&str, Alignment, Alignment)> = vec![
+            (
+                "iterative",
+                IterativeAlign::new().align(&a, &b).unwrap(),
+                IterativeKernel::new(groups.clone())
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+            (
+                "spherical",
+                SphericalAlign::new(1.0, 8).unwrap().align(&a, &b).unwrap(),
+                SphericalKernel::new(groups.clone(), 1.0, 8)
+                    .unwrap()
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+            (
+                "frame",
+                FrameAlign::new().align(&a, &b).unwrap(),
+                FrameKernel::new(groups.clone())
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+        ];
+        if i < 2 {
+            cases.push((
+                "branch_bound",
+                BranchBoundAlign::new().align(&a, &b).unwrap(),
+                BranchBoundKernel::new(groups.clone())
+                    .align(&reference, &target)
+                    .unwrap(),
+            ));
+            let best = BestOf::new(vec![
+                SphericalAlign::new(1.0, 8).unwrap().into(),
+                FrameAlign::new().into(),
+            ])
+            .unwrap();
+            let kernel = BestOfKernel::new(vec![
+                AnyKernel::Spherical(SphericalKernel::new(groups.clone(), 1.0, 8).unwrap()),
+                AnyKernel::Frame(FrameKernel::new(groups.clone())),
+            ])
+            .unwrap();
+            cases.push((
+                "best_of",
+                best.align(&a, &b).unwrap(),
+                kernel.align(&reference, &target).unwrap(),
+            ));
+        }
+        for (name, new, old) in &cases {
+            assert_eq!(new, old, "{name} pair {i}");
+            assert_eq!(
+                new.translation().map(f64::to_bits),
+                old.translation().map(f64::to_bits)
+            );
+        }
+    }
+    let (reference, target, labels, cell) = periodic_pair();
+    let names = strings(&labels);
+    let a = Structure::new(&reference)
+        .with_labels(&names)
+        .unwrap()
+        .with_cell(cell.clone());
+    let b = Structure::new(&target)
+        .with_labels(&names)
+        .unwrap()
+        .with_cell(cell.clone());
+    let new = PeriodicAlign::new().align(&a, &b).unwrap();
+    let old = PeriodicKernel::new(cell, index_groups(&labels))
+        .unwrap()
+        .align(&reference, &target)
+        .unwrap();
+    assert_eq!(new, old);
+}
+
+#[test]
+fn errors_name_the_problem_and_degenerate_inputs_return() {
+    let points: Vec<Point> = (0..4)
+        .map(|i| [i as f64, (i * i) as f64, 0.5 * i as f64])
+        .collect();
+    let aligner = IterativeAlign::new();
+    let message = |result: Result<Alignment, Error>| result.unwrap_err().to_string();
+
+    let a = labelled(&points, &["x", "x", "x", "y"]);
+    let b = labelled(&points, &["x", "x", "y", "y"]);
+    let text = message(aligner.align(&a, &b));
+    assert!(text.contains("[3, 1]") && text.contains("[2, 2]"), "{text}");
+    let c = labelled(&points, &["x", "x", "x", "z"]);
+    assert!(message(aligner.align(&a, &c)).contains("[3, 1]"));
+
+    let mixed = Structure::new(&points).with_labels(&[
+        Label::Int(1),
+        Label::from("a"),
+        Label::Int(1),
+        Label::Int(2),
+    ]);
+    assert!(mixed.is_err());
+    assert!(Label::try_from(u64::MAX).is_err());
+    assert_eq!(Label::from(7u8), Label::Int(7));
+    let plain = Structure::new(&points);
+    assert!(message(aligner.align(&a, &plain)).contains("labels"));
+
+    let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+    let other = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.5, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+    let with_cell = Structure::new(&points).with_cell(cell.clone());
+    assert!(message(PeriodicAlign::new().align(&plain, &plain)).contains("cell"));
+    assert!(message(aligner.align(&with_cell, &with_cell)).contains("cell"));
+    let disagreeing = Structure::new(&points).with_cell(other);
+    assert!(message(PeriodicAlign::new().align(&with_cell, &disagreeing)).contains("disagree"));
+    assert!(message(PeriodicAlign::new().align(&with_cell, &plain)).contains("only one"));
+
+    let weights = [1.0; 4];
+    let weighted = Structure::new(&points).with_weights(&weights).unwrap();
+    assert!(message(aligner.align(&weighted, &plain)).contains("weights are not supported yet"));
+    let best = BestOf::new(vec![FrameAlign::new().into()]).unwrap();
+    assert!(message(best.align(&plain, &weighted)).contains("weights are not supported yet"));
+
+    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    for n in [1usize, 2] {
+        let few = &points[..n];
+        let one = vec!["x"; n];
+        let distinct: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        for aligner in [&aligner as &dyn Aligner, &spherical, &FrameAlign::new()] {
+            let _ = aligner.align(&labelled(few, &one), &labelled(few, &one));
+            let _ = aligner.align(
+                &Structure::new(few).with_labels(&distinct).unwrap(),
+                &Structure::new(few).with_labels(&distinct).unwrap(),
+            );
+        }
+        let result = aligner
+            .align(&labelled(few, &one), &labelled(few, &one))
+            .unwrap();
+        assert!(result.distance() < 1e-12);
+    }
+}
+
+#[test]
+fn non_contiguous_labels_match_index_groups_bit_for_bit() {
+    let mut rng = ChaCha8Rng::seed_from_u64(31);
+    let labels = ["A", "B", "A", "B", "A"];
+    let groups = Groups::new(vec![vec![0, 2, 4], vec![1, 3]], 5).unwrap();
+    for _ in 0..8 {
+        let reference: Vec<Point> = (0..5)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-3.0..3.0)))
+            .collect();
+        let target: Vec<Point> = (0..5)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-3.0..3.0)))
+            .collect();
+        let (a, b) = (labelled(&reference, &labels), labelled(&target, &labels));
+        let spherical = SphericalAlign::new(1.0, 8).unwrap();
+        let cases = [
+            (
+                IterativeAlign::new().align(&a, &b).unwrap(),
+                IterativeKernel::new(groups.clone())
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+            (
+                spherical.align(&a, &b).unwrap(),
+                SphericalKernel::new(groups.clone(), 1.0, 8)
+                    .unwrap()
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+            (
+                FrameAlign::new().align(&a, &b).unwrap(),
+                FrameKernel::new(groups.clone())
+                    .align(&reference, &target)
+                    .unwrap(),
+            ),
+        ];
+        for (new, old) in &cases {
+            assert_eq!(new, old);
+            assert_eq!(
+                new.translation().map(f64::to_bits),
+                old.translation().map(f64::to_bits)
+            );
+            assert_eq!(new.distance().to_bits(), old.distance().to_bits());
         }
     }
 }

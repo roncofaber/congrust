@@ -1,51 +1,53 @@
-use crate::aligner::Aligner;
+use crate::aligner::{GroupAligner, Labelled, Recompose};
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
+use crate::methods::{BranchBoundAlign, FrameAlign, IterativeAlign, PeriodicAlign, SphericalAlign};
 use crate::methods::{
-    BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, FrameAlign, FramePrepared,
-    FrameWorkspace, IterativeAlign, IterativePrepared, PeriodicAlign, PeriodicMethod,
-    PeriodicPrepared, PeriodicWorkspace, SphericalAlign, SphericalPrepared, SphericalWorkspace,
+    BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace, FrameKernel, FramePrepared,
+    FrameWorkspace, IterativeKernel, IterativePrepared, PeriodicKernel, PeriodicMethod,
+    PeriodicPrepared, PeriodicWorkspace, SphericalKernel, SphericalPrepared, SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum AnyAligner {
-    Iterative(IterativeAlign),
-    Spherical(SphericalAlign),
-    Frame(FrameAlign),
-    BranchBound(BranchBoundAlign),
-    Periodic(PeriodicAlign),
+#[doc(hidden)]
+pub enum AnyKernel {
+    Iterative(IterativeKernel),
+    Spherical(SphericalKernel),
+    Frame(FrameKernel),
+    BranchBound(BranchBoundKernel),
+    Periodic(PeriodicKernel),
 }
 
-impl From<PeriodicAlign> for AnyAligner {
-    fn from(m: PeriodicAlign) -> Self {
-        AnyAligner::Periodic(m)
+impl From<PeriodicKernel> for AnyKernel {
+    fn from(m: PeriodicKernel) -> Self {
+        AnyKernel::Periodic(m)
     }
 }
 
-impl From<BranchBoundAlign> for AnyAligner {
-    fn from(m: BranchBoundAlign) -> Self {
-        AnyAligner::BranchBound(m)
+impl From<BranchBoundKernel> for AnyKernel {
+    fn from(m: BranchBoundKernel) -> Self {
+        AnyKernel::BranchBound(m)
     }
 }
 
-impl From<IterativeAlign> for AnyAligner {
-    fn from(m: IterativeAlign) -> Self {
-        AnyAligner::Iterative(m)
+impl From<IterativeKernel> for AnyKernel {
+    fn from(m: IterativeKernel) -> Self {
+        AnyKernel::Iterative(m)
     }
 }
 
-impl From<SphericalAlign> for AnyAligner {
-    fn from(m: SphericalAlign) -> Self {
-        AnyAligner::Spherical(m)
+impl From<SphericalKernel> for AnyKernel {
+    fn from(m: SphericalKernel) -> Self {
+        AnyKernel::Spherical(m)
     }
 }
 
-impl From<FrameAlign> for AnyAligner {
-    fn from(m: FrameAlign) -> Self {
-        AnyAligner::Frame(m)
+impl From<FrameKernel> for AnyKernel {
+    fn from(m: FrameKernel) -> Self {
+        AnyKernel::Frame(m)
     }
 }
 
@@ -69,51 +71,51 @@ pub enum AnyWorkspace {
     Periodic(Box<PeriodicWorkspace>),
 }
 
-impl AnyAligner {
+impl AnyKernel {
     fn groups(&self) -> &Groups {
         match self {
-            AnyAligner::Iterative(m) => m.groups(),
-            AnyAligner::Spherical(m) => m.groups(),
-            AnyAligner::Frame(m) => m.groups(),
-            AnyAligner::BranchBound(m) => m.groups(),
-            AnyAligner::Periodic(m) => m.groups(),
+            AnyKernel::Iterative(m) => m.groups(),
+            AnyKernel::Spherical(m) => m.groups(),
+            AnyKernel::Frame(m) => m.groups(),
+            AnyKernel::BranchBound(m) => m.groups(),
+            AnyKernel::Periodic(m) => m.groups(),
         }
     }
 
     fn cell(&self) -> Option<&Cell> {
         match self {
-            AnyAligner::Periodic(m) => Some(m.cell()),
+            AnyKernel::Periodic(m) => Some(m.cell()),
             _ => None,
         }
     }
 
     fn symmetric(&self) -> bool {
         match self {
-            AnyAligner::Iterative(m) => m.symmetric(),
-            AnyAligner::Spherical(m) => m.symmetric(),
-            AnyAligner::Frame(m) => m.symmetric(),
-            AnyAligner::BranchBound(m) => m.symmetric(),
-            AnyAligner::Periodic(m) => m.symmetric(),
+            AnyKernel::Iterative(m) => m.symmetric(),
+            AnyKernel::Spherical(m) => m.symmetric(),
+            AnyKernel::Frame(m) => m.symmetric(),
+            AnyKernel::BranchBound(m) => m.symmetric(),
+            AnyKernel::Periodic(m) => m.symmetric(),
         }
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<AnyPrepared> {
         Ok(match self {
-            AnyAligner::Iterative(m) => AnyPrepared::Iterative(m.prepare(structure)?),
-            AnyAligner::Spherical(m) => AnyPrepared::Spherical(m.prepare(structure)?),
-            AnyAligner::Frame(m) => AnyPrepared::Frame(m.prepare(structure)?),
-            AnyAligner::BranchBound(m) => AnyPrepared::BranchBound(m.prepare(structure)?),
-            AnyAligner::Periodic(m) => AnyPrepared::Periodic(m.prepare(structure)?),
+            AnyKernel::Iterative(m) => AnyPrepared::Iterative(m.prepare(structure)?),
+            AnyKernel::Spherical(m) => AnyPrepared::Spherical(m.prepare(structure)?),
+            AnyKernel::Frame(m) => AnyPrepared::Frame(m.prepare(structure)?),
+            AnyKernel::BranchBound(m) => AnyPrepared::BranchBound(m.prepare(structure)?),
+            AnyKernel::Periodic(m) => AnyPrepared::Periodic(m.prepare(structure)?),
         })
     }
 
     fn workspace(&self) -> AnyWorkspace {
         match self {
-            AnyAligner::Iterative(m) => AnyWorkspace::Iterative(Box::new(m.workspace())),
-            AnyAligner::Spherical(m) => AnyWorkspace::Spherical(Box::new(m.workspace())),
-            AnyAligner::Frame(m) => AnyWorkspace::Frame(Box::new(m.workspace())),
-            AnyAligner::BranchBound(m) => AnyWorkspace::BranchBound(Box::new(m.workspace())),
-            AnyAligner::Periodic(m) => AnyWorkspace::Periodic(Box::new(m.workspace())),
+            AnyKernel::Iterative(m) => AnyWorkspace::Iterative(Box::new(m.workspace())),
+            AnyKernel::Spherical(m) => AnyWorkspace::Spherical(Box::new(m.workspace())),
+            AnyKernel::Frame(m) => AnyWorkspace::Frame(Box::new(m.workspace())),
+            AnyKernel::BranchBound(m) => AnyWorkspace::BranchBound(Box::new(m.workspace())),
+            AnyKernel::Periodic(m) => AnyWorkspace::Periodic(Box::new(m.workspace())),
         }
     }
 
@@ -125,31 +127,31 @@ impl AnyAligner {
     ) -> Result<Alignment> {
         match (self, reference, target, ws) {
             (
-                AnyAligner::Iterative(m),
+                AnyKernel::Iterative(m),
                 AnyPrepared::Iterative(r),
                 AnyPrepared::Iterative(t),
                 AnyWorkspace::Iterative(w),
             ) => m.align_prepared(r, t, w),
             (
-                AnyAligner::Spherical(m),
+                AnyKernel::Spherical(m),
                 AnyPrepared::Spherical(r),
                 AnyPrepared::Spherical(t),
                 AnyWorkspace::Spherical(w),
             ) => m.align_prepared(r, t, w),
             (
-                AnyAligner::Frame(m),
+                AnyKernel::Frame(m),
                 AnyPrepared::Frame(r),
                 AnyPrepared::Frame(t),
                 AnyWorkspace::Frame(w),
             ) => m.align_prepared(r, t, w),
             (
-                AnyAligner::BranchBound(m),
+                AnyKernel::BranchBound(m),
                 AnyPrepared::BranchBound(r),
                 AnyPrepared::BranchBound(t),
                 AnyWorkspace::BranchBound(w),
             ) => m.align_prepared(r, t, w),
             (
-                AnyAligner::Periodic(m),
+                AnyKernel::Periodic(m),
                 AnyPrepared::Periodic(r),
                 AnyPrepared::Periodic(t),
                 AnyWorkspace::Periodic(w),
@@ -162,28 +164,28 @@ impl AnyAligner {
 
     pub fn align(&self, reference: &[Point], target: &[Point]) -> Result<Alignment> {
         match self {
-            AnyAligner::Iterative(m) => m.align(reference, target),
-            AnyAligner::Spherical(m) => m.align(reference, target),
-            AnyAligner::Frame(m) => m.align(reference, target),
-            AnyAligner::BranchBound(m) => m.align(reference, target),
-            AnyAligner::Periodic(m) => m.align(reference, target),
+            AnyKernel::Iterative(m) => m.align(reference, target),
+            AnyKernel::Spherical(m) => m.align(reference, target),
+            AnyKernel::Frame(m) => m.align(reference, target),
+            AnyKernel::BranchBound(m) => m.align(reference, target),
+            AnyKernel::Periodic(m) => m.align(reference, target),
         }
     }
 
     fn inverts(&self) -> bool {
         match self {
-            AnyAligner::Iterative(m) => m.invert,
-            AnyAligner::Spherical(m) => m.invert(),
-            AnyAligner::Frame(m) => m.invert(),
-            AnyAligner::BranchBound(m) => m.invert(),
-            AnyAligner::Periodic(m) => m.inverts(),
+            AnyKernel::Iterative(m) => m.invert,
+            AnyKernel::Spherical(m) => m.invert(),
+            AnyKernel::Frame(m) => m.invert(),
+            AnyKernel::BranchBound(m) => m.invert(),
+            AnyKernel::Periodic(m) => m.inverts(),
         }
     }
 
     /// Whether the member searches lattice symmetry operations; members without that notion count as searching them.
     fn symmetries(&self) -> bool {
         match self {
-            AnyAligner::Periodic(m) => m.symmetries(),
+            AnyKernel::Periodic(m) => m.symmetries(),
             _ => true,
         }
     }
@@ -191,22 +193,108 @@ impl AnyAligner {
     /// The certificate tolerance `abs_tol + rel_tol * distance` of a member that proves lower bounds.
     fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
         match self {
-            AnyAligner::BranchBound(m) => Some(m.abs_tol() + m.rel_tol() * distance),
-            AnyAligner::Periodic(m) => (m.method() == PeriodicMethod::BranchBound)
+            AnyKernel::BranchBound(m) => Some(m.abs_tol() + m.rel_tol() * distance),
+            AnyKernel::Periodic(m) => (m.method() == PeriodicMethod::BranchBound)
                 .then(|| m.abs_tol() + m.rel_tol() * distance),
             _ => None,
         }
     }
 }
 
-/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts, and a periodic member that does not search lattice symmetry operations is ignored when another periodic member does. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
+/// The members of a [`BestOf`].
 #[derive(Debug, Clone)]
-pub struct BestOf {
-    members: Vec<AnyAligner>,
+#[non_exhaustive]
+pub enum AnyAligner {
+    Iterative(IterativeAlign),
+    Spherical(SphericalAlign),
+    Frame(FrameAlign),
+    BranchBound(BranchBoundAlign),
+    Periodic(PeriodicAlign),
 }
+
+macro_rules! any_aligner_from {
+    ($($variant:ident($ty:ty)),*) => {$(
+        impl From<$ty> for AnyAligner {
+            fn from(m: $ty) -> Self {
+                AnyAligner::$variant(m)
+            }
+        }
+    )*};
+}
+any_aligner_from!(
+    Iterative(IterativeAlign),
+    Spherical(SphericalAlign),
+    Frame(FrameAlign),
+    BranchBound(BranchBoundAlign),
+    Periodic(PeriodicAlign)
+);
+
+impl AnyAligner {
+    fn kernel(&self) -> AnyKernel {
+        match self {
+            AnyAligner::Iterative(m) => AnyKernel::Iterative(m.template().clone()),
+            AnyAligner::Spherical(m) => AnyKernel::Spherical(m.template().clone()),
+            AnyAligner::Frame(m) => AnyKernel::Frame(m.template().clone()),
+            AnyAligner::BranchBound(m) => AnyKernel::BranchBound(m.template().clone()),
+            AnyAligner::Periodic(m) => AnyKernel::Periodic(m.template().clone()),
+        }
+    }
+
+    fn periodic(&self) -> bool {
+        matches!(self, AnyAligner::Periodic(_))
+    }
+}
+
+/// The labelled form of [`BestOfKernel`].
+pub type BestOf = Labelled<BestOfKernel>;
 
 impl BestOf {
     pub fn new(members: Vec<AnyAligner>) -> Result<BestOf> {
+        let first = members
+            .first()
+            .ok_or_else(|| Error::InvalidParameter("best-of needs at least one member".into()))?;
+        if members.iter().any(|m| m.periodic() != first.periodic()) {
+            return Err(Error::InvalidParameter(
+                "best-of cannot mix periodic and non-periodic members".into(),
+            ));
+        }
+        let members = members.iter().map(AnyAligner::kernel).collect();
+        Ok(Labelled::from_kernel(BestOfKernel { members }))
+    }
+}
+
+impl Recompose for AnyKernel {
+    fn recompose(&self, groups: Groups, cell: Option<&Cell>) -> Result<Self> {
+        Ok(match self {
+            AnyKernel::Iterative(m) => AnyKernel::Iterative(m.recompose(groups, cell)?),
+            AnyKernel::Spherical(m) => AnyKernel::Spherical(m.recompose(groups, cell)?),
+            AnyKernel::Frame(m) => AnyKernel::Frame(m.recompose(groups, cell)?),
+            AnyKernel::BranchBound(m) => AnyKernel::BranchBound(m.recompose(groups, cell)?),
+            AnyKernel::Periodic(m) => AnyKernel::Periodic(m.recompose(groups, cell)?),
+        })
+    }
+}
+
+impl Recompose for BestOfKernel {
+    fn recompose(&self, groups: Groups, cell: Option<&Cell>) -> Result<Self> {
+        let members = self
+            .members
+            .iter()
+            .map(|m| m.recompose(groups.clone(), cell))
+            .collect::<Result<Vec<_>>>()?;
+        BestOfKernel::new(members)
+    }
+}
+
+/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts, and a periodic member that does not search lattice symmetry operations is ignored when another periodic member does. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
+#[derive(Debug, Clone)]
+#[doc(hidden)]
+pub struct BestOfKernel {
+    members: Vec<AnyKernel>,
+}
+
+impl BestOfKernel {
+    pub fn new(members: Vec<AnyKernel>) -> Result<BestOfKernel> {
         let first = members
             .first()
             .ok_or_else(|| Error::InvalidParameter("best-of needs at least one member".into()))?;
@@ -240,15 +328,15 @@ impl BestOf {
                 ));
             }
         }
-        Ok(BestOf { members })
+        Ok(BestOfKernel { members })
     }
 
-    pub fn members(&self) -> &[AnyAligner] {
+    pub fn members(&self) -> &[AnyKernel] {
         &self.members
     }
 }
 
-impl Aligner for BestOf {
+impl GroupAligner for BestOfKernel {
     type Prepared = Vec<AnyPrepared>;
     type Workspace = Vec<AnyWorkspace>;
 
@@ -257,7 +345,7 @@ impl Aligner for BestOf {
     }
 
     fn symmetric(&self) -> bool {
-        self.members.iter().all(AnyAligner::symmetric)
+        self.members.iter().all(AnyKernel::symmetric)
     }
 
     fn periodic_cell(&self) -> Option<&Cell> {
@@ -269,7 +357,7 @@ impl Aligner for BestOf {
     }
 
     fn workspace(&self) -> Vec<AnyWorkspace> {
-        self.members.iter().map(AnyAligner::workspace).collect()
+        self.members.iter().map(AnyKernel::workspace).collect()
     }
 
     fn align_prepared(
@@ -287,12 +375,12 @@ impl Aligner for BestOf {
             ));
         }
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
-        let mirrored = self.members.iter().any(AnyAligner::inverts);
+        let mirrored = self.members.iter().any(AnyKernel::inverts);
         let rotated = self
             .members
             .iter()
             .any(|m| m.cell().is_some() && m.symmetries());
-        let covers = |m: &AnyAligner| {
+        let covers = |m: &AnyKernel| {
             (m.inverts() || !mirrored) && (m.cell().is_none() || m.symmetries() || !rotated)
         };
         let mut bounds = Vec::new();
@@ -329,7 +417,7 @@ impl Aligner for BestOf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::methods::BranchBoundAlign;
+    use crate::methods::BranchBoundKernel;
 
     fn octahedron() -> Vec<Point> {
         vec![
@@ -344,10 +432,10 @@ mod tests {
 
     #[test]
     fn periodic_bound_without_symmetries_is_ignored_next_to_a_symmetric_member() {
-        use crate::methods::{PeriodicAlign, PeriodicMethod};
+        use crate::methods::{PeriodicKernel, PeriodicMethod};
         let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
         let groups = Groups::single(4);
-        let a = PeriodicAlign::new(cell, groups).unwrap();
+        let a = PeriodicKernel::new(cell, groups).unwrap();
         let plain = a.clone().with_method(PeriodicMethod::BranchBound);
         let sym = a.with_symmetries(true).with_invert(false);
         let reference = vec![
@@ -360,21 +448,21 @@ mod tests {
             .iter()
             .map(|p| [p[1], -p[0] + 9.0, p[2]])
             .collect();
-        let alone = BestOf::new(vec![plain.clone().into()]).unwrap();
+        let alone = BestOfKernel::new(vec![plain.clone().into()]).unwrap();
         assert!(alone
             .align(&reference, &target)
             .unwrap()
             .lower_bound
             .is_some());
-        let both = BestOf::new(vec![plain.into(), sym.into()]).unwrap();
+        let both = BestOfKernel::new(vec![plain.into(), sym.into()]).unwrap();
         assert_eq!(both.align(&reference, &target).unwrap().lower_bound, None);
     }
 
     #[test]
     fn periodic_bound_without_mirror_images_is_ignored_next_to_an_inverting_member() {
-        use crate::methods::{PeriodicAlign, PeriodicMethod};
+        use crate::methods::{PeriodicKernel, PeriodicMethod};
         let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
-        let a = PeriodicAlign::new(cell, Groups::single(4))
+        let a = PeriodicKernel::new(cell, Groups::single(4))
             .unwrap()
             .with_symmetries(true);
         let proper = a
@@ -392,13 +480,13 @@ mod tests {
             .iter()
             .map(|p| [p[1], -p[0] + 9.0, p[2]])
             .collect();
-        let alone = BestOf::new(vec![proper.clone().into()]).unwrap();
+        let alone = BestOfKernel::new(vec![proper.clone().into()]).unwrap();
         assert!(alone
             .align(&reference, &target)
             .unwrap()
             .lower_bound
             .is_some());
-        let both = BestOf::new(vec![proper.into(), mirrored.into()]).unwrap();
+        let both = BestOfKernel::new(vec![proper.into(), mirrored.into()]).unwrap();
         assert_eq!(both.align(&reference, &target).unwrap().lower_bound, None);
     }
 
@@ -413,11 +501,11 @@ mod tests {
             })
             .collect();
         let groups = Groups::single(6);
-        let members: Vec<AnyAligner> = vec![
-            SphericalAlign::new(groups.clone(), 0.8, 8).unwrap().into(),
-            BranchBoundAlign::new(groups).into(),
+        let members: Vec<AnyKernel> = vec![
+            SphericalKernel::new(groups.clone(), 0.8, 8).unwrap().into(),
+            BranchBoundKernel::new(groups).into(),
         ];
-        let best = BestOf::new(members).unwrap();
+        let best = BestOfKernel::new(members).unwrap();
         let result = best.align(&reference, &target).unwrap();
         assert!(result.distance < 1e-6);
         assert_ne!(result.source, crate::alignment::Source::BranchBound);
@@ -438,16 +526,16 @@ mod tests {
             })
             .collect();
         let groups = Groups::single(6);
-        let bound = BranchBoundAlign::new(groups.clone())
+        let bound = BranchBoundKernel::new(groups.clone())
             .with_rel_tol(0.1)
             .unwrap();
         let alone = bound.align(&reference, &target).unwrap();
         assert!(alone.distance > 1e-3 && alone.certified, "{alone:?}");
-        let members: Vec<AnyAligner> = vec![
-            SphericalAlign::new(groups, 0.8, 8).unwrap().into(),
+        let members: Vec<AnyKernel> = vec![
+            SphericalKernel::new(groups, 0.8, 8).unwrap().into(),
             bound.into(),
         ];
-        let result = BestOf::new(members)
+        let result = BestOfKernel::new(members)
             .unwrap()
             .align(&reference, &target)
             .unwrap();
@@ -474,7 +562,7 @@ mod tests {
             .collect();
         let groups = Groups::single(8);
         let make = |cubes: usize, abs_tol: f64| {
-            BranchBoundAlign::new(groups.clone())
+            BranchBoundKernel::new(groups.clone())
                 .with_seed(Seed::Iterative)
                 .with_max_cubes(cubes)
                 .unwrap()
@@ -495,11 +583,13 @@ mod tests {
             "{gap_tight} {gap_coarse}"
         );
         let loose = (gap_tight + gap_coarse) / 2.0;
-        let best = BestOf::new(vec![make(2000, 0.0).into(), make(100, loose).into()]).unwrap();
+        let best =
+            BestOfKernel::new(vec![make(2000, 0.0).into(), make(100, loose).into()]).unwrap();
         let result = best.align(&a, &b).unwrap();
         assert_eq!(result.lower_bound, tight.lower_bound);
         assert!(result.certified);
-        let neither = BestOf::new(vec![make(2000, 0.0).into(), make(100, 0.0).into()]).unwrap();
+        let neither =
+            BestOfKernel::new(vec![make(2000, 0.0).into(), make(100, 0.0).into()]).unwrap();
         assert!(!neither.align(&a, &b).unwrap().certified);
     }
 
@@ -510,18 +600,18 @@ mod tests {
         reference[2] = [0.2, 1.0, 0.7];
         let target: Vec<Point> = reference.iter().map(|p| [-p[0], -p[1], -p[2]]).collect();
         let groups = Groups::single(6);
-        let bound = BranchBoundAlign::new(groups.clone()).with_invert(false);
-        let spherical = SphericalAlign::new(groups.clone(), 0.8, 8).unwrap();
-        let both: Vec<AnyAligner> = vec![bound.clone().into(), spherical.into()];
-        let result = BestOf::new(both)
+        let bound = BranchBoundKernel::new(groups.clone()).with_invert(false);
+        let spherical = SphericalKernel::new(groups.clone(), 0.8, 8).unwrap();
+        let both: Vec<AnyKernel> = vec![bound.clone().into(), spherical.into()];
+        let result = BestOfKernel::new(both)
             .unwrap()
             .align(&reference, &target)
             .unwrap();
         assert!(!result.certified);
         assert!(result.lower_bound.is_none());
-        let plain = BestOf::new(vec![
+        let plain = BestOfKernel::new(vec![
             bound.into(),
-            SphericalAlign::new(groups, 0.8, 8)
+            SphericalKernel::new(groups, 0.8, 8)
                 .unwrap()
                 .with_invert(false)
                 .into(),

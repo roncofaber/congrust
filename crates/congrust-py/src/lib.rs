@@ -1,3 +1,4 @@
+use congrust::aligner::{GroupAligner, Labelled, Recompose};
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
@@ -7,12 +8,14 @@ use congrust::blocks::rotation::{
 };
 use congrust::blocks::wigner::big_d;
 use congrust::blocks::{assignment, kabsch};
-use congrust::methods::{AnyAligner, Seed};
+use congrust::methods::{
+    AnyKernel, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, PeriodicKernel, Seed,
+    SphericalKernel,
+};
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
-    Aligner, Alignment, BestOf, BranchBoundAlign, CommonAlignment, Error, FrameAlign,
-    IterativeAlign, MotifSearch, MotifWorkspace, PeriodicAlign, PeriodicMethod, Permutation, Point,
-    Side, SphericalAlign, SubAlignment,
+    Aligner, Alignment, CommonAlignment, Error, MotifSearch, MotifWorkspace, PeriodicMethod,
+    Permutation, Point, Side, Structure, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -76,12 +79,12 @@ fn aligner(
     n_atoms: usize,
     invert: bool,
     max_iter: usize,
-) -> PyResult<IterativeAlign> {
+) -> PyResult<IterativeKernel> {
     let groups = match groups {
         None => Groups::single(n_atoms),
         Some(members) => Groups::new(members, n_atoms).map_err(core_error)?,
     };
-    let mut aligner = IterativeAlign::new(groups);
+    let mut aligner = IterativeKernel::new(groups);
     aligner.invert = invert;
     aligner.max_iter = max_iter;
     Ok(aligner)
@@ -149,20 +152,41 @@ fn output(distances_only: bool) -> Output {
     }
 }
 
-fn run_align<'py, A: Aligner>(
+fn labels_of(groups: &Groups) -> Vec<u32> {
+    let mut labels = vec![0u32; groups.n_atoms()];
+    for (g, members) in groups.iter().enumerate() {
+        for &i in members {
+            labels[i as usize] = g as u32;
+        }
+    }
+    labels
+}
+
+fn run_align<'py, A: GroupAligner + Recompose>(
     py: Python<'py>,
     method: &A,
     reference: &PyReadonlyArray2<'py, f64>,
     target: &PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Arrays<'py>> {
     let (reference, target) = (points(reference)?, points(target)?);
+    let labels = labels_of(method.groups());
+    let cell = method.periodic_cell().cloned();
+    let aligner = Labelled::from_kernel(method.clone());
     let result = py
-        .detach(|| method.align(reference, target))
+        .detach(|| {
+            let mut a = Structure::new(reference).with_labels(&labels)?;
+            let mut b = Structure::new(target).with_labels(&labels)?;
+            if let Some(cell) = cell {
+                a = a.with_cell(cell.clone());
+                b = b.with_cell(cell);
+            }
+            aligner.align(&a, &b)
+        })
         .map_err(core_error)?;
     alignment_arrays(py, result)
 }
 
-fn run_one_to_many<'py, A: Aligner>(
+fn run_one_to_many<'py, A: GroupAligner>(
     py: Python<'py>,
     method: &A,
     reference: &PyReadonlyArray2<'py, f64>,
@@ -180,7 +204,7 @@ fn run_one_to_many<'py, A: Aligner>(
     Ok(batch_arrays(py, result, out))
 }
 
-fn run_many_to_many<'py, A: Aligner>(
+fn run_many_to_many<'py, A: GroupAligner>(
     py: Python<'py>,
     method: &A,
     references: &PyReadonlyArray2<'py, f64>,
@@ -199,7 +223,7 @@ fn run_many_to_many<'py, A: Aligner>(
     Ok(batch_arrays(py, result, out))
 }
 
-fn run_all_pairs<'py, A: Aligner>(
+fn run_all_pairs<'py, A: GroupAligner>(
     py: Python<'py>,
     method: &A,
     structures: &PyReadonlyArray2<'py, f64>,
@@ -449,8 +473,8 @@ struct Spherical {
     strict: bool,
     #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
-    base: Arc<SphericalAlign>,
-    cache: Mutex<HashMap<usize, Arc<SphericalAlign>>>,
+    base: Arc<SphericalKernel>,
+    cache: Mutex<HashMap<usize, Arc<SphericalKernel>>>,
 }
 
 type SphericalSettings = (
@@ -464,7 +488,7 @@ type SphericalSettings = (
     bool,
 );
 
-fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error> {
+fn build_spherical(settings: SphericalSettings) -> Result<SphericalKernel, Error> {
     let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict) = settings;
     let groups = match groups {
         None => Groups::single(1),
@@ -473,7 +497,7 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
             Groups::new(members, n_atoms)?
         }
     };
-    let method = SphericalAlign::new(groups, scale, lmax)?
+    let method = SphericalKernel::new(groups, scale, lmax)?
         .with_n_peaks(n_peaks)?
         .with_n_refine_peaks(n_refine_peaks)
         .with_max_iter(max_iter)?
@@ -484,13 +508,13 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
 }
 
 impl Spherical {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalAlign>> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalKernel>> {
         cached_with_groups(
             self.groups.is_some(),
             &self.base,
             &self.cache,
             n_atoms,
-            SphericalAlign::with_groups,
+            SphericalKernel::with_groups,
         )
     }
 }
@@ -549,12 +573,12 @@ struct FrameSettings {
     strict: bool,
 }
 
-fn build_frame(s: &FrameSettings, n_atoms: usize) -> Result<FrameAlign, Error> {
+fn build_frame(s: &FrameSettings, n_atoms: usize) -> Result<FrameKernel, Error> {
     let groups = match &s.groups {
         None => Groups::single(n_atoms),
         Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
     };
-    Ok(FrameAlign::new(groups)
+    Ok(FrameKernel::new(groups)
         .with_k_ref(s.k_ref)?
         .with_cutoff_factor(s.cutoff_factor)?
         .with_n_frames(s.n_frames)?
@@ -580,18 +604,18 @@ struct Frame {
     #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
     settings: FrameSettings,
-    cache: Mutex<HashMap<usize, Arc<FrameAlign>>>,
+    cache: Mutex<HashMap<usize, Arc<FrameKernel>>>,
 }
 
 impl Frame {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<FrameAlign>> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<FrameKernel>> {
         if self.groups.is_some() {
             return Ok(Arc::clone(&self.cache_entry(0)?));
         }
         self.cache_entry(n_atoms)
     }
 
-    fn cache_entry(&self, n_atoms: usize) -> PyResult<Arc<FrameAlign>> {
+    fn cache_entry(&self, n_atoms: usize) -> PyResult<Arc<FrameKernel>> {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache.get(&n_atoms) {
             return Ok(Arc::clone(found));
@@ -669,12 +693,12 @@ fn seed_name(seed: Seed) -> &'static str {
     }
 }
 
-fn build_branch_bound(s: &BranchBoundSettings, n_atoms: usize) -> Result<BranchBoundAlign, Error> {
+fn build_branch_bound(s: &BranchBoundSettings, n_atoms: usize) -> Result<BranchBoundKernel, Error> {
     let groups = match &s.groups {
         None => Groups::single(n_atoms),
         Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
     };
-    Ok(BranchBoundAlign::new(groups)
+    Ok(BranchBoundKernel::new(groups)
         .with_invert(s.invert)
         .with_abs_tol(s.abs_tol)?
         .with_rel_tol(s.rel_tol)?
@@ -701,11 +725,11 @@ struct BranchBound {
     #[pyo3(get)]
     groups: Option<Vec<Vec<u32>>>,
     settings: BranchBoundSettings,
-    cache: Mutex<HashMap<usize, Arc<BranchBoundAlign>>>,
+    cache: Mutex<HashMap<usize, Arc<BranchBoundKernel>>>,
 }
 
 impl BranchBound {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<BranchBoundAlign>> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<BranchBoundKernel>> {
         let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache.get(&n_atoms) {
@@ -789,12 +813,12 @@ fn parse_periodic_method(method: &str) -> PyResult<PeriodicMethod> {
     }
 }
 
-fn build_periodic(s: &PeriodicSettings, n_atoms: usize) -> Result<PeriodicAlign, Error> {
+fn build_periodic(s: &PeriodicSettings, n_atoms: usize) -> Result<PeriodicKernel, Error> {
     let groups = match &s.groups {
         None => Groups::single(n_atoms),
         Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
     };
-    Ok(PeriodicAlign::new(Cell::new(s.lattice)?, groups)?
+    Ok(PeriodicKernel::new(Cell::new(s.lattice)?, groups)?
         .with_method(s.method)
         .with_scale(s.scale)?
         .with_symmetries(s.symmetries)
@@ -832,11 +856,11 @@ struct Periodic {
     #[pyo3(get)]
     strict: bool,
     settings: PeriodicSettings,
-    cache: Mutex<HashMap<usize, Arc<PeriodicAlign>>>,
+    cache: Mutex<HashMap<usize, Arc<PeriodicKernel>>>,
 }
 
 impl Periodic {
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<PeriodicAlign>> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<PeriodicKernel>> {
         let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache.get(&n_atoms) {
@@ -950,7 +974,7 @@ enum Member {
         invert: bool,
         max_iter: usize,
     },
-    Spherical(Arc<SphericalAlign>, bool),
+    Spherical(Arc<SphericalKernel>, bool),
     Frame(FrameSettings),
     BranchBound(BranchBoundSettings),
     Periodic(PeriodicSettings),
@@ -969,37 +993,37 @@ impl Member {
     }
 
     /// Members without groups of their own adopt `partition`, the explicit groups of another member.
-    fn build(&self, n_atoms: usize, partition: Option<&[Vec<u32>]>) -> PyResult<AnyAligner> {
+    fn build(&self, n_atoms: usize, partition: Option<&[Vec<u32>]>) -> PyResult<AnyKernel> {
         let adopted = || partition.map(<[Vec<u32>]>::to_vec);
         Ok(match self {
             Member::Iterative {
                 groups,
                 invert,
                 max_iter,
-            } => AnyAligner::Iterative(aligner(
+            } => AnyKernel::Iterative(aligner(
                 groups.clone().or_else(adopted),
                 n_atoms,
                 *invert,
                 *max_iter,
             )?),
-            Member::Spherical(base, true) => AnyAligner::Spherical((**base).clone()),
+            Member::Spherical(base, true) => AnyKernel::Spherical((**base).clone()),
             Member::Spherical(base, false) => {
-                AnyAligner::Spherical(base.with_groups(adopt_groups(partition, n_atoms)?))
+                AnyKernel::Spherical(base.with_groups(adopt_groups(partition, n_atoms)?))
             }
             Member::Frame(s) => {
                 let mut s = s.clone();
                 s.groups = s.groups.or_else(adopted);
-                AnyAligner::Frame(build_frame(&s, n_atoms).map_err(core_error)?)
+                AnyKernel::Frame(build_frame(&s, n_atoms).map_err(core_error)?)
             }
             Member::BranchBound(s) => {
                 let mut s = s.clone();
                 s.groups = s.groups.or_else(adopted);
-                AnyAligner::BranchBound(build_branch_bound(&s, n_atoms).map_err(core_error)?)
+                AnyKernel::BranchBound(build_branch_bound(&s, n_atoms).map_err(core_error)?)
             }
             Member::Periodic(s) => {
                 let mut s = s.clone();
                 s.groups = s.groups.or_else(adopted);
-                AnyAligner::Periodic(build_periodic(&s, n_atoms).map_err(core_error)?)
+                AnyKernel::Periodic(build_periodic(&s, n_atoms).map_err(core_error)?)
             }
         })
     }
@@ -1034,7 +1058,7 @@ struct Best {
     members: Vec<Member>,
     partition: Option<Vec<Vec<u32>>>,
     fixed: Option<usize>,
-    cache: Mutex<HashMap<usize, Arc<BestOf>>>,
+    cache: Mutex<HashMap<usize, Arc<BestOfKernel>>>,
 }
 
 impl Best {
@@ -1042,15 +1066,15 @@ impl Best {
         members: &[Member],
         n_atoms: usize,
         partition: Option<&[Vec<u32>]>,
-    ) -> PyResult<BestOf> {
+    ) -> PyResult<BestOfKernel> {
         let built = members
             .iter()
             .map(|m| m.build(n_atoms, partition))
             .collect::<PyResult<Vec<_>>>()?;
-        BestOf::new(built).map_err(core_error)
+        BestOfKernel::new(built).map_err(core_error)
     }
 
-    fn method(&self, n_atoms: usize) -> PyResult<Arc<BestOf>> {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<BestOfKernel>> {
         let n_atoms = self.fixed.unwrap_or(n_atoms);
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache.get(&n_atoms) {

@@ -9,11 +9,15 @@ mod motif;
 mod periodic;
 mod spherical;
 
-pub use best_of::{AnyAligner, AnyPrepared, AnyWorkspace, BestOf};
-pub use branch_bound::{BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, Seed};
+pub use best_of::{AnyAligner, AnyKernel, AnyPrepared, AnyWorkspace, BestOf, BestOfKernel};
+pub use branch_bound::{
+    BranchBoundAlign, BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace, Seed,
+};
 pub use common::{CommonMethod, CommonSearch, CommonSearchWorkspace};
-pub use frame::{FrameAlign, FramePrepared, FrameWorkspace};
-pub use iterative::{IterativeAlign, IterativePrepared};
+pub use frame::{FrameAlign, FrameKernel, FramePrepared, FrameWorkspace};
+pub use iterative::{IterativeAlign, IterativeKernel, IterativePrepared};
 pub use motif::{MotifSearch, MotifWorkspace};
-pub use periodic::{PeriodicAlign, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace};
-pub use spherical::{SphericalAlign, SphericalPrepared, SphericalWorkspace};
+pub use periodic::{
+    PeriodicAlign, PeriodicKernel, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace,
+};
+pub use spherical::{SphericalAlign, SphericalKernel, SphericalPrepared, SphericalWorkspace};

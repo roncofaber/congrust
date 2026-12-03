@@ -1,5 +1,6 @@
-use crate::aligner::Aligner;
+use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
 use crate::alignment::Source;
+use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::frames::{frame, mirrored};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude, norm, sub};
@@ -11,9 +12,49 @@ use crate::{Alignment, Error, Point, Result};
 
 pub(super) const MIN_RADIUS: f64 = 1e-8;
 
+/// The labelled form of [`FrameKernel`].
+pub type FrameAlign = Labelled<FrameKernel>;
+
+impl FrameAlign {
+    pub fn new() -> Self {
+        Labelled::from_kernel(FrameKernel::new(Groups::single(0)))
+    }
+}
+
+impl Default for FrameAlign {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+builders!(FrameAlign;
+    plain { with_invert(invert: bool), with_strict(strict: bool) }
+    checked { with_k_ref(k_ref: usize), with_cutoff_factor(cutoff_factor: f64), with_n_frames(n_frames: usize), with_max_iter(max_iter: usize) });
+
+impl Recompose for FrameKernel {
+    fn recompose(&self, groups: Groups, _cell: Option<&Cell>) -> Result<Self> {
+        Ok(FrameKernel {
+            labels: labels_of(&groups),
+            groups,
+            ..self.clone()
+        })
+    }
+}
+
+fn labels_of(groups: &Groups) -> Vec<u32> {
+    let mut labels = vec![0u32; groups.n_atoms()];
+    for (g, members) in groups.iter().enumerate() {
+        for &i in members {
+            labels[i as usize] = g as u32;
+        }
+    }
+    labels
+}
+
 /// Alignment from local atomic frames: frames built from pairs of atoms near the centroid of the reference are matched to frames of same-group atom pairs in the target, each candidate rotation is scored by the Hausdorff distance of the group-wise greedy assignment, and the best `n_frames` are refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
-pub struct FrameAlign {
+#[doc(hidden)]
+pub struct FrameKernel {
     groups: Groups,
     labels: Vec<u32>,
     k_ref: usize,
@@ -24,17 +65,11 @@ pub struct FrameAlign {
     strict: bool,
 }
 
-impl FrameAlign {
-    pub fn new(groups: Groups) -> FrameAlign {
-        let mut labels = vec![0u32; groups.n_atoms()];
-        for (g, members) in groups.iter().enumerate() {
-            for &i in members {
-                labels[i as usize] = g as u32;
-            }
-        }
-        FrameAlign {
+impl FrameKernel {
+    pub fn new(groups: Groups) -> FrameKernel {
+        FrameKernel {
+            labels: labels_of(&groups),
             groups,
-            labels,
             k_ref: 4,
             cutoff_factor: 1.2,
             n_frames: 8,
@@ -309,7 +344,7 @@ pub(super) fn candidate_rotations(
     }
 }
 
-impl Aligner for FrameAlign {
+impl GroupAligner for FrameKernel {
     type Prepared = FramePrepared;
     type Workspace = FrameWorkspace;
 
@@ -439,7 +474,7 @@ impl Aligner for FrameAlign {
     }
 }
 
-impl FrameAlign {
+impl FrameKernel {
     /// Replaces `near` by the `k_ref` target atoms closest to the centroid in each group of the reference basis, for references whose cutoff leaves too few atoms.
     fn widen(
         &self,
@@ -656,7 +691,7 @@ mod tests {
     fn recovers_rotated_permuted_inverted_copy() {
         let mut rng = ChaCha8Rng::seed_from_u64(41);
         let reference = random_cluster(&mut rng, 24);
-        let aligner = FrameAlign::new(groups_12_12());
+        let aligner = FrameKernel::new(groups_12_12());
 
         let target = scrambled_copy(&mut rng, &reference, 1.0);
         let result = aligner.align(&reference, &target).unwrap();
@@ -672,7 +707,7 @@ mod tests {
         assert!(matches!(result.source, Source::Frame { .. }));
         assert!(rms(&result.apply(&mirror).unwrap(), &reference) < 1e-9);
 
-        let proper_only = FrameAlign::new(groups_12_12()).with_invert(false);
+        let proper_only = FrameKernel::new(groups_12_12()).with_invert(false);
         let result = proper_only.align(&reference, &mirror).unwrap();
         assert!(result.distance > 0.1, "{}", result.distance);
     }
@@ -680,7 +715,7 @@ mod tests {
     #[test]
     fn frame_candidates_match_full_sort() {
         let mut rng = ChaCha8Rng::seed_from_u64(45);
-        let aligner = FrameAlign::new(groups_12_12()).with_n_frames(3).unwrap();
+        let aligner = FrameKernel::new(groups_12_12()).with_n_frames(3).unwrap();
         for case in 0..40 {
             let lattice = |rng: &mut ChaCha8Rng| -> Vec<Point> {
                 (0..24)
@@ -744,11 +779,11 @@ mod tests {
         );
         let single = vec![[1.0, 2.0, 3.0]];
         for (reference, target) in [(line.clone(), moved), (single.clone(), single)] {
-            let lax = FrameAlign::new(Groups::single(reference.len()));
+            let lax = FrameKernel::new(Groups::single(reference.len()));
             let result = lax.align(&reference, &target).unwrap();
             assert_eq!(result.source, Source::Fallback);
             assert!(result.distance < 1e-9, "{}", result.distance);
-            let strict = FrameAlign::new(Groups::single(reference.len())).with_strict(true);
+            let strict = FrameKernel::new(Groups::single(reference.len())).with_strict(true);
             assert!(matches!(
                 strict.align(&reference, &target),
                 Err(Error::Degenerate(_))
@@ -772,7 +807,7 @@ mod tests {
         order.shuffle(&mut rng);
         let moved = transform(&shell, &random_rotation(&mut rng), 1.0, [1.0, 2.0, 3.0]);
         let target: Vec<Point> = order.iter().map(|&i| moved[i]).collect();
-        let aligner = FrameAlign::new(Groups::single(100));
+        let aligner = FrameKernel::new(Groups::single(100));
         let start = std::time::Instant::now();
         let result = aligner.align(&shell, &target).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
@@ -785,7 +820,7 @@ mod tests {
     #[test]
     fn strict_does_not_reject_ordinary_clusters() {
         let mut rng = ChaCha8Rng::seed_from_u64(44);
-        let strict = FrameAlign::new(groups_12_12()).with_strict(true);
+        let strict = FrameKernel::new(groups_12_12()).with_strict(true);
         for _ in 0..60 {
             let a = random_cluster(&mut rng, 24);
             let b = random_cluster(&mut rng, 24);
@@ -796,7 +831,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_settings() {
-        let g = || FrameAlign::new(Groups::single(3));
+        let g = || FrameKernel::new(Groups::single(3));
         assert!(matches!(g().with_k_ref(1), Err(Error::InvalidParameter(_))));
         for factor in [0.99, f64::NAN, f64::INFINITY, -1.0] {
             assert!(matches!(

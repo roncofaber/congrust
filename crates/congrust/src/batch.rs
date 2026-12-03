@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
+use crate::aligner::GroupAligner;
 use crate::blocks::cell::Cell;
-use crate::{Aligner, Alignment, Error, Permutation, Point, Result, Source};
+use crate::{Alignment, Error, Permutation, Point, Result, Source};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StructureSet<'a> {
@@ -147,13 +148,17 @@ impl BatchResult {
     }
 }
 
+fn same_bits(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
 impl PartialEq for BatchResult {
     fn eq(&self, other: &Self) -> bool {
         self.shape == other.shape
             && self.n_atoms == other.n_atoms
             && self.distance == other.distance
             && self.rmsd == other.rmsd
-            && self.max_deviation == other.max_deviation
+            && same_bits(&self.max_deviation, &other.max_deviation)
             && self.rotation == other.rotation
             && self.translation == other.translation
             && self.inverted == other.inverted
@@ -431,7 +436,7 @@ impl Drop for PooledThreads {
     }
 }
 
-fn check_set<A: Aligner>(m: &A, set: &StructureSet) -> Result<()> {
+fn check_set<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<()> {
     let expected = m.groups().n_atoms();
     if set.n_atoms != expected {
         return Err(Error::ShapeMismatch {
@@ -442,7 +447,7 @@ fn check_set<A: Aligner>(m: &A, set: &StructureSet) -> Result<()> {
     Ok(())
 }
 
-fn prepare_all<A: Aligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>> {
+fn prepare_all<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>> {
     let prepared: Vec<Result<A::Prepared>> = (0..set.len())
         .into_par_iter()
         .map(|i| m.prepare(set.get(i)))
@@ -450,7 +455,7 @@ fn prepare_all<A: Aligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>
     prepared.into_iter().collect()
 }
 
-fn run_grid<A: Aligner>(
+fn run_grid<A: GroupAligner>(
     m: &A,
     references: &[A::Prepared],
     targets: &[A::Prepared],
@@ -475,7 +480,7 @@ fn run_grid<A: Aligner>(
     Ok(result)
 }
 
-pub fn one_to_many<A: Aligner>(
+pub fn one_to_many<A: GroupAligner>(
     m: &A,
     reference: &[Point],
     targets: &StructureSet,
@@ -490,7 +495,7 @@ pub fn one_to_many<A: Aligner>(
     })?
 }
 
-pub fn many_to_many<A: Aligner>(
+pub fn many_to_many<A: GroupAligner>(
     m: &A,
     references: &StructureSet,
     targets: &StructureSet,
@@ -506,7 +511,7 @@ pub fn many_to_many<A: Aligner>(
     })?
 }
 
-pub fn all_pairs<A: Aligner>(
+pub fn all_pairs<A: GroupAligner>(
     m: &A,
     set: &StructureSet,
     out: Output,
@@ -584,7 +589,7 @@ pub fn all_pairs<A: Aligner>(
 mod tests {
     use super::*;
     use crate::blocks::groups::Groups;
-    use crate::IterativeAlign;
+    use crate::methods::IterativeKernel;
     use rand::{Rng, SeedableRng};
 
     #[test]
@@ -594,7 +599,7 @@ mod tests {
             .map(|_| std::array::from_fn(|_| rng.gen_range(-2.0..2.0)))
             .collect();
         let set = StructureSet::new(&coords, 8).unwrap();
-        let m = IterativeAlign::new(Groups::single(8));
+        let m = IterativeKernel::new(Groups::single(8));
         let full = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
         let only = all_pairs(&m, &set, Output::DistancesOnly, Some(1)).unwrap();
         assert_eq!(full.sources.len(), 25);
@@ -625,7 +630,7 @@ mod tests {
             .map(|_| std::array::from_fn(|_| rng.gen_range(-2.0..2.0)))
             .collect();
         let set = StructureSet::new(&coords, 8).unwrap();
-        let m = IterativeAlign::new(Groups::single(8));
+        let m = IterativeKernel::new(Groups::single(8));
         let one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
         for threads in [Some(7), Some(2), Some(7), None] {
             let r = all_pairs(&m, &set, Output::Full, threads).unwrap();

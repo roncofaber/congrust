@@ -2,7 +2,8 @@ use congrust::batch::{one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
 use congrust::{
     blocks::{assignment, kabsch},
-    FrameAlign, IterativeAlign, Point, SphericalAlign,
+    methods::{FrameKernel, IterativeKernel, SphericalKernel},
+    Point,
 };
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::{Rng, SeedableRng};
@@ -33,7 +34,7 @@ fn bench(c: &mut Criterion) {
         bench.iter(|| assignment::solve(&cost, 15, 15).unwrap())
     });
 
-    let m = IterativeAlign::new(Groups::single(28));
+    let m = IterativeKernel::new(Groups::single(28));
     let targets = random_points(&mut rng, 28 * 1000);
     let set = StructureSet::new(&targets, 28).unwrap();
     c.bench_function("iterative_one_to_many_1000x28", |bench| {
@@ -45,8 +46,8 @@ fn bench(c: &mut Criterion) {
         28,
     )
     .unwrap();
-    let frame = FrameAlign::new(groups.clone());
-    let spherical = SphericalAlign::new(groups, 1.0, 10).unwrap();
+    let frame = FrameKernel::new(groups.clone());
+    let spherical = SphericalKernel::new(groups, 1.0, 10).unwrap();
     c.bench_function("spherical_one_to_many", |bench| {
         bench.iter(|| one_to_many(&spherical, &a, &set, Output::DistancesOnly, None).unwrap())
     });

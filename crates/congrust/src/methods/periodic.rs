@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::aligner::Aligner;
+use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
 use crate::alignment::{Alignment, Permutation, Source};
 use crate::blocks::assignment;
 use crate::blocks::best_first::{self, Space};
@@ -17,6 +17,65 @@ use crate::{Error, Point, Result};
 
 const ORTHOGONAL_TOL: f64 = 1e-9;
 const MAX_FRACTIONAL: f64 = 1e9;
+
+/// The labelled form of [`PeriodicKernel`]; the cell comes from the structures.
+pub type PeriodicAlign = Labelled<PeriodicKernel>;
+
+impl PeriodicAlign {
+    pub fn new() -> Self {
+        let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            .expect("the unit cell is valid");
+        let template = PeriodicKernel::new(cell, Groups::single(1))
+            .expect("one atom in the unit cell is valid");
+        Labelled::from_kernel(template)
+    }
+
+    /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
+    pub fn with_scale(self, scale: Option<f64>) -> Result<Self> {
+        if let Some(s) = scale {
+            check_scale(s)?;
+        }
+        Ok(self.map(|mut kernel| {
+            kernel.scale = scale;
+            kernel
+        }))
+    }
+}
+
+impl Default for PeriodicAlign {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+builders!(PeriodicAlign;
+    plain { with_method(method: PeriodicMethod), with_symmetries(symmetries: bool), with_invert(invert: bool), with_strict(strict: bool) }
+    checked { with_n_peaks(n_peaks: usize), with_max_iter(max_iter: usize), with_abs_tol(abs_tol: f64), with_rel_tol(rel_tol: f64), with_max_cubes(max_cubes: usize) });
+
+impl Recompose for PeriodicKernel {
+    fn recompose(&self, groups: Groups, cell: Option<&Cell>) -> Result<Self> {
+        let cell = cell.ok_or_else(|| {
+            Error::InvalidParameter("a periodic method needs a cell on both structures".into())
+        })?;
+        check_orthogonal(cell)?;
+        let n_atoms = groups.n_atoms();
+        if n_atoms == 0 {
+            return Err(Error::Empty);
+        }
+        let layout = match self.scale {
+            Some(s) => Layout::new(cell, s)?,
+            None => Layout::for_default_scale(cell, default_scale(cell, n_atoms))?,
+        };
+        let mut kernel = PeriodicKernel {
+            cell: cell.clone(),
+            groups,
+            layout,
+            ..self.clone()
+        };
+        kernel.rebuild_ops();
+        Ok(kernel)
+    }
+}
 
 /// A cube is pruned only when its bound exceeds the incumbent by more than this relative margin (absolute below a squared distance of 1), so that rounding in the bound cannot discard the cube holding an optimum equal to the incumbent.
 const PRUNE_MARGIN: f64 = 1e-10;
@@ -35,7 +94,8 @@ pub enum PeriodicMethod {
 ///
 /// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]
-pub struct PeriodicAlign {
+#[doc(hidden)]
+pub struct PeriodicKernel {
     cell: Cell,
     groups: Groups,
     method: PeriodicMethod,
@@ -88,14 +148,14 @@ fn positive(name: &str, value: usize) -> Result<()> {
     Ok(())
 }
 
-impl PeriodicAlign {
+impl PeriodicKernel {
     pub fn new(cell: Cell, groups: Groups) -> Result<Self> {
         check_orthogonal(&cell)?;
         if groups.n_atoms() == 0 {
             return Err(Error::Empty);
         }
         let layout = Layout::for_default_scale(&cell, default_scale(&cell, groups.n_atoms()))?;
-        let mut method = PeriodicAlign {
+        let mut method = PeriodicKernel {
             ops: Vec::new(),
             cell,
             groups,
@@ -495,7 +555,7 @@ struct TranslationCube {
 }
 
 struct TranslationSpace<'a> {
-    method: &'a PeriodicAlign,
+    method: &'a PeriodicKernel,
     reference: &'a [Point],
     target: &'a [Point],
     incumbent: Alignment,
@@ -618,7 +678,7 @@ pub struct PeriodicWorkspace {
     perm: Vec<u32>,
 }
 
-impl Aligner for PeriodicAlign {
+impl GroupAligner for PeriodicKernel {
     type Prepared = PeriodicPrepared;
     type Workspace = PeriodicWorkspace;
 
@@ -677,7 +737,7 @@ impl Aligner for PeriodicAlign {
 mod tests {
     use super::*;
     use crate::batch::{all_pairs, Output, StructureSet};
-    use crate::methods::{AnyAligner, BestOf, IterativeAlign};
+    use crate::methods::{AnyKernel, BestOfKernel, IterativeKernel};
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
@@ -761,7 +821,7 @@ mod tests {
                 noise_norm += e * e;
             }
         }
-        let method = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let method = PeriodicKernel::new(cell.clone(), groups).unwrap();
         let result = method.align(&reference, &target).unwrap();
         assert!(result.cell().is_some());
         assert_eq!(result.permutation, Permutation(perm));
@@ -789,7 +849,7 @@ mod tests {
         let t = [0.9 * l[0], -0.8 * l[1], 0.44 * l[2]];
         let target = make_target(&cell, &reference, &identity_op(&cell), t, &perm);
         let expected = [-0.1 * l[0], 0.2 * l[1], 0.44 * l[2]];
-        let fourier = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let fourier = PeriodicKernel::new(cell.clone(), groups).unwrap();
         let exact = fourier.clone().with_method(PeriodicMethod::BranchBound);
         for method in [&fourier, &exact] {
             let result = method.align(&reference, &target).unwrap();
@@ -826,7 +886,7 @@ mod tests {
         let perm = shuffled_within_groups(&mut rng, &groups);
         let t = [0.5 * l[0] - 1e-3, 0.5 * l[1], -0.5 * l[2] + 1e-3];
         let target = make_target(&cell, &reference, &identity_op(&cell), t, &perm);
-        let method = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let method = PeriodicKernel::new(cell.clone(), groups).unwrap();
         let result = method.align(&reference, &target).unwrap();
         assert!(result.distance < 1e-9, "{}", result.distance);
         assert_eq!(result.permutation, Permutation(perm));
@@ -861,7 +921,7 @@ mod tests {
                 let reference = random_box(&mut rng, 64, l);
                 let perm = shuffled_within_groups(&mut rng, &groups);
                 let target = make_target(&cell, &reference, &op, [1.3, 2.1, -0.7], &perm);
-                let off = PeriodicAlign::new(cell.clone(), groups.clone()).unwrap();
+                let off = PeriodicKernel::new(cell.clone(), groups.clone()).unwrap();
                 let found_off = off.align(&reference, &target).unwrap();
                 assert!(found_off.distance > 1.0, "{}", found_off.distance);
                 let on = off.clone().with_symmetries(true);
@@ -876,11 +936,11 @@ mod tests {
         }
     }
 
-    fn batch(seed: u64) -> (PeriodicAlign, Vec<Point>) {
+    fn batch(seed: u64) -> (PeriodicKernel, Vec<Point>) {
         batch_with(seed, false)
     }
 
-    fn batch_with(seed: u64, symmetric: bool) -> (PeriodicAlign, Vec<Point>) {
+    fn batch_with(seed: u64, symmetric: bool) -> (PeriodicKernel, Vec<Point>) {
         let l = if symmetric {
             [10.0; 3]
         } else {
@@ -911,13 +971,13 @@ mod tests {
             }
             all.extend(s);
         }
-        let method = PeriodicAlign::new(cell, groups)
+        let method = PeriodicKernel::new(cell, groups)
             .unwrap()
             .with_symmetries(symmetric);
         (method, all)
     }
 
-    fn check_all_pairs<A: Aligner>(m: &A, method: &PeriodicAlign, all: &[Point]) {
+    fn check_all_pairs<A: GroupAligner>(m: &A, method: &PeriodicKernel, all: &[Point]) {
         let set = StructureSet::new(all, 32).unwrap();
         let one = all_pairs(m, &set, Output::Full, Some(1)).unwrap();
         let many = all_pairs(m, &set, Output::Full, Some(4)).unwrap();
@@ -955,11 +1015,11 @@ mod tests {
     #[test]
     fn best_of_periodic_members_transposes_in_all_pairs() {
         let (method, all) = batch_with(8, true);
-        let members: Vec<AnyAligner> = vec![
+        let members: Vec<AnyKernel> = vec![
             method.clone().into(),
             method.clone().with_n_peaks(4).unwrap().into(),
         ];
-        let best = BestOf::new(members).unwrap();
+        let best = BestOfKernel::new(members).unwrap();
         check_all_pairs(&best, &method, &all);
     }
 
@@ -1005,23 +1065,23 @@ mod tests {
     fn best_of_rejects_mixed_and_unequal_cells() {
         let (method, _) = batch(10);
         let groups = method.groups().clone();
-        let cluster: AnyAligner = IterativeAlign::new(groups.clone()).into();
-        let periodic: AnyAligner = method.clone().into();
+        let cluster: AnyKernel = IterativeKernel::new(groups.clone()).into();
+        let periodic: AnyKernel = method.clone().into();
         assert!(matches!(
-            BestOf::new(vec![periodic.clone(), cluster]),
+            BestOfKernel::new(vec![periodic.clone(), cluster]),
             Err(Error::InvalidParameter(_))
         ));
-        let other = PeriodicAlign::new(ortho([9.0, 11.0, 14.0]), groups).unwrap();
+        let other = PeriodicKernel::new(ortho([9.0, 11.0, 14.0]), groups).unwrap();
         assert!(matches!(
-            BestOf::new(vec![periodic.clone(), other.into()]),
+            BestOfKernel::new(vec![periodic.clone(), other.into()]),
             Err(Error::InvalidParameter(_))
         ));
-        let both = BestOf::new(vec![periodic, method.with_symmetries(true).into()]).unwrap();
+        let both = BestOfKernel::new(vec![periodic, method.with_symmetries(true).into()]).unwrap();
         assert!(both.periodic());
     }
 
-    fn bb(cell: &Cell, groups: Groups) -> PeriodicAlign {
-        PeriodicAlign::new(cell.clone(), groups)
+    fn bb(cell: &Cell, groups: Groups) -> PeriodicKernel {
+        PeriodicKernel::new(cell.clone(), groups)
             .unwrap()
             .with_method(PeriodicMethod::BranchBound)
     }
@@ -1031,7 +1091,7 @@ mod tests {
         let l = [9.0, 11.0, 13.0];
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(31);
-        let method = PeriodicAlign::new(cell.clone(), two_groups(8)).unwrap();
+        let method = PeriodicKernel::new(cell.clone(), two_groups(8)).unwrap();
         let mut ws = method.workspace();
         let mut truth_ws = method.workspace();
         let mut informative = 0;
@@ -1150,7 +1210,7 @@ mod tests {
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(33);
         let groups = two_groups(24);
-        let fourier = PeriodicAlign::new(cell.clone(), groups.clone()).unwrap();
+        let fourier = PeriodicKernel::new(cell.clone(), groups.clone()).unwrap();
         let method = bb(&cell, groups).with_max_cubes(300).unwrap();
         for _ in 0..5 {
             let reference = random_box(&mut rng, 24, l);
@@ -1194,7 +1254,7 @@ mod tests {
     fn non_orthogonal_cells_are_rejected() {
         let skew = Cell::new([[5.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.0, 0.0, 5.0]]).unwrap();
         assert!(matches!(
-            PeriodicAlign::new(skew, Groups::single(8)),
+            PeriodicKernel::new(skew, Groups::single(8)),
             Err(Error::InvalidParameter(_))
         ));
     }

@@ -1,4 +1,4 @@
-use crate::aligner::Aligner;
+use crate::aligner::GroupAligner;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::radial::{self, panel_count, Projection, Rule};
@@ -10,9 +10,9 @@ use std::sync::Arc;
 const MAX_POINTS_PER_SIGMA: usize = 64;
 const MAX_PROJECTION_BYTES: f64 = 1073741824.0;
 
-/// Global alignment as in `SphericalAlign`, with the overlap coefficients computed from a radial projection of each structure instead of from every atom pair.
+/// Global alignment as in `SphericalKernel`, with the overlap coefficients computed from a radial projection of each structure instead of from every atom pair.
 ///
-/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. In timings on random 28 to 1000 atom clusters it was comparable to `SphericalAlign` from about 60 atoms, slower below, and never reliably faster, so it offers no speed advantage. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
+/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. In timings on random 28 to 1000 atom clusters it was comparable to `SphericalKernel` from about 60 atoms, slower below, and never reliably faster, so it offers no speed advantage. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
 #[derive(Debug, Clone)]
 pub(crate) struct HarmonicAlign {
     groups: Groups,
@@ -23,7 +23,7 @@ pub(crate) struct HarmonicAlign {
 }
 
 impl HarmonicAlign {
-    /// `scale`, `lmax` and the search settings mean what they do in `SphericalAlign`; `points_per_sigma` starts at `DEFAULT_POINTS_PER_SIGMA`.
+    /// `scale`, `lmax` and the search settings mean what they do in `SphericalKernel`; `points_per_sigma` starts at `DEFAULT_POINTS_PER_SIGMA`.
     pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<HarmonicAlign> {
         let settings = SearchSettings::new(scale, lmax)?;
         let points = radial::DEFAULT_POINTS_PER_SIGMA;
@@ -135,7 +135,7 @@ pub(crate) struct HarmonicWorkspace {
     search: SearchWorkspace,
 }
 
-impl Aligner for HarmonicAlign {
+impl GroupAligner for HarmonicAlign {
     type Prepared = HarmonicPrepared;
     type Workspace = HarmonicWorkspace;
 
@@ -253,7 +253,7 @@ impl Aligner for HarmonicAlign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::methods::SphericalAlign;
+    use crate::methods::SphericalKernel;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
@@ -286,7 +286,7 @@ mod tests {
     fn matches_spherical_alignment() {
         let mut rng = ChaCha8Rng::seed_from_u64(61);
         let harmonic = HarmonicAlign::new(groups(), 1.0, 8).unwrap();
-        let spherical = SphericalAlign::new(groups(), 1.0, 8).unwrap();
+        let spherical = SphericalKernel::new(groups(), 1.0, 8).unwrap();
         for _ in 0..5 {
             let reference = cluster(&mut rng, 20);
             let mut order: Vec<usize> = (0..8).collect();
@@ -310,7 +310,7 @@ mod tests {
         let target = rotate_z(&reference, 1.3);
         for scale in [1e103, 1e120] {
             let harmonic = HarmonicAlign::new(groups(), scale, 8).unwrap();
-            let spherical = SphericalAlign::new(groups(), scale, 8).unwrap();
+            let spherical = SphericalKernel::new(groups(), scale, 8).unwrap();
             let a = harmonic.align(&reference, &target).unwrap();
             let b = spherical.align(&reference, &target).unwrap();
             assert!(

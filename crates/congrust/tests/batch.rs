@@ -1,9 +1,10 @@
+use congrust::aligner::GroupAligner;
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
-use congrust::methods::{BestOf, BranchBoundAlign};
-use congrust::{
-    Aligner, Alignment, Error, FrameAlign, IterativeAlign, Permutation, Point, SphericalAlign,
+use congrust::methods::{
+    BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, SphericalKernel,
 };
+use congrust::{Alignment, Error, Permutation, Point};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -23,8 +24,8 @@ fn clusters(count: usize, seed: u64) -> Vec<Point> {
         .collect()
 }
 
-fn method() -> IterativeAlign {
-    IterativeAlign::new(Groups::single(N_ATOMS))
+fn method() -> IterativeKernel {
+    IterativeKernel::new(Groups::single(N_ATOMS))
 }
 
 #[test]
@@ -97,7 +98,7 @@ fn results_do_not_depend_on_thread_count_for_tied_optima() {
             coords.push([p[1], -p[0], p[2]]);
         }
     }
-    let m = IterativeAlign::new(Groups::single(6));
+    let m = IterativeKernel::new(Groups::single(6));
     let set = StructureSet::new(&coords, 6).unwrap();
     let one = many_to_many(&m, &set, &set, Output::Full, Some(1)).unwrap();
     let four = many_to_many(&m, &set, &set, Output::Full, Some(4)).unwrap();
@@ -131,7 +132,7 @@ fn symmetric_clusters_are_deterministic() {
             shuffled.shuffle(&mut rng);
             coords.extend(shuffled.iter().map(|p| [p[1], -p[0], p[2] + 2.0]));
         }
-        let m = BranchBoundAlign::new(Groups::single(n));
+        let m = BranchBoundKernel::new(Groups::single(n));
         let set = StructureSet::new(&coords, n).unwrap();
         let one = many_to_many(&m, &set, &set, Output::Full, Some(1)).unwrap();
         let four = many_to_many(&m, &set, &set, Output::Full, Some(4)).unwrap();
@@ -148,7 +149,7 @@ fn symmetric_clusters_are_deterministic() {
 fn batch_reports_bounds() {
     let coords = clusters(4, 21);
     let set = StructureSet::new(&coords, N_ATOMS).unwrap();
-    let bound = BranchBoundAlign::new(Groups::single(N_ATOMS))
+    let bound = BranchBoundKernel::new(Groups::single(N_ATOMS))
         .with_max_cubes(30)
         .unwrap();
     let full = all_pairs(&bound, &set, Output::Full, Some(2)).unwrap();
@@ -191,7 +192,7 @@ struct FailsOnSomeTargets {
     groups: Groups,
 }
 
-impl Aligner for FailsOnSomeTargets {
+impl GroupAligner for FailsOnSomeTargets {
     type Prepared = usize;
     type Workspace = ();
 
@@ -370,7 +371,7 @@ fn spherical_batch_is_thread_independent() {
     let mut tgts = random(4, 21);
     tgts.extend(&cube_and_centre);
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
-    let m = SphericalAlign::new(groups, 1.0, 6).unwrap();
+    let m = SphericalKernel::new(groups, 1.0, 6).unwrap();
     let rs = StructureSet::new(&refs, 9).unwrap();
     let ts = StructureSet::new(&tgts, 9).unwrap();
     let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();
@@ -411,7 +412,7 @@ fn frame_batch_is_thread_independent() {
     let mut tgts = random(4, 31);
     tgts.extend(&cube_and_centre);
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
-    let m = FrameAlign::new(groups);
+    let m = FrameKernel::new(groups);
     let rs = StructureSet::new(&refs, 9).unwrap();
     let ts = StructureSet::new(&tgts, 9).unwrap();
     let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();
@@ -420,12 +421,12 @@ fn frame_batch_is_thread_independent() {
     assert_eq!(one, four);
 }
 
-fn best_of_members(n: usize) -> Vec<congrust::methods::AnyAligner> {
+fn best_of_members(n: usize) -> Vec<congrust::methods::AnyKernel> {
     let groups = Groups::new(vec![(0..4).collect(), (4..n as u32).collect()], n).unwrap();
     vec![
-        IterativeAlign::new(groups.clone()).into(),
-        SphericalAlign::new(groups.clone(), 1.0, 6).unwrap().into(),
-        FrameAlign::new(groups).into(),
+        IterativeKernel::new(groups.clone()).into(),
+        SphericalKernel::new(groups.clone(), 1.0, 6).unwrap().into(),
+        FrameKernel::new(groups).into(),
     ]
 }
 
@@ -445,7 +446,7 @@ fn random_cloud(n: usize, seed: u64) -> Vec<Point> {
 #[test]
 fn best_of_never_worse_than_members() {
     let members = best_of_members(9);
-    let best = BestOf::new(members.clone()).unwrap();
+    let best = BestOfKernel::new(members.clone()).unwrap();
     for seed in 0..30u64 {
         let a = random_cloud(9, 100 + seed);
         let b = random_cloud(9, 200 + seed);
@@ -464,9 +465,9 @@ fn best_of_ties_keep_first() {
     let a = random_cloud(9, 7);
     let b = random_cloud(9, 8);
     let first = members[0].align(&a, &b).unwrap();
-    let best = BestOf::new(vec![members[0].clone(), members[0].clone()]).unwrap();
+    let best = BestOfKernel::new(vec![members[0].clone(), members[0].clone()]).unwrap();
     assert_eq!(best.align(&a, &b).unwrap(), first);
-    let swapped = BestOf::new(vec![members[2].clone(), members[2].clone()]).unwrap();
+    let swapped = BestOfKernel::new(vec![members[2].clone(), members[2].clone()]).unwrap();
     assert_eq!(
         swapped.align(&a, &b).unwrap(),
         members[2].align(&a, &b).unwrap()
@@ -475,10 +476,10 @@ fn best_of_ties_keep_first() {
 
 #[test]
 fn best_of_rejects_empty_and_mismatched() {
-    assert!(BestOf::new(vec![]).is_err());
+    assert!(BestOfKernel::new(vec![]).is_err());
     let nine = best_of_members(9);
     let ten = best_of_members(10);
-    assert!(BestOf::new(vec![nine[0].clone(), ten[1].clone()]).is_err());
+    assert!(BestOfKernel::new(vec![nine[0].clone(), ten[1].clone()]).is_err());
 }
 
 #[test]
@@ -486,19 +487,19 @@ fn best_of_rejects_members_with_different_groups() {
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
     let reordered = Groups::new(vec![(4..9).rev().collect(), (0..4).collect()], 9).unwrap();
     let other = Groups::new(vec![(0..5).collect(), (5..9).collect()], 9).unwrap();
-    let spherical = SphericalAlign::new(groups.clone(), 1.0, 6).unwrap();
-    assert!(BestOf::new(vec![
+    let spherical = SphericalKernel::new(groups.clone(), 1.0, 6).unwrap();
+    assert!(BestOfKernel::new(vec![
         spherical.clone().into(),
-        FrameAlign::new(reordered).into()
+        FrameKernel::new(reordered).into()
     ])
     .is_ok());
     for member in [
-        FrameAlign::new(Groups::single(9)).into(),
-        FrameAlign::new(other.clone()).into(),
-        IterativeAlign::new(other).into(),
+        FrameKernel::new(Groups::single(9)).into(),
+        FrameKernel::new(other.clone()).into(),
+        IterativeKernel::new(other).into(),
     ] {
         assert!(matches!(
-            BestOf::new(vec![spherical.clone().into(), member]),
+            BestOfKernel::new(vec![spherical.clone().into(), member]),
             Err(Error::InvalidGroups(_))
         ));
     }
@@ -508,14 +509,14 @@ fn best_of_rejects_members_with_different_groups() {
 fn all_pairs_takes_the_better_direction_of_asymmetric_methods() {
     let coords: Vec<Point> = (0..7).flat_map(|s| random_cloud(9, 300 + s)).collect();
     let set = StructureSet::new(&coords, 9).unwrap();
-    let methods: Vec<congrust::methods::AnyAligner> = vec![
-        FrameAlign::new(Groups::single(9)).into(),
-        SphericalAlign::new(Groups::single(9), 1.0, 6)
+    let methods: Vec<congrust::methods::AnyKernel> = vec![
+        FrameKernel::new(Groups::single(9)).into(),
+        SphericalKernel::new(Groups::single(9), 1.0, 6)
             .unwrap()
             .into(),
     ];
-    let best = BestOf::new(methods.clone()).unwrap();
-    assert!(!FrameAlign::new(Groups::single(9)).symmetric());
+    let best = BestOfKernel::new(methods.clone()).unwrap();
+    assert!(!FrameKernel::new(Groups::single(9)).symmetric());
     assert!(!best.symmetric());
     let full = all_pairs(&best, &set, Output::Full, Some(2)).unwrap();
     let grid = many_to_many(&best, &set, &set, Output::Full, Some(2)).unwrap();
@@ -551,8 +552,8 @@ fn all_pairs_takes_the_better_direction_of_asymmetric_methods() {
 #[test]
 fn best_of_rejects_mismatched_prepared_and_workspace() {
     let members = best_of_members(9);
-    let a = BestOf::new(members.clone()).unwrap();
-    let b = BestOf::new(vec![
+    let a = BestOfKernel::new(members.clone()).unwrap();
+    let b = BestOfKernel::new(vec![
         members[2].clone(),
         members[1].clone(),
         members[0].clone(),
@@ -589,7 +590,7 @@ fn prepare_error_is_the_lowest_index_at_any_thread_count() {
 fn best_of_batch_is_thread_independent() {
     let refs: Vec<Point> = (0..5).flat_map(|s| random_cloud(9, 40 + s)).collect();
     let tgts: Vec<Point> = (0..4).flat_map(|s| random_cloud(9, 50 + s)).collect();
-    let m = BestOf::new(best_of_members(9)).unwrap();
+    let m = BestOfKernel::new(best_of_members(9)).unwrap();
     let rs = StructureSet::new(&refs, 9).unwrap();
     let ts = StructureSet::new(&tgts, 9).unwrap();
     let one = many_to_many(&m, &rs, &ts, Output::Full, Some(1)).unwrap();

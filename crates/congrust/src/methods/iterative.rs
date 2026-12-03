@@ -1,4 +1,5 @@
-use crate::aligner::Aligner;
+use crate::aligner::{GroupAligner, Labelled, Recompose};
+use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine::{best_of_starts, Start, Workspace};
@@ -6,19 +7,58 @@ use crate::blocks::starts::{principal_axes, Axes};
 use crate::{Alignment, Error, Point, Result};
 
 #[derive(Debug, Clone)]
-pub struct IterativeAlign {
+#[doc(hidden)]
+pub struct IterativeKernel {
     pub groups: Groups,
     pub invert: bool,
     pub max_iter: usize,
 }
 
-impl IterativeAlign {
+impl IterativeKernel {
     pub fn new(groups: Groups) -> Self {
-        IterativeAlign {
+        IterativeKernel {
             groups,
             invert: true,
             max_iter: 50,
         }
+    }
+}
+
+/// Alternating assignment and Kabsch fits from the principal-axes starts.
+pub type IterativeAlign = Labelled<IterativeKernel>;
+
+impl IterativeAlign {
+    pub fn new() -> Self {
+        Labelled::from_kernel(IterativeKernel::new(Groups::single(0)))
+    }
+
+    pub fn with_invert(self, invert: bool) -> Self {
+        self.map(|mut kernel| {
+            kernel.invert = invert;
+            kernel
+        })
+    }
+
+    pub fn with_max_iter(self, max_iter: usize) -> Self {
+        self.map(|mut kernel| {
+            kernel.max_iter = max_iter;
+            kernel
+        })
+    }
+}
+
+impl Default for IterativeAlign {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Recompose for IterativeKernel {
+    fn recompose(&self, groups: Groups, _cell: Option<&Cell>) -> Result<Self> {
+        Ok(IterativeKernel {
+            groups,
+            ..self.clone()
+        })
     }
 }
 
@@ -29,7 +69,7 @@ pub struct IterativePrepared {
     axes: Axes,
 }
 
-impl Aligner for IterativeAlign {
+impl GroupAligner for IterativeKernel {
     type Prepared = IterativePrepared;
     type Workspace = Workspace;
 
@@ -180,7 +220,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(11);
         let reference = random_cluster(&mut rng, 30);
         let (target, q) = scrambled_copy(&mut rng, &reference, 1.0);
-        let aligner = IterativeAlign::new(two_groups(30));
+        let aligner = IterativeKernel::new(two_groups(30));
         let result = aligner.align(&reference, &target).unwrap();
         assert!(result.distance < 1e-8, "{}", result.distance);
         assert!(!result.inverted);
@@ -192,7 +232,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(12);
         let reference = random_cluster(&mut rng, 30);
         let (target, _) = scrambled_copy(&mut rng, &reference, -1.0);
-        let mut aligner = IterativeAlign::new(two_groups(30));
+        let mut aligner = IterativeKernel::new(two_groups(30));
         let allowed = aligner.align(&reference, &target).unwrap();
         assert!(allowed.distance < 1e-8, "{}", allowed.distance);
         assert!(allowed.inverted);
@@ -204,7 +244,7 @@ mod tests {
     #[test]
     fn reported_distance_matches_applied_transform() {
         let mut rng = ChaCha8Rng::seed_from_u64(13);
-        let aligner = IterativeAlign::new(two_groups(20));
+        let aligner = IterativeKernel::new(two_groups(20));
         for _ in 0..50 {
             let reference = random_cluster(&mut rng, 20);
             let target = random_cluster(&mut rng, 20);
@@ -236,7 +276,7 @@ mod tests {
             [0.0, 0.0, -1.0],
         ];
         let target = transform(&reference, &random_rotation(&mut rng), 1.0, [1.0, 2.0, 3.0]);
-        let aligner = IterativeAlign::new(Groups::single(6));
+        let aligner = IterativeKernel::new(Groups::single(6));
         let first = aligner.align(&reference, &target).unwrap();
         assert!(first.distance < 1e-8, "{}", first.distance);
         for _ in 0..20 {
@@ -252,7 +292,7 @@ mod tests {
             .map(|i| [(i as f64).cos(), (i as f64).sin() * 2.0, 0.0])
             .collect();
         for shape in [single, line, plane] {
-            let aligner = IterativeAlign::new(Groups::single(shape.len()));
+            let aligner = IterativeKernel::new(Groups::single(shape.len()));
             let other = transform(
                 &shape,
                 &[[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
@@ -281,7 +321,7 @@ mod tests {
 
     #[test]
     fn prepare_rejects_wrong_atom_count_and_nan() {
-        let aligner = IterativeAlign::new(Groups::single(3));
+        let aligner = IterativeKernel::new(Groups::single(3));
         assert!(matches!(
             aligner.prepare(&[[0.0; 3]; 2]),
             Err(Error::ShapeMismatch {
@@ -297,7 +337,7 @@ mod tests {
 
     #[test]
     fn max_iter_zero_is_rejected() {
-        let mut aligner = IterativeAlign::new(Groups::single(3));
+        let mut aligner = IterativeKernel::new(Groups::single(3));
         aligner.max_iter = 0;
         assert!(matches!(
             aligner.prepare(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
@@ -310,7 +350,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(15);
         let reference = random_cluster(&mut rng, 30);
         let (target, _) = scrambled_copy(&mut rng, &reference, 1.0);
-        let result = IterativeAlign::new(two_groups(30))
+        let result = IterativeKernel::new(two_groups(30))
             .align(&reference, &target)
             .unwrap();
         assert_eq!(result.source, crate::Source::PrincipalAxes);

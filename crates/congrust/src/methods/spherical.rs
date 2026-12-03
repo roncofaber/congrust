@@ -1,5 +1,6 @@
-use crate::aligner::Aligner;
+use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
 use crate::alignment::Source;
+use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::overlap::{
@@ -41,18 +42,43 @@ pub(super) fn check_lmax(lmax: usize) -> Result<()> {
     Ok(())
 }
 
+/// The labelled form of [`SphericalKernel`].
+pub type SphericalAlign = Labelled<SphericalKernel>;
+
+impl SphericalAlign {
+    /// `scale` is the absolute Gaussian width sigma in the coordinates' length units; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid.
+    pub fn new(scale: f64, lmax: usize) -> Result<Self> {
+        Ok(Labelled::from_kernel(SphericalKernel::new(
+            Groups::single(0),
+            scale,
+            lmax,
+        )?))
+    }
+}
+
+builders!(SphericalAlign;
+    plain { with_strict(strict: bool), with_invert(invert: bool), with_n_refine_peaks(n_refine_peaks: usize) }
+    checked { with_n_peaks(n_peaks: usize), with_max_iter(max_iter: usize) });
+
+impl Recompose for SphericalKernel {
+    fn recompose(&self, groups: Groups, _cell: Option<&Cell>) -> Result<Self> {
+        Ok(self.with_groups(groups))
+    }
+}
+
 /// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (quasi-Newton ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
-pub struct SphericalAlign {
+#[doc(hidden)]
+pub struct SphericalKernel {
     groups: Groups,
     settings: SearchSettings,
     grid: Arc<Grid>,
 }
 
-impl SphericalAlign {
+impl SphericalKernel {
     /// `scale` is the absolute Gaussian width sigma in the coordinates' length units, so the overlap kernel is `exp(-|a-b|^2 / (4 scale^2))`; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid, which costs memory growing as `lmax^4`.
-    pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<SphericalAlign> {
-        Ok(SphericalAlign {
+    pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<SphericalKernel> {
+        Ok(SphericalKernel {
             groups,
             settings: SearchSettings::new(scale, lmax)?,
             grid: Arc::new(Grid::new(lmax)),
@@ -60,8 +86,8 @@ impl SphericalAlign {
     }
 
     /// The same settings applied to other `groups`, sharing this aligner's rotation grid.
-    pub fn with_groups(&self, groups: Groups) -> SphericalAlign {
-        SphericalAlign {
+    pub fn with_groups(&self, groups: Groups) -> SphericalKernel {
+        SphericalKernel {
             groups,
             ..self.clone()
         }
@@ -445,7 +471,7 @@ pub(super) fn search(
     )
 }
 
-impl Aligner for SphericalAlign {
+impl GroupAligner for SphericalKernel {
     type Prepared = SphericalPrepared;
     type Workspace = SphericalWorkspace;
 
@@ -631,7 +657,7 @@ mod tests {
     fn recovers_rotated_permuted_copy() {
         let mut rng = ChaCha8Rng::seed_from_u64(21);
         let reference = random_cluster(&mut rng, 20);
-        let aligner = SphericalAlign::new(groups_8_12(), 1.0, 10).unwrap();
+        let aligner = SphericalKernel::new(groups_8_12(), 1.0, 10).unwrap();
 
         let target = scrambled_copy(&mut rng, &reference, 1.0);
         let result = aligner.align(&reference, &target).unwrap();
@@ -644,7 +670,7 @@ mod tests {
         assert!(result.inverted);
         assert!(rms(&result.apply(&mirrored).unwrap(), &reference) < 1e-9);
 
-        let strict = SphericalAlign::new(groups_8_12(), 1.0, 10)
+        let strict = SphericalKernel::new(groups_8_12(), 1.0, 10)
             .unwrap()
             .with_invert(false);
         let result = strict.align(&reference, &mirrored).unwrap();
@@ -660,7 +686,7 @@ mod tests {
             .map(|i| [(i as f64).cos(), (i as f64).sin() * 2.0, 0.0])
             .collect();
         for shape in [single, coincident, line, plane] {
-            let aligner = SphericalAlign::new(Groups::single(shape.len()), 1.0, 6).unwrap();
+            let aligner = SphericalKernel::new(Groups::single(shape.len()), 1.0, 6).unwrap();
             let other = transform(
                 &shape,
                 &[[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
@@ -680,22 +706,22 @@ mod tests {
         let g = || Groups::single(3);
         for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-160, 1e-200, 1e160] {
             assert!(matches!(
-                SphericalAlign::new(g(), scale, 4),
+                SphericalKernel::new(g(), scale, 4),
                 Err(Error::InvalidParameter(_))
             ));
         }
         assert!(matches!(
-            SphericalAlign::new(g(), 1.0, 65),
+            SphericalKernel::new(g(), 1.0, 65),
             Err(Error::InvalidParameter(_))
         ));
-        let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
+        let ok = SphericalKernel::new(g(), 1.0, 4).unwrap();
         assert!(matches!(
             ok.with_n_peaks(0),
             Err(Error::InvalidParameter(_))
         ));
-        let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
+        let ok = SphericalKernel::new(g(), 1.0, 4).unwrap();
         assert!(ok.with_n_refine_peaks(11).validate().is_err());
-        let ok = SphericalAlign::new(g(), 1.0, 4).unwrap();
+        let ok = SphericalKernel::new(g(), 1.0, 4).unwrap();
         assert!(matches!(
             ok.with_max_iter(0),
             Err(Error::InvalidParameter(_))
@@ -707,7 +733,7 @@ mod tests {
         let shape: Vec<Point> = (0..5)
             .map(|i| [i as f64, (i * i) as f64 * 0.1, 0.0])
             .collect();
-        let build = || SphericalAlign::new(Groups::single(5), 1.0, 4).unwrap();
+        let build = || SphericalKernel::new(Groups::single(5), 1.0, 4).unwrap();
         let either = build().with_n_refine_peaks(15).with_n_peaks(20).unwrap();
         assert!(either.validate().is_ok());
         assert!(either.align(&shape, &shape).is_ok());
@@ -934,11 +960,11 @@ mod tests {
         let shape: Vec<Point> = (0..5)
             .map(|i| [i as f64, (i * i) as f64 * 0.1, 0.0])
             .collect();
-        let small = SphericalAlign::new(Groups::single(5), 1.0, 6).unwrap();
-        let large = SphericalAlign::new(Groups::single(5), 1.0, 10).unwrap();
+        let small = SphericalKernel::new(Groups::single(5), 1.0, 6).unwrap();
+        let large = SphericalKernel::new(Groups::single(5), 1.0, 10).unwrap();
         let foreign = small.prepare(&shape).unwrap();
         let own = large.prepare(&shape).unwrap();
-        let fewer = SphericalAlign::new(Groups::single(4), 1.0, 10).unwrap();
+        let fewer = SphericalKernel::new(Groups::single(4), 1.0, 10).unwrap();
         let other_count = fewer.prepare(&shape[..4]).unwrap();
         let mut ws = large.workspace();
         assert!(large.align_prepared(&foreign, &own, &mut ws).is_err());
@@ -957,7 +983,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(23);
         let reference = random_cluster(&mut rng, 20);
         let target = scrambled_copy(&mut rng, &reference, 1.0);
-        let lax = SphericalAlign::new(groups_8_12(), 1.0, 10)
+        let lax = SphericalKernel::new(groups_8_12(), 1.0, 10)
             .unwrap()
             .without_peaks();
         assert!(!lax.strict());
@@ -969,7 +995,7 @@ mod tests {
             Err(Error::Degenerate(message)) => assert!(message.contains("grid"), "{message}"),
             other => panic!("expected a degenerate error, got {other:?}"),
         }
-        let normal = SphericalAlign::new(groups_8_12(), 1.0, 10)
+        let normal = SphericalKernel::new(groups_8_12(), 1.0, 10)
             .unwrap()
             .with_strict(true);
         let result = normal.align(&reference, &target).unwrap();
@@ -981,7 +1007,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(22);
         let reference = random_cluster(&mut rng, 20);
         let target = scrambled_copy(&mut rng, &reference, 1.0);
-        let aligner = SphericalAlign::new(groups_8_12(), 1.0, 10).unwrap();
+        let aligner = SphericalKernel::new(groups_8_12(), 1.0, 10).unwrap();
         let result = aligner.align(&reference, &target).unwrap();
         assert!(matches!(result.source, Source::GridPeak { .. }));
     }

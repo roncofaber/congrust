@@ -1,16 +1,17 @@
-use crate::aligner::Aligner;
+use crate::aligner::{builders, GroupAligner, Labelled, Recompose};
 use crate::alignment::Source;
 use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds::{
     self, norms, pair_costs, reduce_costs, rotate, upper_bound_rotated, Problem,
 };
+use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
 use crate::blocks::rotation::Rotation;
 use crate::blocks::rotation_cube::Cube;
 use crate::methods::{
-    IterativeAlign, IterativePrepared, SphericalAlign, SphericalPrepared, SphericalWorkspace,
+    IterativeKernel, IterativePrepared, SphericalKernel, SphericalPrepared, SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
@@ -31,29 +32,67 @@ pub enum Seed {
     None,
 }
 
+/// The labelled form of [`BranchBoundKernel`].
+pub type BranchBoundAlign = Labelled<BranchBoundKernel>;
+
+impl BranchBoundAlign {
+    pub fn new() -> Self {
+        Labelled::from_kernel(BranchBoundKernel::new(Groups::single(0)))
+    }
+}
+
+impl Default for BranchBoundAlign {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+builders!(BranchBoundAlign;
+    plain { with_invert(invert: bool), with_seed(seed: Seed), with_strict(strict: bool) }
+    checked { with_abs_tol(abs_tol: f64), with_rel_tol(rel_tol: f64), with_max_cubes(max_cubes: usize), with_max_iter(max_iter: usize) });
+
+impl Recompose for BranchBoundKernel {
+    fn recompose(&self, groups: Groups, _cell: Option<&Cell>) -> Result<Self> {
+        Ok(BranchBoundKernel {
+            iterative: IterativeKernel {
+                groups: groups.clone(),
+                ..self.iterative.clone()
+            },
+            spherical: self
+                .spherical
+                .as_ref()
+                .map(|s| s.with_groups(groups.clone()))
+                .map_err(Clone::clone),
+            groups,
+            ..self.clone()
+        })
+    }
+}
+
 /// Global alignment by best-first branch and bound over the rotation ball, with a lower bound that stays valid for every rotation in a cube. The result carries a proven `lower_bound` on the best distance; it is `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance found, and otherwise the search ran out of `max_cubes` bounds.
 #[derive(Debug, Clone)]
-pub struct BranchBoundAlign {
+#[doc(hidden)]
+pub struct BranchBoundKernel {
     groups: Groups,
     abs_tol: f64,
     rel_tol: f64,
     max_cubes: usize,
     seed: Seed,
     strict: bool,
-    iterative: IterativeAlign,
-    spherical: Result<SphericalAlign>,
+    iterative: IterativeKernel,
+    spherical: Result<SphericalKernel>,
 }
 
-impl BranchBoundAlign {
+impl BranchBoundKernel {
     pub fn new(groups: Groups) -> Self {
-        BranchBoundAlign {
+        BranchBoundKernel {
             abs_tol: 1e-6,
             rel_tol: 1e-2,
             max_cubes: 200_000,
             seed: Seed::Spherical,
             strict: false,
-            iterative: IterativeAlign::new(groups.clone()),
-            spherical: SphericalAlign::new(groups.clone(), SEED_SCALE, SEED_LMAX),
+            iterative: IterativeKernel::new(groups.clone()),
+            spherical: SphericalKernel::new(groups.clone(), SEED_SCALE, SEED_LMAX),
             groups,
         }
     }
@@ -215,7 +254,7 @@ fn sign(inverted: bool) -> f64 {
 }
 
 struct CubeSpace<'a> {
-    method: &'a BranchBoundAlign,
+    method: &'a BranchBoundKernel,
     problem: &'a Problem<'a>,
     incumbent: Option<Alignment>,
     ws: &'a mut BranchBoundWorkspace,
@@ -285,7 +324,7 @@ pub struct BranchBoundWorkspace {
     spherical: Option<SphericalWorkspace>,
 }
 
-impl Aligner for BranchBoundAlign {
+impl GroupAligner for BranchBoundKernel {
     type Prepared = BranchBoundPrepared;
     type Workspace = BranchBoundWorkspace;
 
@@ -502,7 +541,7 @@ mod tests {
         for s in [1.0, -1.0] {
             let reference = random_cluster(&mut rng, 12);
             let target = scrambled_copy(&mut rng, &reference, s);
-            let result = BranchBoundAlign::new(two_groups(12))
+            let result = BranchBoundKernel::new(two_groups(12))
                 .align(&reference, &target)
                 .unwrap();
             assert!(result.certified);
@@ -519,7 +558,7 @@ mod tests {
             let a = random_cluster(&mut rng, n);
             let b = random_cluster(&mut rng, n);
             let groups = two_groups(n);
-            let result = BranchBoundAlign::new(groups.clone())
+            let result = BranchBoundKernel::new(groups.clone())
                 .with_rel_tol(2e-2)
                 .unwrap()
                 .align(&a, &b)
@@ -545,8 +584,8 @@ mod tests {
     fn never_worse_than_spherical() {
         let mut rng = ChaCha8Rng::seed_from_u64(62);
         let groups = two_groups(12);
-        let spherical = SphericalAlign::new(groups.clone(), SEED_SCALE, SEED_LMAX).unwrap();
-        let method = BranchBoundAlign::new(groups).with_max_cubes(2000).unwrap();
+        let spherical = SphericalKernel::new(groups.clone(), SEED_SCALE, SEED_LMAX).unwrap();
+        let method = BranchBoundKernel::new(groups).with_max_cubes(2000).unwrap();
         for _ in 0..30 {
             let reference = random_cluster(&mut rng, 12);
             let mut target = scrambled_copy(&mut rng, &reference, 1.0);
@@ -566,7 +605,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(63);
         let reference = random_cluster(&mut rng, 12);
         let target = random_cluster(&mut rng, 12);
-        let method = BranchBoundAlign::new(two_groups(12))
+        let method = BranchBoundKernel::new(two_groups(12))
             .with_max_cubes(3)
             .unwrap();
         let result = method.align(&reference, &target).unwrap();
@@ -578,7 +617,7 @@ mod tests {
 
     #[test]
     fn setters_and_inputs_are_validated() {
-        let method = BranchBoundAlign::new(Groups::single(3));
+        let method = BranchBoundKernel::new(Groups::single(3));
         assert!(method.clone().with_abs_tol(-1.0).is_err());
         assert!(method.clone().with_rel_tol(f64::NAN).is_err());
         assert!(method.clone().with_max_cubes(0).is_err());
