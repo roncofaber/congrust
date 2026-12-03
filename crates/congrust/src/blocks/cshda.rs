@@ -34,6 +34,57 @@ impl Workspace {
     }
 }
 
+/// As `distance`, but returns None when the result is at least `threshold`, usually without sorting every pair.
+pub fn distance_below(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    threshold: f64,
+) -> Result<Option<f64>> {
+    validate(reference, target, reference_groups, target_groups)?;
+    if !threshold.is_finite() {
+        return Ok(Some(distance(
+            reference,
+            target,
+            reference_groups,
+            target_groups,
+            ws,
+        )?)
+        .filter(|&h| h < threshold));
+    }
+    // Every reference atom ends at least as far as its nearest same-group target atom.
+    let mut bound = 0.0_f64;
+    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
+        for &i in rm {
+            let r = reference[i as usize];
+            let near = tm
+                .iter()
+                .map(|&j| {
+                    let t = target[j as usize];
+                    (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>()
+                })
+                .fold(f64::INFINITY, f64::min);
+            bound = bound.max(near);
+        }
+        if bound.sqrt() >= threshold {
+            return Ok(None);
+        }
+    }
+    let limit = threshold * threshold * (1.0 + 1e-12);
+    let h = run_limited(
+        reference,
+        target,
+        reference_groups,
+        target_groups,
+        ws,
+        None,
+        limit,
+    )?;
+    Ok(h.filter(|&h| h < threshold))
+}
+
 /// The Hausdorff distance of `assign` without building the permutation, for scoring many candidates without allocating.
 pub fn distance(
     reference: &[Point],
@@ -45,14 +96,12 @@ pub fn distance(
     run(reference, target, reference_groups, target_groups, ws, None)
 }
 
-fn run(
+fn validate(
     reference: &[Point],
     target: &[Point],
     reference_groups: &Groups,
     target_groups: &Groups,
-    ws: &mut Workspace,
-    mut perm: Option<&mut [u32]>,
-) -> Result<f64> {
+) -> Result<()> {
     for (len, groups) in [
         (reference.len(), reference_groups),
         (target.len(), target_groups),
@@ -82,6 +131,40 @@ fn run(
             )));
         }
     }
+    Ok(())
+}
+
+fn run(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    perm: Option<&mut [u32]>,
+) -> Result<f64> {
+    Ok(run_limited(
+        reference,
+        target,
+        reference_groups,
+        target_groups,
+        ws,
+        perm,
+        f64::INFINITY,
+    )?
+    .expect("an unlimited run matches every atom"))
+}
+
+/// Pairs with squared distance above `limit` are dropped before sorting; None when a reference atom is then left unmatched, which means the distance exceeds the limit.
+fn run_limited(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    mut perm: Option<&mut [u32]>,
+    limit: f64,
+) -> Result<Option<f64>> {
+    validate(reference, target, reference_groups, target_groups)?;
 
     ws.taken_reference.clear();
     ws.taken_reference.resize(reference.len(), false);
@@ -95,7 +178,9 @@ fn run(
             for &j in tm {
                 let t = target[j as usize];
                 let d2 = (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>();
-                ws.pairs.push((d2, i, j));
+                if d2 <= limit {
+                    ws.pairs.push((d2, i, j));
+                }
             }
         }
         ws.pairs
@@ -116,8 +201,11 @@ fn run(
             worst = worst.max(d2);
             left -= 1;
         }
+        if left > 0 {
+            return Ok(None);
+        }
     }
-    Ok(worst.sqrt())
+    Ok(Some(worst.sqrt()))
 }
 
 #[cfg(test)]
@@ -193,6 +281,41 @@ mod tests {
             let (want, want_h) = brute(&reference, &target, &rg, &tg);
             assert_eq!(perm.0, want, "case {case}");
             assert_eq!(h, want_h, "case {case}");
+        }
+    }
+
+    #[test]
+    fn bounded_distance_matches_full_below_threshold() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
+        let mut ws = Workspace::default();
+        for case in 0..600 {
+            let n = rng.gen_range(1..=12);
+            let labels: Vec<u8> = (0..n).map(|_| rng.gen_range(0..3)).collect();
+            let g = Groups::from_labels(&labels);
+            let grid = |rng: &mut rand_chacha::ChaCha8Rng| -> Point {
+                [
+                    rng.gen_range(0..4) as f64,
+                    rng.gen_range(0..3) as f64,
+                    rng.gen_range(0..2) as f64,
+                ]
+            };
+            let reference: Vec<Point> = (0..n).map(|_| grid(&mut rng)).collect();
+            let target: Vec<Point> = (0..n).map(|_| grid(&mut rng)).collect();
+            let full = distance(&reference, &target, &g, &g, &mut ws).unwrap();
+            let thresholds = [
+                full,
+                full * (1.0 + 1e-13),
+                full * (1.0 - 1e-13),
+                full + 0.5,
+                full * 0.5,
+                rng.gen_range(0.0..4.0),
+                f64::INFINITY,
+            ];
+            for t in thresholds {
+                let got = distance_below(&reference, &target, &g, &g, &mut ws, t).unwrap();
+                let want = (full < t).then_some(full);
+                assert_eq!(got, want, "case {case} threshold {t}");
+            }
         }
     }
 

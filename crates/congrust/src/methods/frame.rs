@@ -464,6 +464,19 @@ impl FrameAlign {
         near: &[u32],
         scratch: &mut Scratch,
     ) -> Result<()> {
+        self.score_candidates_with(reference, target, basis, near, scratch, true)
+    }
+
+    /// With `prune` a candidate whose score cannot enter the kept set is dropped early; the kept set is identical either way.
+    fn score_candidates_with(
+        &self,
+        reference: &FramePrepared,
+        target: &FramePrepared,
+        basis: &[u32],
+        near: &[u32],
+        scratch: &mut Scratch,
+        prune: bool,
+    ) -> Result<()> {
         let Scratch {
             cshda: cshda_ws,
             rotated,
@@ -507,13 +520,28 @@ impl FrameAlign {
                         };
                         let s = if inverted { -1.0 } else { 1.0 };
                         rotate_into(rotated, &rotation, s, &target.centred);
-                        let score = cshda::distance(
-                            &reference.centred,
-                            rotated,
-                            &self.groups,
-                            &self.groups,
-                            cshda_ws,
-                        )?;
+                        let score = if prune && top.len() >= self.n_frames {
+                            let Some(score) = cshda::distance_below(
+                                &reference.centred,
+                                rotated,
+                                &self.groups,
+                                &self.groups,
+                                cshda_ws,
+                                top[self.n_frames - 1].score,
+                            )?
+                            else {
+                                continue;
+                            };
+                            score
+                        } else {
+                            cshda::distance(
+                                &reference.centred,
+                                rotated,
+                                &self.groups,
+                                &self.groups,
+                                cshda_ws,
+                            )?
+                        };
                         let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
                         if at < self.n_frames {
                             top.insert(
@@ -647,6 +675,44 @@ mod tests {
         let proper_only = FrameAlign::new(groups_12_12()).with_invert(false);
         let result = proper_only.align(&reference, &mirror).unwrap();
         assert!(result.distance > 0.1, "{}", result.distance);
+    }
+
+    #[test]
+    fn frame_candidates_match_full_sort() {
+        let mut rng = ChaCha8Rng::seed_from_u64(45);
+        let aligner = FrameAlign::new(groups_12_12()).with_n_frames(3).unwrap();
+        for case in 0..40 {
+            let lattice = |rng: &mut ChaCha8Rng| -> Vec<Point> {
+                (0..24)
+                    .map(|_| std::array::from_fn(|_| rng.gen_range(-2..=2) as f64))
+                    .collect()
+            };
+            let (a, b) = if case % 2 == 0 {
+                (lattice(&mut rng), lattice(&mut rng))
+            } else {
+                let a = random_cluster(&mut rng, 24);
+                let b = scrambled_copy(&mut rng, &a, 1.0);
+                (a, b)
+            };
+            let reference = aligner.prepare(&a).unwrap();
+            let target = aligner.prepare(&b).unwrap();
+            let basis = &reference.by_radius[..reference.by_radius.len().min(aligner.k_ref)];
+            let near: Vec<u32> = (0..24).collect();
+            let mut pruned = Scratch::default();
+            let mut full = Scratch::default();
+            aligner
+                .score_candidates_with(&reference, &target, basis, &near, &mut pruned, true)
+                .unwrap();
+            aligner
+                .score_candidates_with(&reference, &target, basis, &near, &mut full, false)
+                .unwrap();
+            assert_eq!(pruned.top.len(), full.top.len(), "case {case}");
+            for (p, q) in pruned.top.iter().zip(&full.top) {
+                assert_eq!(p.score, q.score, "case {case}");
+                assert_eq!(p.start.rotation, q.start.rotation, "case {case}");
+                assert_eq!(p.start.inverted, q.start.inverted, "case {case}");
+            }
+        }
     }
 
     #[test]
