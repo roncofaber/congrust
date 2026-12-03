@@ -8,7 +8,7 @@ use congrust::blocks::{assignment, kabsch};
 use congrust::methods::Seed;
 use congrust::{
     Aligner, Alignment, Alignments, AnyAligner, BatchOptions, BestOf, BranchBoundAlign,
-    CommonMatch, CommonMethod, CommonSearch, Error, FrameAlign, IterativeAlign, MotifMatch,
+    CommonMatch, CommonMethod, CommonSearch, Error, FrameAlign, IterativeAlign, Label, MotifMatch,
     MotifSearch, PeriodicAlign, PeriodicMethod, Permutation, Point, Side, SphericalAlign,
     Structure,
 };
@@ -17,7 +17,7 @@ use numpy::{
 };
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyType;
+use pyo3::types::{PyList, PyString, PyType};
 
 type Lattice = [[f64; 3]; 3];
 
@@ -59,16 +59,13 @@ type BatchArrays<'py> = (
     Option<Lattice>,
 );
 
-#[derive(FromPyObject)]
-enum Labels {
-    Int(Vec<i64>),
-    Str(Vec<String>),
-}
+/// The labels of a structure as the Python layer sends them: per-atom indices in order of first appearance and the distinct labels.
+type LabelCodes<'py> = (PyReadonlyArray1<'py, u32>, Bound<'py, PyList>);
 
 /// A structure as the Python layer sends it: positions, labels, weights and the cell rows.
 type In<'py> = (
     PyReadonlyArray2<'py, f64>,
-    Option<Labels>,
+    Option<LabelCodes<'py>>,
     Option<PyReadonlyArray1<'py, f64>>,
     Option<Lattice>,
 );
@@ -118,11 +115,23 @@ fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
         ));
     }
     let mut s = Structure::new(chunks);
-    s = match labels {
-        None => s,
-        Some(Labels::Int(v)) => s.with_labels(v)?,
-        Some(Labels::Str(v)) => s.with_labels(v)?,
-    };
+    if let Some((ids, distinct)) = labels {
+        let ids = ids
+            .as_slice()
+            .map_err(|e| Error::InvalidParameter(e.to_string()))?;
+        let distinct = distinct
+            .iter()
+            .map(|item| {
+                if item.is_instance_of::<PyString>() {
+                    item.extract::<String>().map(Label::from)
+                } else {
+                    item.extract::<i64>().map(Label::Int)
+                }
+                .map_err(|e| Error::InvalidParameter(e.to_string()))
+            })
+            .collect::<Result<Vec<Label>, Error>>()?;
+        s = s.with_interned_labels(ids, distinct)?;
+    }
     if let Some(w) = weights {
         s = s.with_weights(
             w.as_slice()

@@ -69,6 +69,15 @@ def _label_array(labels, n):
     raise Error("labels must be all str or all int (no mixing, no other types)")
 
 
+def _encode_labels(labels):
+    """Per-atom indices in order of first appearance and the distinct labels, as the extension takes them."""
+    seen = {}
+    ids = np.fromiter(
+        (seen.setdefault(x, len(seen)) for x in labels.tolist()), dtype=np.uint32, count=len(labels)
+    )
+    return _readonly(ids), list(seen)
+
+
 def _weight_array(weights, n):
     try:
         a = np.array(weights, dtype=np.float64)
@@ -90,7 +99,7 @@ class _Reducible:
         return (type(self), tuple(getattr(self, f.name) for f in fields(self)))
 
 
-@dataclass(frozen=True, slots=True, eq=False)
+@dataclass(frozen=True, eq=False)
 class Structure(_Reducible):
     """Atomic positions with optional per-atom labels, weights and an orthorhombic cell.
 
@@ -106,12 +115,16 @@ class Structure(_Reducible):
     weights: np.ndarray | None = None
     cell: np.ndarray | None = None
 
+    _codes = None
+
     def __post_init__(self):
         positions = _positions(self.positions)
         n = len(positions)
         object.__setattr__(self, "positions", _readonly(positions))
         if self.labels is not None:
-            object.__setattr__(self, "labels", _readonly(_label_array(self.labels, n)))
+            labels = _readonly(_label_array(self.labels, n))
+            object.__setattr__(self, "labels", labels)
+            object.__setattr__(self, "_codes", _encode_labels(labels))
         if self.weights is not None:
             object.__setattr__(self, "weights", _readonly(_weight_array(self.weights, n)))
         if self.cell is not None:

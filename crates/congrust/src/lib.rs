@@ -14,6 +14,7 @@ mod tests;
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use batch::{Alignments, BatchOptions};
+pub use blocks::cell::Cell;
 pub use common_match::{CommonMatch, Side};
 pub use error::{Error, Result};
 pub use methods::{

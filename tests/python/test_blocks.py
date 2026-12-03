@@ -57,6 +57,15 @@ def test_kabsch_inverted(rng):
     np.testing.assert_allclose(flipped.apply(target), reference, atol=1e-8)
 
 
+def test_kabsch_rejects_weights_and_cells(rng):
+    points = random_cluster(rng, 4)
+    with pytest.raises(congrust.Error, match="weights"):
+        congrust.kabsch(congrust.Structure(points, weights=[1, 2, 3, 4]), points)
+    with pytest.raises(congrust.Error, match="cell"):
+        congrust.kabsch(points, congrust.Structure(points, cell=[9, 9, 9]))
+    congrust.kabsch(congrust.Structure(points, ["a", "b", "c", "d"]), points)
+
+
 def test_kabsch_rejects_mismatched_shapes(rng):
     with pytest.raises(ValueError):
         congrust.kabsch(random_cluster(rng, 4), random_cluster(rng, 5))

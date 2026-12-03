@@ -11,7 +11,7 @@ import numpy as np
 
 from . import _core
 from ._errors import Error
-from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch
+from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch, _frozen
 from ._structure import Structure, _is_atoms, as_structure
 
 __all__ = [
@@ -62,7 +62,7 @@ def _pack(x, name):
     s = as_structure(x, name)
     return (
         np.ascontiguousarray(s.positions),
-        None if s.labels is None else s.labels.tolist(),
+        s._codes,
         None if s.weights is None else np.ascontiguousarray(s.weights),
         None if s.cell is None else s.cell.tolist(),
     )
@@ -110,7 +110,7 @@ def _has_cell(x) -> bool:
 def _alignment(raw) -> Alignment:
     ((distance, rmsd, max_deviation, inverted, source, rank, lower_bound, certified),
      (rotation, translation, permutation), method, cell) = raw
-    return Alignment(
+    return Alignment._from_core(
         distance, rmsd, max_deviation, rotation, translation, inverted, permutation,
         SOURCES[source], rank, lower_bound, certified, method, cell,
     )
@@ -118,22 +118,23 @@ def _alignment(raw) -> Alignment:
 
 def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
     (distance, rmsd, max_deviation, source, lower_bound, certified, codes), full, table, cell = raw
-    method = np.array(table, dtype=str)[codes].reshape(shape) if len(codes) else np.empty(shape, dtype=str)
+    method = np.array(table, dtype=str)[codes] if len(codes) else np.empty(shape, dtype=str)
     common = dict(
-        distance=distance.reshape(shape), rmsd=rmsd.reshape(shape),
-        max_deviation=max_deviation.reshape(shape), source=source.reshape(shape),
-        lower_bound=lower_bound.reshape(shape), certified=certified.reshape(shape),
-        method=method, cell=cell,
+        distance=_frozen(distance, shape), rmsd=_frozen(rmsd, shape),
+        max_deviation=_frozen(max_deviation, shape), source=_frozen(source, shape),
+        lower_bound=_frozen(lower_bound, shape), certified=_frozen(certified, shape),
+        method=_frozen(method, shape),
     )
     if full is None:
         if distances_only:
-            return Alignments(inverted=None, **common)
+            return Alignments._from_core(cell, inverted=None, **common)
         full = (np.empty(0), np.empty(0), np.empty(0, bool), np.empty(0, np.uint32), np.empty(0, np.int32))
     rotation, translation, inverted, permutation, rank = full
-    return Alignments(
-        inverted=inverted.reshape(shape), rotation=rotation.reshape(*shape, 3, 3),
-        translation=translation.reshape(*shape, 3), permutation=permutation.reshape(*shape, n_atoms),
-        source_rank=rank.reshape(shape), **common,
+    return Alignments._from_core(
+        cell, inverted=_frozen(inverted, shape), rotation=_frozen(rotation, (*shape, 3, 3)),
+        translation=_frozen(translation, (*shape, 3)),
+        permutation=_frozen(permutation, (*shape, n_atoms)), source_rank=_frozen(rank, shape),
+        **common,
     )
 
 
@@ -490,8 +491,11 @@ def _work(value):
 
 def kabsch(reference, target, inverted: bool = False) -> Alignment:
     """Best rotation for atoms already in matching order; with ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise), and the two orientations are never compared."""
-    reference = as_structure(reference, "reference").positions
-    target = as_structure(target, "target").positions
+    reference, target = as_structure(reference, "reference"), as_structure(target, "target")
+    for name, s in (("reference", reference), ("target", target)):
+        if s.weights is not None or s.cell is not None:
+            raise Error(f"kabsch fits atoms in matching order without weights or a cell; the {name} carries {'weights' if s.weights is not None else 'a cell'}")
+    reference, target = reference.positions, target.positions
     if reference.shape != target.shape:
         raise Error(
             f"reference has shape {reference.shape} but target has shape {target.shape}"
@@ -611,8 +615,8 @@ class MotifSearch:
     def align_many(self, motif, structures, threads=None) -> list[MotifMatch]:
         """`align` of one motif against each structure of a sequence of any sizes.
 
-        Each structure carries its own labels and cell; a cell must not be on a structure smaller
-        than the motif. Results are in input order and do not depend on `threads`; the first
+        Each structure carries its own labels and cell; the cell of a structure smaller than the
+        motif is ignored and the `periodic` field of each result names the periodic side. Results are in input order and do not depend on `threads`; the first
         failing structure raises `Error` naming its index.
         """
         raw = self._core.align_many(
@@ -744,9 +748,15 @@ class CommonSearch:
         return [_common_match(r) for r in raw]
 
 
-def _resolve(method, periodic):
+def _resolve(method, flags):
     if method is None:
-        return _default_aligner(periodic)
+        flags = list(flags)
+        if any(flags) and not all(flags):
+            raise Error(
+                f"the structures disagree on periodicity: {sum(flags)} of {len(flags)} carry a cell "
+                "(the default method needs a cell on all of them or none; pass a method to choose)"
+            )
+        return _default_aligner(any(flags))
     if not isinstance(method, _Aligner):
         raise Error(f"method must be an alignment method or None, got {type(method).__name__}")
     return method
@@ -768,8 +778,9 @@ def align(reference, target, method=None) -> Alignment:
     """
     reference = as_structure(reference, "reference")
     target = as_structure(target, "target")
-    periodic = reference.cell is not None or target.cell is not None
-    return _resolve(method, periodic).align(reference, target)
+    return _resolve(method, (reference.cell is not None, target.cell is not None)).align(
+        reference, target
+    )
 
 
 def align_many(reference, targets, method=None, threads=None, distances_only=False) -> Alignments:
@@ -777,10 +788,12 @@ def align_many(reference, targets, method=None, threads=None, distances_only=Fal
     reference = as_structure(reference, "reference")
     if not isinstance(targets, np.ndarray):
         targets = list(targets)
-    periodic = reference.cell is not None or (
-        not isinstance(targets, np.ndarray) and any(_has_cell(t) for t in targets)
-    )
-    return _resolve(method, periodic).align_many(reference, targets, threads, distances_only)
+    flags = [reference.cell is not None]
+    if not isinstance(targets, np.ndarray):
+        flags += [_has_cell(t) for t in targets]
+    else:
+        flags += [False] * len(targets)
+    return _resolve(method, flags).align_many(reference, targets, threads, distances_only)
 
 
 def pairwise(structures, others=None, method=None, threads=None,
@@ -790,11 +803,12 @@ def pairwise(structures, others=None, method=None, threads=None,
         structures = list(structures)
     if others is not None and not isinstance(others, np.ndarray):
         others = list(others)
-    periodic = any(
-        _has_cell(x) for group in (structures, () if others is None else others)
-        if not isinstance(group, np.ndarray) for x in group
-    )
-    return _resolve(method, periodic).pairwise(structures, others, threads, distances_only)
+    flags = [
+        False if isinstance(group, np.ndarray) else _has_cell(x)
+        for group in (structures, () if others is None else others)
+        for x in group
+    ]
+    return _resolve(method, flags).pairwise(structures, others, threads, distances_only)
 
 
 from . import rotation  # noqa: E402,F401

@@ -76,13 +76,14 @@ impl Source {
 
 /// The result of aligning a target onto a reference.
 ///
-/// `aligned[i] = s * R @ target[permutation[i]] + translation` with `s = -1` when `inverted`; a periodic result also wraps each aligned atom into its cell. `distance` is the Euclidean norm of the deviations, `rmsd` is `distance / sqrt(n)` and `max_deviation` is the largest single-atom deviation (minimum image for periodic results).
+/// `aligned[i] = s * R @ target[permutation[i]] + translation` with `s = -1` when `inverted`; a periodic result also wraps each aligned atom into its cell. `distance` is the weighted Euclidean norm of the deviations, `sqrt(sum w d^2)` with `w = 1` without weights, `rmsd` is `sqrt(sum w d^2 / sum w)` (`distance / sqrt(n)` without weights) and `max_deviation` is the largest single-atom deviation (minimum image for periodic results).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Alignment {
     pub(crate) distance: f64,
     pub(crate) rmsd: f64,
+    #[cfg_attr(feature = "serde", serde(with = "nan_scalar"))]
     pub(crate) max_deviation: f64,
     pub(crate) rotation: [[f64; 3]; 3],
     pub(crate) translation: Point,
@@ -141,6 +142,19 @@ pub(crate) mod nan_as_none {
     }
 }
 
+#[cfg(feature = "serde")]
+pub(crate) mod nan_scalar {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
+        (!value.is_nan()).then_some(*value).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
+    }
+}
+
 impl PartialEq for Alignment {
     fn eq(&self, other: &Self) -> bool {
         self.distance == other.distance
@@ -171,7 +185,7 @@ fn rotate(r: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
 }
 
 impl Alignment {
-    /// `max_deviation` is NaN until the producer records it.
+    /// `max_deviation` is NaN, and serialised as null, until the producer records it.
     pub fn new(
         distance: f64,
         rotation: [[f64; 3]; 3],

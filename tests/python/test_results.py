@@ -276,3 +276,14 @@ def test_pickle_and_deepcopy_round_trip(rng):
                     assert not b.flags.writeable and b.dtype == a.dtype
                 else:
                     assert a == b or (a != a and b != b)
+
+
+def test_results_from_the_extension_are_read_only_views(rng):
+    reference = rng.normal(size=(8, 3))
+    batch = congrust.IterativeAlign().align_many(reference, [reference, reference + 1.0])
+    single = congrust.IterativeAlign().align(reference, reference)
+    arrays = [single.rotation, single.permutation, batch.distance, batch.rotation, batch.permutation]
+    for a in arrays:
+        base = a.base if a.base is not None else a
+        assert not a.flags.writeable and not base.flags.writeable
+    assert not batch[1].rotation.flags.writeable

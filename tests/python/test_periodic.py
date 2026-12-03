@@ -89,6 +89,18 @@ def test_misuse_of_a_periodic_result_is_an_error(rng):
         aligner.align(congrust.Structure(reference, LABELS), congrust.Structure(target, LABELS))
 
 
+def test_default_method_names_a_periodicity_disagreement(rng):
+    reference, target = make_pair(rng)
+    plain = congrust.Structure(reference, LABELS)
+    for call in (
+        lambda: congrust.align(reference, cs(target)),
+        lambda: congrust.align_many(reference, [cs(target)]),
+        lambda: congrust.pairwise([plain, cs(target)]),
+    ):
+        with pytest.raises(congrust.Error, match="disagree on periodicity"):
+            call()
+
+
 def test_best_of_rules(rng):
     reference, target = make_pair(rng)
     first = congrust.PeriodicAlign()

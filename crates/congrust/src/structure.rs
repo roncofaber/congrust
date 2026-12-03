@@ -75,6 +75,19 @@ struct Labels {
     distinct: Vec<Label>,
 }
 
+fn check_label_kinds(distinct: &[Label]) -> Result<()> {
+    let ints = distinct
+        .iter()
+        .filter(|l| matches!(l, Label::Int(_)))
+        .count();
+    if ints != 0 && ints != distinct.len() {
+        return Err(Error::InvalidGroups(
+            "labels mix integers and strings".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Atom positions with optional labels, weights and a periodic cell.
 ///
 /// Atoms pair only within equal labels, and the atom order may differ between two structures. Labels are interned when they are set and compared exactly.
@@ -96,8 +109,11 @@ impl<'a> Structure<'a> {
         }
     }
 
-    /// One label per atom; atoms pair only within equal labels.
-    pub fn with_labels<L: Clone + Into<Label>>(mut self, labels: &[L]) -> Result<Self> {
+    /// One label per atom; atoms pair only within equal labels. Integer labels of any width are accepted and an integer that does not fit in `i64` is an error.
+    pub fn with_labels<L: Clone + TryInto<Label>>(mut self, labels: &[L]) -> Result<Self>
+    where
+        Error: From<L::Error>,
+    {
         if labels.len() != self.positions.len() {
             return Err(Error::ShapeMismatch {
                 expected: self.positions.len(),
@@ -108,7 +124,7 @@ impl<'a> Structure<'a> {
         let mut distinct: Vec<Label> = Vec::new();
         let mut ids = Vec::with_capacity(labels.len());
         for label in labels {
-            let label: Label = label.clone().into();
+            let label: Label = label.clone().try_into()?;
             let id = match slot.get(&label) {
                 Some(&id) => id,
                 None => {
@@ -120,16 +136,48 @@ impl<'a> Structure<'a> {
             };
             ids.push(id);
         }
-        let ints = distinct
-            .iter()
-            .filter(|l| matches!(l, Label::Int(_)))
-            .count();
-        if ints != 0 && ints != distinct.len() {
-            return Err(Error::InvalidGroups(
-                "labels mix integers and strings".into(),
-            ));
-        }
+        check_label_kinds(&distinct)?;
         self.labels = Some(Labels { ids, distinct });
+        Ok(self)
+    }
+
+    /// Labels given as per-atom indices into a list of distinct labels, which spares a caller that already holds them the hashing of `with_labels`. The result is the same as `with_labels` of the expanded labels: an index must be below `distinct.len()` and the labels in `distinct` that the atoms use must be different from each other.
+    pub fn with_interned_labels(mut self, ids: &[u32], distinct: Vec<Label>) -> Result<Self> {
+        if ids.len() != self.positions.len() {
+            return Err(Error::ShapeMismatch {
+                expected: self.positions.len(),
+                found: ids.len(),
+            });
+        }
+        let mut remap = vec![u32::MAX; distinct.len()];
+        let mut used: Vec<Label> = Vec::new();
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let Some(slot) = remap.get_mut(id as usize) else {
+                return Err(Error::InvalidParameter(format!(
+                    "label index {id} is out of range for {} distinct labels",
+                    distinct.len()
+                )));
+            };
+            if *slot == u32::MAX {
+                *slot = used.len() as u32;
+                used.push(distinct[id as usize].clone());
+            }
+            out.push(*slot);
+        }
+        let repeats = if used.len() <= 16 {
+            (1..used.len()).any(|i| used[..i].contains(&used[i]))
+        } else {
+            used.iter().collect::<std::collections::HashSet<_>>().len() != used.len()
+        };
+        if repeats {
+            return Err(Error::InvalidGroups("distinct labels repeat".into()));
+        }
+        check_label_kinds(&used)?;
+        self.labels = Some(Labels {
+            ids: out,
+            distinct: used,
+        });
         Ok(self)
     }
 
@@ -278,7 +326,7 @@ fn weights_by_label(
             Some(first) if agree(*first, w) => {}
             Some(first) => {
                 return Err(Error::InvalidParameter(format!(
-                    "the weights of the {who} differ within {}: {first} and {w}",
+                    "the weights of the {who} differ within {}: {first} and {w}; weights must be equal within a label, and an unlabelled structure is one label (give labels to weigh atoms differently)",
                     name(id as usize)
                 )))
             }
@@ -317,6 +365,22 @@ impl<'a> Canonical<'a> {
                 None,
             ),
             (Some(r), Some(t)) => {
+                if let (Some(a), Some(b)) = (r.distinct.first(), t.distinct.first()) {
+                    if matches!(a, Label::Int(_)) != matches!(b, Label::Int(_)) {
+                        let kind = |l: &Label| {
+                            if matches!(l, Label::Int(_)) {
+                                "integer"
+                            } else {
+                                "string"
+                            }
+                        };
+                        return Err(Error::InvalidGroups(format!(
+                            "the label types differ: the reference has {} labels and the target has {} labels",
+                            kind(a),
+                            kind(b)
+                        )));
+                    }
+                }
                 let known: HashMap<&Label, u32> = r
                     .distinct
                     .iter()

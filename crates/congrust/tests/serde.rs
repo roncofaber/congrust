@@ -28,6 +28,17 @@ fn results_round_trip_through_json() {
     let back: Alignment = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
     assert_eq!(back, a);
 
+    let by_hand = Alignment::new(
+        0.5,
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [0.0; 3],
+        false,
+        congrust::Permutation::identity(4),
+    );
+    assert!(by_hand.max_deviation().is_nan());
+    let back: Alignment = serde_json::from_str(&serde_json::to_string(&by_hand).unwrap()).unwrap();
+    assert_eq!(back, by_hand);
+
     let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let periodic = a.clone().with_cell(cell);
     let back: Alignment = serde_json::from_str(&serde_json::to_string(&periodic).unwrap()).unwrap();

@@ -782,6 +782,62 @@ fn batch_errors_name_the_structure() {
 }
 
 #[test]
+fn integer_labels_of_any_width_and_type_mismatch() {
+    let points = clusters(1, 7);
+    let ids: Vec<usize> = (0..N_ATOMS).map(|i| i % 3).collect();
+    let names: Vec<&str> = ids.iter().map(|&i| ["A", "B", "C"][i]).collect();
+    let as_usize = Structure::new(&points).with_labels(&ids).unwrap();
+    let as_u64 = Structure::new(&points)
+        .with_labels(&ids.iter().map(|&i| i as u64).collect::<Vec<_>>())
+        .unwrap();
+    let aligner = IterativeAlign::new();
+    assert_eq!(aligner.align(&as_usize, &as_u64).unwrap().distance(), 0.0);
+
+    let too_big = vec![u64::MAX; N_ATOMS];
+    let err = Structure::new(&points).with_labels(&too_big).unwrap_err();
+    assert!(err.to_string().contains("does not fit"), "{err}");
+
+    let strings = Structure::new(&points).with_labels(&names).unwrap();
+    let err = aligner.align(&as_usize, &strings).unwrap_err();
+    assert!(err.to_string().contains("label types differ"), "{err}");
+}
+
+#[test]
+fn interned_labels_match_expanded_labels() {
+    use crate::Label;
+    let points = clusters(1, 9);
+    let names: Vec<&str> = (0..N_ATOMS).map(|i| ["B", "A", "C"][(i * i) % 3]).collect();
+    let direct = Structure::new(&points).with_labels(&names).unwrap();
+    let (ids, distinct): (Vec<u32>, Vec<Label>) = (
+        names
+            .iter()
+            .map(|&n| u32::from(n != "A") + u32::from(n == "C"))
+            .collect(),
+        vec!["A".into(), "B".into(), "C".into()],
+    );
+    let interned = Structure::new(&points)
+        .with_interned_labels(&ids, distinct)
+        .unwrap();
+    let aligner = IterativeAlign::new();
+    let a = aligner.align(&direct, &interned).unwrap();
+    assert_eq!(a.distance(), 0.0);
+    assert_eq!(a.permutation().0, Permutation::identity(N_ATOMS).0);
+
+    let two: Vec<Label> = vec!["A".into(), "A".into()];
+    assert!(Structure::new(&points)
+        .with_interned_labels(&ids, two)
+        .is_err());
+    let few: Vec<Label> = vec!["A".into()];
+    assert!(Structure::new(&points)
+        .with_interned_labels(&ids, few)
+        .is_err());
+    let mixed: Vec<Label> = vec!["A".into(), Label::Int(1), "C".into()];
+    assert!(Structure::new(&points)
+        .with_interned_labels(&ids, mixed)
+        .is_err());
+}
+
+#[test]
 fn new_batch_is_thread_independent_for_tied_optima() {
     let octahedron: [Point; 6] = [
         [1.0, 0.0, 0.0],

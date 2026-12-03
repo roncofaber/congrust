@@ -74,7 +74,7 @@ pub struct Alignments {
     pub(crate) shape: (usize, usize),
     pub(crate) n_atoms: usize,
     pub(crate) distance: Vec<f64>,
-    /// `distance / sqrt(n_atoms)` per cell, filled in every output mode.
+    /// `sqrt(sum w d^2 / sum w)` per cell (`distance / sqrt(n_atoms)` without weights), filled in every output mode.
     pub(crate) rmsd: Vec<f64>,
     /// The largest single-atom deviation per cell, filled in every output mode.
     pub(crate) max_deviation: Vec<f64>,

@@ -29,4 +29,10 @@ pub enum Error {
     Other { index: usize, error: Box<Error> },
 }
 
+impl From<std::convert::Infallible> for Error {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

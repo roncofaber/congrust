@@ -56,6 +56,18 @@ def _source(name):
     return name
 
 
+def _trusted(cls, **values):
+    """An instance built from arrays the extension just produced, without validation or copies."""
+    obj = object.__new__(cls)
+    _put(obj, **{f.name: f.default for f in fields(cls) if f.name not in values}, **values)
+    return obj
+
+
+def _frozen(a, shape=None):
+    a.setflags(write=False)
+    return a if shape is None else a.reshape(shape)
+
+
 def _transform(rotation, translation, inverted, permutation, points, cell):
     """Absolute transform, broadcasting over leading dimensions of the alignment arrays."""
     n = permutation.shape[-1]
@@ -146,6 +158,17 @@ class Alignment(_Reducible):
         )
         if self.permutation.ndim != 1:
             raise Error(f"permutation must be 1-D, got shape {self.permutation.shape}")
+
+    @classmethod
+    def _from_core(cls, distance, rmsd, max_deviation, rotation, translation, inverted,
+                   permutation, source, source_rank, lower_bound, certified, method, cell):
+        return _trusted(
+            cls, distance=distance, rmsd=rmsd, max_deviation=max_deviation,
+            rotation=_frozen(rotation), translation=_frozen(translation), inverted=inverted,
+            permutation=_frozen(permutation), source=source, source_rank=source_rank,
+            lower_bound=lower_bound, certified=certified, method=method,
+            cell=None if cell is None else _frozen(np.array(cell, dtype=np.float64)),
+        )
 
     @property
     def periodic(self) -> bool:
@@ -266,6 +289,11 @@ class Alignments(_Reducible):
             vals["cell"] = _readonly(_cell_array(self.cell))
         _put(self, **vals)
 
+    @classmethod
+    def _from_core(cls, cell, **arrays):
+        cell = None if cell is None else _frozen(np.array(cell, dtype=np.float64))
+        return _trusted(cls, cell=cell, **arrays)
+
     @property
     def shape(self) -> tuple:
         return self.distance.shape
@@ -298,14 +326,17 @@ class Alignments(_Reducible):
             if self.rotation is None:
                 raise Error("indexing a single result needs a full result, not distances_only")
             pick = lambda a: a[index]
-            return Alignment(
-                pick(self.distance), pick(self.rmsd), pick(self.max_deviation),
-                pick(self.rotation), pick(self.translation), pick(self.inverted),
-                pick(self.permutation), SOURCES[pick(self.source)],
-                -1 if self.source_rank is None else pick(self.source_rank),
-                None if np.isnan(pick(self.lower_bound)) else pick(self.lower_bound),
-                pick(self.certified), "" if self.method is None else pick(self.method),
-                self.cell,
+            bound = pick(self.lower_bound)
+            return _trusted(
+                Alignment,
+                distance=float(pick(self.distance)), rmsd=float(pick(self.rmsd)),
+                max_deviation=float(pick(self.max_deviation)), rotation=pick(self.rotation),
+                translation=pick(self.translation), inverted=bool(pick(self.inverted)),
+                permutation=pick(self.permutation), source=SOURCES[pick(self.source)],
+                source_rank=-1 if self.source_rank is None else int(pick(self.source_rank)),
+                lower_bound=None if np.isnan(bound) else float(bound),
+                certified=bool(pick(self.certified)),
+                method="" if self.method is None else str(pick(self.method)), cell=self.cell,
             )
         values = {
             f.name: None if getattr(self, f.name) is None or f.name == "cell"
