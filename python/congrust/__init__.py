@@ -1022,8 +1022,8 @@ class MotifSearch:
         """`align` of one motif against each structure of a list of arrays of any sizes.
 
         `structures_symbols` and `cells` are lists with one entry per structure (`cells`
-        entries may be `None`), each the cell of the larger of the motif and that structure (the
-        periodic box). Results are in input order and do not depend on `threads`; the first
+        entries may be `None`), each the cell of that structure (the periodic box), which must not be
+        smaller than the motif. Results are in input order and do not depend on `threads`; the first
         failing structure raises.
         """
         motif = _points(motif, "motif")
@@ -1255,7 +1255,7 @@ class CommonSearch:
         """`align` of `a` against each structure of a list of arrays of any sizes.
 
         `structures_symbols` and `cells` are lists with one entry per structure (`cells`
-        entries may be `None`), each the cell of the larger of `a` and that structure. Results
+        entries may be `None`), each the cell of that structure, which must not be smaller than `a`. Results
         are in input order and do not depend on `threads`; the first failing structure raises.
         """
         a = _points(a, "a")

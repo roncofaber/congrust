@@ -6,6 +6,7 @@ use rayon::prelude::*;
 
 use crate::alignment::Source;
 use crate::batch::in_pool;
+use crate::batch::BatchOptions;
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
@@ -20,7 +21,8 @@ use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub_about, SubWorksp
 use crate::blocks::rotation::{matmul, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
 use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, CUTOFF_SLACK, MIN_RADIUS};
-use crate::{Error, Point, Result, SubAlignment};
+use crate::structure::{reject_weights, search_cell, search_labels};
+use crate::{Error, Label, MotifMatch, Point, Result, Side, Structure};
 
 /// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid; frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
 #[derive(Debug, Clone)]
@@ -163,6 +165,7 @@ pub struct MotifWorkspace {
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const UNBOUNDED_RADIUS: f64 = 1e150;
+const DEFAULT_MAX_OVERLAP: f64 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
@@ -205,6 +208,7 @@ struct Run<'a> {
     target_ids: Vec<u32>,
     n_ids: usize,
     points: &'a [Point],
+    motif_points: &'a [Point],
     cell: Option<&'a Cell>,
 }
 
@@ -281,8 +285,40 @@ fn relative_to_centre(env: &Environment, out: &mut Vec<Point>) {
 }
 
 impl MotifSearch {
-    /// Finds the smaller of the two structures inside the larger one. The smaller is the motif and `swapped` is set when it is `b`; `cell` describes the larger structure (the periodic box), whichever argument that is, and the second one when both have the same size. Labels pair atoms of the two structures, and target atoms whose label is not in the motif are never matched.
-    pub fn align<L: Eq + Hash + Clone + Debug>(
+    /// Finds the smaller of the two structures inside the larger one. The smaller is the motif, always a finite set of atoms whose cell is not used, and `swapped` is set when it is `b`. The cell of the larger structure is the periodic box (that of `b` when both have the same size, and the two cells must then agree when both are present); `periodic` of the result names that side. Labels pair atoms of the two structures, and target atoms whose label is not in the motif are never matched. Weights are rejected.
+    pub fn align(&self, motif: &Structure, structure: &Structure) -> Result<MotifMatch> {
+        let (la, lb, cell) = self.inputs(motif, structure)?;
+        self.align_labelled(
+            motif.positions(),
+            &la,
+            structure.positions(),
+            &lb,
+            cell,
+            &mut MotifWorkspace::default(),
+        )
+    }
+
+    /// `find_all_with` for the occurrences within `max_rmsd`, with matches kept apart when they share at most half of the motif's atoms.
+    pub fn find_all(
+        &self,
+        motif: &Structure,
+        structure: &Structure,
+        max_rmsd: f64,
+    ) -> Result<Vec<MotifMatch>> {
+        self.find_all_with(motif, structure, Some(max_rmsd), None, DEFAULT_MAX_OVERLAP)
+    }
+
+    fn inputs<'s>(
+        &self,
+        a: &'s Structure,
+        b: &'s Structure,
+    ) -> Result<(Vec<Label>, Vec<Label>, Option<&'s Cell>)> {
+        reject_weights("MotifSearch", &[a, b])?;
+        let (la, lb) = search_labels(a, b)?;
+        Ok((la, lb, search_cell(a, b)?))
+    }
+
+    pub(crate) fn align_labelled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -290,7 +326,7 @@ impl MotifSearch {
         b_labels: &[L],
         cell: Option<&Cell>,
         ws: &mut MotifWorkspace,
-    ) -> Result<SubAlignment> {
+    ) -> Result<MotifMatch> {
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
             let mut widen = false;
             let mut candidates = run.collect(false, false, ws)?;
@@ -303,13 +339,35 @@ impl MotifSearch {
             } else {
                 run.refine(&candidates, widen, ws)?
             };
-            Ok(run.finish(found, swapped))
+            run.finish(found, swapped)
         })
     }
 
     /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`.
+    pub fn find_all_with(
+        &self,
+        motif: &Structure,
+        structure: &Structure,
+        max_rmsd: Option<f64>,
+        top_k: Option<usize>,
+        max_overlap: f64,
+    ) -> Result<Vec<MotifMatch>> {
+        let (la, lb, cell) = self.inputs(motif, structure)?;
+        self.find_all_labelled(
+            motif.positions(),
+            &la,
+            structure.positions(),
+            &lb,
+            cell,
+            max_rmsd,
+            top_k,
+            max_overlap,
+            &mut MotifWorkspace::default(),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn find_all<L: Eq + Hash + Clone + Debug>(
+    pub(crate) fn find_all_labelled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -320,7 +378,7 @@ impl MotifSearch {
         top_k: Option<usize>,
         max_overlap: f64,
         ws: &mut MotifWorkspace,
-    ) -> Result<Vec<SubAlignment>> {
+    ) -> Result<Vec<MotifMatch>> {
         if top_k == Some(0) {
             return Err(Error::InvalidParameter("top_k must be at least 1".into()));
         }
@@ -379,11 +437,11 @@ impl MotifSearch {
                 }
             }
             let max_distance = max_rmsd.map(|r| r * (n_m as f64).sqrt());
-            let mut out: Vec<SubAlignment> = kept
+            let mut out: Vec<MotifMatch> = kept
                 .into_iter()
                 .filter(|(f, _)| max_distance.is_none_or(|m| f.distance <= m))
                 .map(|(f, _)| run.finish(f, swapped))
-                .collect();
+                .collect::<Result<_>>()?;
             if let Some(k) = top_k {
                 out.truncate(k);
             }
@@ -391,36 +449,47 @@ impl MotifSearch {
         })
     }
 
-    /// Runs `align` of one motif against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of the motif itself are returned unwrapped and first.
-    pub fn one_to_many<L: Eq + Hash + Clone + Debug + Sync>(
+    /// Runs `align` of one motif against many structures over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of the motif itself are returned unwrapped and first. `distances_only` is rejected: a match has no lighter form.
+    pub fn align_many(
         &self,
-        motif: &[Point],
-        motif_labels: &[L],
-        structures: &[(&[Point], &[L], Option<&Cell>)],
-        threads: Option<usize>,
-    ) -> Result<Vec<SubAlignment>> {
-        check_labelled(motif, motif_labels.len())?;
-        let mut slots: Vec<Option<Result<SubAlignment>>> =
+        motif: &Structure,
+        structures: &[Structure],
+        opts: &BatchOptions,
+    ) -> Result<Vec<MotifMatch>> {
+        if opts.distances_only {
+            return Err(Error::InvalidParameter(
+                "MotifSearch does not support distances_only".into(),
+            ));
+        }
+        reject_weights("MotifSearch", &[motif])?;
+        check_labelled(motif.positions(), motif.len())?;
+        let mut slots: Vec<Option<Result<MotifMatch>>> =
             (0..structures.len()).map(|_| None).collect();
         let lowest = AtomicUsize::new(usize::MAX);
-        in_pool(threads, || {
+        in_pool(opts.threads, || {
             slots
                 .par_iter_mut()
                 .zip(structures.par_iter())
                 .enumerate()
-                .for_each_init(
-                    MotifWorkspace::default,
-                    |ws, (k, (slot, &(points, labels, cell)))| {
-                        if k > lowest.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let result = self.align(motif, motif_labels, points, labels, cell, ws);
-                        if result.is_err() {
-                            lowest.fetch_min(k, Ordering::Relaxed);
-                        }
-                        *slot = Some(result);
-                    },
-                );
+                .for_each_init(MotifWorkspace::default, |ws, (k, (slot, structure))| {
+                    if k > lowest.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let result = self.inputs(motif, structure).and_then(|(la, lb, cell)| {
+                        self.align_labelled(
+                            motif.positions(),
+                            &la,
+                            structure.positions(),
+                            &lb,
+                            cell,
+                            ws,
+                        )
+                    });
+                    if result.is_err() {
+                        lowest.fetch_min(k, Ordering::Relaxed);
+                    }
+                    *slot = Some(result);
+                });
         })?;
         slots
             .into_iter()
@@ -492,6 +561,7 @@ impl MotifSearch {
             target_ids,
             n_ids,
             points,
+            motif_points,
             cell,
         };
 
@@ -525,7 +595,7 @@ fn sorted_overlap(a: &[u32], b: &[u32]) -> usize {
 }
 
 impl Run<'_> {
-    fn finish(&self, found: Found, swapped: bool) -> SubAlignment {
+    fn finish(&self, found: Found, swapped: bool) -> Result<MotifMatch> {
         let mut unmatched: Vec<u32> = (0..self.points.len() as u32).collect();
         let mut matched = found.permutation.clone();
         matched.sort_unstable();
@@ -535,8 +605,10 @@ impl Run<'_> {
         let translation = std::array::from_fn(|k| {
             self.motif.centroid[k] - s * (r[k][0] * mc[0] + r[k][1] * mc[1] + r[k][2] * mc[2])
         });
-        SubAlignment {
+        let mut found = MotifMatch {
             distance: found.distance,
+            rmsd: found.distance / (self.motif_points.len() as f64).sqrt(),
+            max_deviation: 0.0,
             rotation: found.rotation,
             inverted: found.inverted,
             translation,
@@ -545,8 +617,16 @@ impl Run<'_> {
             unmatched,
             images: found.images,
             swapped,
+            periodic: self.cell.map(|_| if swapped { Side::A } else { Side::B }),
             source: found.source,
-        }
+        };
+        found.max_deviation = found
+            .matched_positions(self.points, self.cell)?
+            .iter()
+            .zip(self.motif_points)
+            .map(|(m, r)| norm(sub(*m, *r)))
+            .fold(0.0, f64::max);
+        Ok(found)
     }
 
     fn no_candidates(&self, ws: &mut MotifWorkspace) -> Result<Found> {
@@ -1024,7 +1104,7 @@ mod tests {
             let others = far_atoms(&mut rng, 52, centre, b"ABC");
             let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, centre);
             let result = search
-                .align(
+                .align_labelled(
                     &motif,
                     &ml,
                     &target,
@@ -1058,7 +1138,7 @@ mod tests {
             labels.insert(at, b'o');
             let planted: Vec<u32> = (0..5u32).filter(|&i| i as usize != at).collect();
             let result = search
-                .align(
+                .align_labelled(
                     &motif,
                     &ml,
                     &target,
@@ -1131,7 +1211,7 @@ mod tests {
         }
         let planted: Vec<u32> = slots[..8].to_vec();
         let result = MotifSearch::new()
-            .align(
+            .align_labelled(
                 &motif,
                 &ml,
                 &target,
@@ -1147,7 +1227,7 @@ mod tests {
         assert!(rms(&placed, &motif) < 1e-8, "{}", rms(&placed, &motif));
         assert!(result.apply(&target).is_err());
         let boxed_first = MotifSearch::new()
-            .align(
+            .align_labelled(
                 &target,
                 &tl,
                 &motif,
@@ -1160,6 +1240,25 @@ mod tests {
         assert!((boxed_first.distance - result.distance).abs() < 1e-8);
         assert_eq!(boxed_first.permutation, planted);
         assert_eq!(boxed_first.images, result.images);
+
+        let search = MotifSearch::new();
+        let motif_s = Structure::new(&motif).with_labels(&ml).unwrap();
+        let target_s = Structure::new(&target)
+            .with_labels(&tl)
+            .unwrap()
+            .with_cell(cell.clone());
+        let by_structure = search.align(&motif_s, &target_s).unwrap();
+        assert_eq!(by_structure, result);
+        assert_eq!(by_structure.periodic(), Some(Side::B));
+        assert!(by_structure.max_deviation() < 1e-8);
+        let tiny = Cell::new([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]]).unwrap();
+        let motif_in_cell = motif_s.with_cell(tiny);
+        assert_eq!(
+            search.align(&motif_in_cell, &target_s).unwrap(),
+            by_structure
+        );
+        let boxed_first = search.align(&target_s, &motif_in_cell).unwrap();
+        assert_eq!(boxed_first.periodic(), Some(Side::A));
     }
 
     #[test]
@@ -1190,10 +1289,10 @@ mod tests {
         let search = MotifSearch::new();
         let mut ws = MotifWorkspace::default();
         let straight = search
-            .align(&motif, &ml, &target, &tl, None, &mut ws)
+            .align_labelled(&motif, &ml, &target, &tl, None, &mut ws)
             .unwrap();
         let flipped = search
-            .align(&target, &tl, &motif, &ml, None, &mut ws)
+            .align_labelled(&target, &tl, &motif, &ml, None, &mut ws)
             .unwrap();
         assert!(flipped.swapped && !straight.swapped);
         assert!(flipped.distance < 1e-8);
@@ -1210,7 +1309,7 @@ mod tests {
         let mut ws = MotifWorkspace::default();
         let only_a = vec![b'A'; 20];
         assert!(matches!(
-            search.align(&motif, &ml, &big, &only_a, None, &mut ws),
+            search.align_labelled(&motif, &ml, &big, &only_a, None, &mut ws),
             Err(Error::InvalidGroups(_))
         ));
         let mixed: Vec<u8> = (0..20)
@@ -1218,7 +1317,7 @@ mod tests {
             .collect();
         let tiny = Cell::new([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]]).unwrap();
         assert!(matches!(
-            search.align(&motif, &ml, &big, &mixed, Some(&tiny), &mut ws),
+            search.align_labelled(&motif, &ml, &big, &mixed, Some(&tiny), &mut ws),
             Err(Error::InvalidParameter(_))
         ));
     }
@@ -1239,7 +1338,7 @@ mod tests {
                 let s = if seed % 2 == 0 { 1.0 } else { -1.0 };
                 let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, centre);
                 let result = search
-                    .align(
+                    .align_labelled(
                         &motif,
                         &ml,
                         &target,
@@ -1265,7 +1364,7 @@ mod tests {
         let others = far_atoms(&mut rng, 10, [0.0; 3], b"A");
         let (target, tl, _) = plant(&mut rng, &single, &sl, others, 1.0, [1.0, 1.0, 1.0]);
         let lax = MotifSearch::new()
-            .align(
+            .align_labelled(
                 &single,
                 &sl,
                 &target,
@@ -1275,7 +1374,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lax.source, Source::Fallback);
-        let strict = MotifSearch::new().with_strict(true).align(
+        let strict = MotifSearch::new().with_strict(true).align_labelled(
             &single,
             &sl,
             &target,
@@ -1322,7 +1421,7 @@ mod tests {
             let (target, tl, planted) =
                 plant(&mut rng, &moved_motif, &ml, moved_others, 1.0, [0.0; 3]);
             let result = search
-                .align(
+                .align_labelled(
                     &motif,
                     &ml,
                     &target,
@@ -1349,7 +1448,7 @@ mod tests {
         target.extend(motif.iter().map(|p| [p[0] + 16.0, p[1], p[2]]));
         let tl = vec![b'A'; 8];
         let result = MotifSearch::new()
-            .align(
+            .align_labelled(
                 &motif,
                 &ml,
                 &target,
@@ -1435,7 +1534,7 @@ mod tests {
         }
         assert_eq!(target.len(), 120);
         let found = MotifSearch::new()
-            .find_all(
+            .find_all_labelled(
                 &motif,
                 &ml,
                 &target,
@@ -1473,7 +1572,7 @@ mod tests {
         let (ml, tl) = (vec![b'A'; 4], vec![b'A'; 7]);
         let search = |max_overlap| {
             let found = MotifSearch::new()
-                .find_all(
+                .find_all_labelled(
                     &motif,
                     &ml,
                     &target,
@@ -1509,7 +1608,7 @@ mod tests {
         let ml = vec![b'A'; 3];
         let target = motif.clone();
         let call = |max_rmsd, top_k, overlap| {
-            MotifSearch::new().find_all(
+            MotifSearch::new().find_all_labelled(
                 &motif,
                 &ml,
                 &target,
@@ -1543,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn one_to_many_is_thread_independent() {
+    fn align_many_is_thread_independent() {
         let mut rng = ChaCha8Rng::seed_from_u64(602);
         let (motif, ml) = two_label_motif(&mut rng);
         let cell = Cell::new([[14.0, 0.0, 0.0], [0.0, 14.0, 0.0], [0.0, 0.0, 14.0]]).unwrap();
@@ -1556,35 +1655,38 @@ mod tests {
             }
             owned.push((t, l));
         }
-        let structures: Vec<(&[Point], &[u8], Option<&Cell>)> = owned
+        let m = Structure::new(&motif).with_labels(&ml).unwrap();
+        let structures: Vec<Structure> = owned
             .iter()
             .enumerate()
-            .map(|(k, (t, l))| (t.as_slice(), l.as_slice(), (k == 2).then_some(&cell)))
+            .map(|(k, (t, l))| {
+                let s = Structure::new(t).with_labels(l).unwrap();
+                if k == 2 {
+                    s.with_cell(cell.clone())
+                } else {
+                    s
+                }
+            })
             .collect();
+        let opts = |threads| BatchOptions {
+            threads,
+            ..Default::default()
+        };
         let search = MotifSearch::new();
-        let one = search
-            .one_to_many(&motif, &ml, &structures, Some(1))
-            .unwrap();
-        let four = search
-            .one_to_many(&motif, &ml, &structures, Some(4))
-            .unwrap();
-        let default = search.one_to_many(&motif, &ml, &structures, None).unwrap();
+        let one = search.align_many(&m, &structures, &opts(Some(1))).unwrap();
+        let four = search.align_many(&m, &structures, &opts(Some(4))).unwrap();
+        let default = search.align_many(&m, &structures, &opts(None)).unwrap();
         assert_eq!(one, four);
         assert_eq!(one, default);
         assert!(one[2].images.is_some() && one[0].images.is_none());
-        for (r, &(t, l, c)) in one.iter().zip(&structures) {
-            let single = search
-                .align(&motif, &ml, t, l, c, &mut MotifWorkspace::default())
-                .unwrap();
-            assert_eq!(*r, single);
+        for (r, s) in one.iter().zip(&structures) {
+            assert_eq!(*r, search.align(&m, s).unwrap());
         }
         let only_a = vec![b'A'; owned[1].0.len()];
-        let short = &owned[3].1[1..];
         let mut bad = structures.clone();
-        bad[1].1 = &only_a;
-        bad[3].1 = short;
+        bad[1] = Structure::new(&owned[1].0).with_labels(&only_a).unwrap();
         for threads in [Some(1), Some(4), None] {
-            match search.one_to_many(&motif, &ml, &bad, threads) {
+            match search.align_many(&m, &bad, &opts(threads)) {
                 Err(Error::Structure { index: 1, error }) => {
                     assert!(matches!(*error, Error::InvalidGroups(_)));
                 }
@@ -1592,9 +1694,111 @@ mod tests {
             }
         }
         let far = [[1e160, 0.0, 0.0], [0.0; 3]];
+        let far = Structure::new(&far).with_labels(&ml[..2]).unwrap();
         assert_eq!(
-            search.one_to_many(&far, &ml[..2], &[], None),
+            search.align_many(&far, &[], &opts(None)),
             Err(Error::OutOfRange)
         );
+        let distances_only = BatchOptions {
+            distances_only: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            search.align_many(&m, &structures, &distances_only),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_weights_naming_the_search() {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let w = [1.0; 4];
+        let plain = Structure::new(&pts);
+        let weighted = Structure::new(&pts).with_weights(&w).unwrap();
+        let search = MotifSearch::new();
+        for (a, b) in [(&weighted, &plain), (&plain, &weighted)] {
+            match search.align(a, b) {
+                Err(Error::InvalidParameter(msg)) => assert!(msg.contains("MotifSearch"), "{msg}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let opts = BatchOptions::default();
+        assert!(matches!(
+            search.align_many(&weighted, std::slice::from_ref(&plain), &opts),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            search.align_many(&plain, &[weighted], &opts),
+            Err(Error::Structure { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn equal_sizes_with_disagreeing_cells_raise() {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let cubic = |w: f64| Cell::new([[w, 0.0, 0.0], [0.0, w, 0.0], [0.0, 0.0, w]]).unwrap();
+        let a = Structure::new(&pts).with_cell(cubic(10.0));
+        let b = Structure::new(&pts).with_cell(cubic(12.0));
+        match MotifSearch::new().align(&a, &b) {
+            Err(Error::InvalidParameter(msg)) => assert!(msg.contains("cells disagree"), "{msg}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn equal_sizes_with_a_cell_only_on_a_raise() {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let cell = Cell::new([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]).unwrap();
+        let a = Structure::new(&pts).with_cell(cell);
+        let b = Structure::new(&pts);
+        match MotifSearch::new().align(&a, &b) {
+            Err(Error::InvalidParameter(msg)) => assert!(msg.contains("cell of b"), "{msg}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn max_deviation_is_the_largest_matched_deviation() {
+        let mut rng = ChaCha8Rng::seed_from_u64(603);
+        let (motif, ml) = two_label_motif(&mut rng);
+        let others = far_atoms(&mut rng, 30, [0.0; 3], b"ABC");
+        let (mut target, tl, _) = plant(&mut rng, &motif, &ml, others, 1.0, [0.0; 3]);
+        for p in &mut target {
+            *p = std::array::from_fn(|k| p[k] + rng.gen_range(-0.04..0.04));
+        }
+        let found = MotifSearch::new()
+            .align(
+                &Structure::new(&motif).with_labels(&ml).unwrap(),
+                &Structure::new(&target).with_labels(&tl).unwrap(),
+            )
+            .unwrap();
+        let placed = found.matched_positions(&target, None).unwrap();
+        let worst = placed
+            .iter()
+            .zip(&motif)
+            .map(|(p, r)| norm(sub(*p, *r)))
+            .fold(0.0, f64::max);
+        assert!(worst > 1e-3);
+        assert!((found.max_deviation() - worst).abs() < 1e-12);
+        let distance = rms(&placed, &motif);
+        assert!((found.distance() - distance).abs() < 1e-9);
+        assert!((found.rmsd() - distance / (motif.len() as f64).sqrt()).abs() < 1e-9);
+        assert!(found.max_deviation() <= found.distance());
+        assert_eq!(found.periodic(), None);
     }
 }

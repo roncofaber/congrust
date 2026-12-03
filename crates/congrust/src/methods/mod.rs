@@ -13,10 +13,10 @@ pub use best_of::{AnyAligner, AnyKernel, AnyPrepared, AnyWorkspace, BestOf, Best
 pub use branch_bound::{
     BranchBoundAlign, BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace, Seed,
 };
-pub use common::{CommonMethod, CommonSearch, CommonSearchWorkspace};
+pub use common::{CommonMethod, CommonSearch};
 pub use frame::{FrameAlign, FrameKernel, FramePrepared, FrameWorkspace};
 pub use iterative::{IterativeAlign, IterativeKernel, IterativePrepared};
-pub use motif::{MotifSearch, MotifWorkspace};
+pub use motif::MotifSearch;
 pub use periodic::{
     PeriodicAlign, PeriodicKernel, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace,
 };

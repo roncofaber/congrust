@@ -12,10 +12,10 @@ use congrust::methods::{
     AnyKernel, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, PeriodicKernel, Seed,
     SphericalKernel,
 };
-use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
+use congrust::methods::{CommonMethod, CommonSearch};
 use congrust::{
-    Aligner, Alignment, Alignments, BatchOptions, CommonAlignment, Error, MotifSearch,
-    MotifWorkspace, PeriodicMethod, Permutation, Point, Side, Structure, SubAlignment,
+    Aligner, Alignment, Alignments, BatchOptions, CommonMatch, Error, MotifMatch, MotifSearch,
+    PeriodicMethod, Permutation, Point, Side, Structure,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -1209,7 +1209,7 @@ type SubArrays<'py> = (
     i64,
 );
 
-fn sub_arrays<'py>(py: Python<'py>, a: SubAlignment) -> PyResult<SubArrays<'py>> {
+fn sub_arrays<'py>(py: Python<'py>, a: MotifMatch) -> PyResult<SubArrays<'py>> {
     let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
     let images = match a.images() {
         None => None,
@@ -1235,6 +1235,59 @@ fn sub_arrays<'py>(py: Python<'py>, a: SubAlignment) -> PyResult<SubArrays<'py>>
 
 fn cell(lattice: Option<Lattice>) -> PyResult<Option<Cell>> {
     lattice.map(Cell::new).transpose().map_err(core_error)
+}
+
+/// The two structures of a search, the cell going to the larger one (to `b` when the sizes are equal).
+fn search_pair<'a>(
+    a: (&'a [Point], &[String]),
+    b: (&'a [Point], &[String]),
+    cell: Option<Cell>,
+) -> PyResult<(Structure<'a>, Structure<'a>)> {
+    let build = |(p, l): (&'a [Point], &[String])| Structure::new(p).with_labels(l);
+    let (mut sa, mut sb) = (build(a).map_err(core_error)?, build(b).map_err(core_error)?);
+    if let Some(cell) = cell {
+        if a.0.len() > b.0.len() {
+            sa = sa.with_cell(cell);
+        } else {
+            sb = sb.with_cell(cell);
+        }
+    }
+    Ok((sa, sb))
+}
+
+type Batch<'a> = (Structure<'a>, Vec<Structure<'a>>);
+
+/// The first structure and each of the others as a search pair, each cell going to the larger of its pair.
+fn search_batch<'a>(
+    first: &'a [Point],
+    first_labels: &[String],
+    structures: &'a [PyReadonlyArray2<'_, f64>],
+    labels: &[Vec<String>],
+    cells: Vec<Option<Lattice>>,
+) -> PyResult<Batch<'a>> {
+    if labels.len() != structures.len() || cells.len() != structures.len() {
+        return Err(value_error(
+            "structures, labels and cells must have the same length",
+        ));
+    }
+    let head = Structure::new(first)
+        .with_labels(first_labels)
+        .map_err(core_error)?;
+    let mut set = Vec::with_capacity(structures.len());
+    for (k, ((s, l), c)) in structures.iter().zip(labels).zip(cells).enumerate() {
+        let p = points(s)?;
+        let mut structure = Structure::new(p).with_labels(l).map_err(core_error)?;
+        if let Some(cell) = self::cell(c)? {
+            if p.len() < first.len() {
+                return Err(value_error(format!(
+                    "cells[{k}] is given for a structure smaller than the first argument, whose cell the batch would use; give the cell with the larger structure"
+                )));
+            }
+            structure = structure.with_cell(cell);
+        }
+        set.push(structure);
+    }
+    Ok((head, set))
 }
 
 #[pyfunction]
@@ -1306,18 +1359,13 @@ impl Motif {
         cell: Option<Lattice>,
     ) -> PyResult<SubArrays<'py>> {
         let (motif, structure) = (points(&motif)?, points(&structure)?);
-        let cell = self::cell(cell)?;
+        let (motif, structure) = search_pair(
+            (motif, &motif_labels),
+            (structure, &structure_labels),
+            self::cell(cell)?,
+        )?;
         let result = py
-            .detach(|| {
-                self.method.align(
-                    motif,
-                    &motif_labels,
-                    structure,
-                    &structure_labels,
-                    cell.as_ref(),
-                    &mut MotifWorkspace::default(),
-                )
-            })
+            .detach(|| self.method.align(&motif, &structure))
             .map_err(core_error)?;
         sub_arrays(py, result)
     }
@@ -1337,20 +1385,15 @@ impl Motif {
         max_overlap: f64,
     ) -> PyResult<Vec<SubArrays<'py>>> {
         let (motif, structure) = (points(&motif)?, points(&structure)?);
-        let cell = self::cell(cell)?;
+        let (motif, structure) = search_pair(
+            (motif, &motif_labels),
+            (structure, &structure_labels),
+            self::cell(cell)?,
+        )?;
         let results = py
             .detach(|| {
-                self.method.find_all(
-                    motif,
-                    &motif_labels,
-                    structure,
-                    &structure_labels,
-                    cell.as_ref(),
-                    max_rmsd,
-                    top_k,
-                    max_overlap,
-                    &mut MotifWorkspace::default(),
-                )
+                self.method
+                    .find_all_with(&motif, &structure, max_rmsd, top_k, max_overlap)
             })
             .map_err(core_error)?;
         results.into_iter().map(|r| sub_arrays(py, r)).collect()
@@ -1374,22 +1417,14 @@ impl Motif {
             ));
         }
         let motif = points(&motif)?;
-        let cells = cells
-            .into_iter()
-            .map(cell)
-            .collect::<PyResult<Vec<Option<Cell>>>>()?;
-        let slices = structures
-            .iter()
-            .map(points)
-            .collect::<PyResult<Vec<&[Point]>>>()?;
-        let set: Vec<(&[Point], &[String], Option<&Cell>)> = slices
-            .iter()
-            .zip(&structures_labels)
-            .zip(&cells)
-            .map(|((&p, l), c)| (p, l.as_slice(), c.as_ref()))
-            .collect();
+        let (motif, set) =
+            search_batch(motif, &motif_labels, &structures, &structures_labels, cells)?;
+        let opts = BatchOptions {
+            threads,
+            ..BatchOptions::default()
+        };
         let results = py
-            .detach(|| self.method.one_to_many(motif, &motif_labels, &set, threads))
+            .detach(|| self.method.align_many(&motif, &set, &opts))
             .map_err(core_error)?;
         results.into_iter().map(|r| sub_arrays(py, r)).collect()
     }
@@ -1421,7 +1456,7 @@ type CommonArrays<'py> = (
 
 fn common_arrays<'py>(
     py: Python<'py>,
-    a: Option<CommonAlignment>,
+    a: Option<CommonMatch>,
 ) -> PyResult<Option<CommonArrays<'py>>> {
     let Some(a) = a else {
         return Ok(None);
@@ -1560,18 +1595,9 @@ impl Common {
         cell: Option<Lattice>,
     ) -> PyResult<Option<CommonArrays<'py>>> {
         let (a, b) = (points(&a)?, points(&b)?);
-        let cell = self::cell(cell)?;
+        let (a, b) = search_pair((a, &a_labels), (b, &b_labels), self::cell(cell)?)?;
         let result = py
-            .detach(|| {
-                self.method.align(
-                    a,
-                    &a_labels,
-                    b,
-                    &b_labels,
-                    cell.as_ref(),
-                    &mut CommonSearchWorkspace::default(),
-                )
-            })
+            .detach(|| self.method.align(&a, &b))
             .map_err(core_error)?;
         common_arrays(py, result)
     }
@@ -1594,22 +1620,13 @@ impl Common {
             ));
         }
         let a = points(&a)?;
-        let cells = cells
-            .into_iter()
-            .map(cell)
-            .collect::<PyResult<Vec<Option<Cell>>>>()?;
-        let slices = structures
-            .iter()
-            .map(points)
-            .collect::<PyResult<Vec<&[Point]>>>()?;
-        let set: Vec<(&[Point], &[String], Option<&Cell>)> = slices
-            .iter()
-            .zip(&structures_labels)
-            .zip(&cells)
-            .map(|((&p, l), c)| (p, l.as_slice(), c.as_ref()))
-            .collect();
+        let (a, set) = search_batch(a, &a_labels, &structures, &structures_labels, cells)?;
+        let opts = BatchOptions {
+            threads,
+            ..BatchOptions::default()
+        };
         let results = py
-            .detach(|| self.method.one_to_many(a, &a_labels, &set, threads))
+            .detach(|| self.method.align_many(&a, &set, &opts))
             .map_err(core_error)?;
         results.into_iter().map(|r| common_arrays(py, r)).collect()
     }

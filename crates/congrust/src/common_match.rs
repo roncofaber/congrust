@@ -1,3 +1,5 @@
+use crate::blocks::cell::Cell;
+use crate::blocks::geometry::{norm, sub};
 use crate::{Error, Point, Result, Source};
 
 /// One of the two structures of a common-part search.
@@ -12,8 +14,9 @@ pub enum Side {
 /// With `a_u` and `b_u` the atoms of A and B, those of the periodic side (`periodic`) unwrapped by `images` as `unwrapped[pairs[k]] = original[pairs[k]] + images[k] @ lattice` and the other side unchanged, `aligned_b[k] = s * R @ b_u[pairs_b[k]] + translation` lies within `tolerance` of `a_u[pairs_a[k]]`, with `s = -1` when `inverted`. Only the periodic side needs unwrapping: the other side is a cluster.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct CommonAlignment {
+pub struct CommonMatch {
     pub(crate) distance: f64,
+    pub(crate) max_deviation: f64,
     pub(crate) rotation: [[f64; 3]; 3],
     pub(crate) inverted: bool,
     pub(crate) translation: Point,
@@ -33,9 +36,14 @@ pub struct CommonAlignment {
     pub(crate) search_complete: bool,
 }
 
-impl CommonAlignment {
+impl CommonMatch {
     pub fn distance(&self) -> f64 {
         self.distance
+    }
+
+    /// The largest distance between a matched atom of A and its aligned partner of B, over the matched pairs.
+    pub fn max_deviation(&self) -> f64 {
+        self.max_deviation
     }
 
     pub fn rotation(&self) -> &[[f64; 3]; 3] {
@@ -112,6 +120,39 @@ impl CommonAlignment {
         self.upper_bound == Some(self.n_matched())
     }
 
+    /// The largest deviation of the aligned matched B atoms from their A partners, with the periodic side unwrapped by `images`.
+    pub(crate) fn deviation_from(&self, a: &[Point], b: &[Point], cell: Option<&Cell>) -> f64 {
+        let shift = |k: usize, p: Point| -> Point {
+            match (&self.images, cell) {
+                (Some(images), Some(cell)) => {
+                    let lattice = cell.lattice();
+                    std::array::from_fn(|c| {
+                        p[c] + (0..3)
+                            .map(|v| f64::from(images[k][v]) * lattice[v][c])
+                            .sum::<f64>()
+                    })
+                }
+                _ => p,
+            }
+        };
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let r = &self.rotation;
+        let mut worst = 0.0f64;
+        for (k, (&i, &j)) in self.pairs_a.iter().zip(&self.pairs_b).enumerate() {
+            let (mut pa, mut pb) = (a[i as usize], b[j as usize]);
+            match self.periodic {
+                Some(Side::A) => pa = shift(k, pa),
+                Some(Side::B) => pb = shift(k, pb),
+                None => {}
+            }
+            let moved: Point = std::array::from_fn(|c| {
+                s * (r[c][0] * pb[0] + r[c][1] * pb[1] + r[c][2] * pb[2]) + self.translation[c]
+            });
+            worst = worst.max(norm(sub(moved, pa)));
+        }
+        worst
+    }
+
     /// Moves every B atom with the rigid transform; not defined when B is the periodic side, whose atoms need unwrapping first.
     pub fn apply(&self, b: &[Point]) -> Result<Vec<Point>> {
         if self.periodic == Some(Side::B) {
@@ -149,7 +190,7 @@ mod tests {
     const RZ: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 
     #[test]
-    fn common_alignment_apply_matches_convention() {
+    fn common_match_apply_matches_convention() {
         for inverted in [false, true] {
             let s = if inverted { -1.0 } else { 1.0 };
             let pairs_a = vec![0u32, 1, 2];
@@ -168,8 +209,9 @@ mod tests {
             b[2] = [-4.0, 7.0, 2.0];
             let matched_b: Vec<Point> = pairs_b.iter().map(|&j| b[j as usize]).collect();
             let mc = centroid(&matched_b);
-            let mut common = CommonAlignment {
+            let mut common = CommonMatch {
                 distance: 0.0,
+                max_deviation: 0.0,
                 rotation: RZ,
                 inverted,
                 translation: std::array::from_fn(|k| {

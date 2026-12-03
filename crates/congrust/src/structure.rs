@@ -10,10 +10,19 @@ const CELL_ATOL: f64 = 1e-8;
 const WEIGHT_RTOL: f64 = 1e-9;
 
 /// An atom label: an integer or a string. Labels compare exactly; an integer never equals a string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Label {
     Int(i64),
     Str(Arc<str>),
+}
+
+impl std::fmt::Debug for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Label::Int(i) => write!(f, "{i}"),
+            Label::Str(s) => write!(f, "{s:?}"),
+        }
+    }
 }
 
 impl From<&str> for Label {
@@ -166,6 +175,68 @@ impl<'a> Structure<'a> {
     pub fn is_empty(&self) -> bool {
         self.positions.is_empty()
     }
+}
+
+impl Structure<'_> {
+    /// The label of every atom, or one shared label for an unlabelled structure.
+    pub(crate) fn label_vec(&self) -> Vec<Label> {
+        match &self.labels {
+            Some(l) => l
+                .ids
+                .iter()
+                .map(|&id| l.distinct[id as usize].clone())
+                .collect(),
+            None => vec![Label::Int(0); self.positions.len()],
+        }
+    }
+
+    pub(crate) fn is_labelled(&self) -> bool {
+        self.labels.is_some()
+    }
+}
+
+/// The labels of the two structures of a search, which are both given or both absent.
+pub(crate) fn search_labels(a: &Structure, b: &Structure) -> Result<(Vec<Label>, Vec<Label>)> {
+    if a.is_labelled() != b.is_labelled() {
+        return Err(Error::InvalidGroups(
+            "one structure has labels and the other has none".into(),
+        ));
+    }
+    Ok((a.label_vec(), b.label_vec()))
+}
+
+/// Rejects weights on either structure, naming the search that does not take them.
+pub(crate) fn reject_weights(search: &str, structures: &[&Structure]) -> Result<()> {
+    if structures.iter().any(|s| s.weights.is_some()) {
+        return Err(Error::InvalidParameter(format!(
+            "{search} does not support weights; remove them from the structures"
+        )));
+    }
+    Ok(())
+}
+
+/// The cell a search uses. The smaller structure is a finite set of atoms whose cell is not used; the larger one supplies the cell. With equal sizes the cell of `b` is used and the two cells, when both are present, must agree.
+pub(crate) fn search_cell<'s>(a: &'s Structure, b: &'s Structure) -> Result<Option<&'s Cell>> {
+    use std::cmp::Ordering;
+    Ok(match a.len().cmp(&b.len()) {
+        Ordering::Greater => a.cell.as_ref(),
+        Ordering::Less => b.cell.as_ref(),
+        Ordering::Equal => {
+            if let (Some(ca), Some(cb)) = (&a.cell, &b.cell) {
+                if !cells_agree(ca, cb) {
+                    return Err(Error::InvalidParameter(
+                        "the structures have the same size and their cells disagree".into(),
+                    ));
+                }
+            }
+            if a.cell.is_some() && b.cell.is_none() {
+                return Err(Error::InvalidParameter(
+                    "the structures have the same size, so the cell of b is used and a has the only cell; put the cell on b (or on both, agreeing)".into(),
+                ));
+            }
+            b.cell.as_ref()
+        }
+    })
 }
 
 fn cells_agree(a: &Cell, b: &Cell) -> bool {

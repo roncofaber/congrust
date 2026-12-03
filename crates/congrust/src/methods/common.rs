@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rayon::prelude::*;
 
 use crate::alignment::Source;
-use crate::batch::in_pool;
+use crate::batch::{in_pool, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
@@ -18,7 +18,8 @@ use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::refine_common::{best_of, iterate, CommonFit, CommonWorkspace};
 use crate::blocks::rotation::Rotation;
 use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, MIN_RADIUS};
-use crate::{CommonAlignment, Error, Point, Result, Side};
+use crate::structure::{reject_weights, search_cell, search_labels};
+use crate::{CommonMatch, Error, Label, Point, Result, Side, Structure};
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// Each atom pair within the tolerance costs this many pair evaluations in `CommonSearch::max_work`, for the sort of the hits.
@@ -343,10 +344,32 @@ struct Run<'a> {
 }
 
 impl CommonSearch {
-    /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target; `cell` describes the larger structure (`b` when the sizes are equal), and `images` in the result belong to its atoms, `periodic` naming which side that is. Without a cell, equal sizes are searched with both roles and the better result kept (more pairs, then smaller distance, then the order of the arguments). Only labels present in both structures can match. Ties are broken by candidate generation order, so results are deterministic.
+    /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target; the cell of the larger structure is the periodic box (that of `b` when the sizes are equal, and the two cells must then agree when both are present), the smaller structure is always a finite set of atoms whose cell is not used, and `images` in the result belong to the periodic atoms, `periodic` naming which side that is. Without a cell, equal sizes are searched with both roles and the better result kept (more pairs, then smaller distance, then the order of the arguments). Only labels present in both structures can match. Weights are rejected. Ties are broken by candidate generation order, so results are deterministic.
     ///
     /// With the exact method, a result that does not reach `upper_bound` may come from the frames search that runs when the bound is not met: its `source` is then `Source::Frame`, `exact_completed` is true and `upper_bound` is set.
-    pub fn align<L: Eq + Hash + Clone + Debug>(
+    pub fn align(&self, a: &Structure, b: &Structure) -> Result<Option<CommonMatch>> {
+        let (la, lb, cell) = self.inputs(a, b)?;
+        self.align_labelled(
+            a.positions(),
+            &la,
+            b.positions(),
+            &lb,
+            cell,
+            &mut CommonSearchWorkspace::default(),
+        )
+    }
+
+    fn inputs<'s>(
+        &self,
+        a: &'s Structure,
+        b: &'s Structure,
+    ) -> Result<(Vec<Label>, Vec<Label>, Option<&'s Cell>)> {
+        reject_weights("CommonSearch", &[a, b])?;
+        let (la, lb) = search_labels(a, b)?;
+        Ok((la, lb, search_cell(a, b)?))
+    }
+
+    pub(crate) fn align_labelled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -354,7 +377,7 @@ impl CommonSearch {
         b_labels: &[L],
         cell: Option<&Cell>,
         ws: &mut CommonSearchWorkspace,
-    ) -> Result<Option<CommonAlignment>> {
+    ) -> Result<Option<CommonMatch>> {
         if self.method == CommonMethod::Exact && cell.is_some() {
             return Err(Error::InvalidParameter(
                 "the exact method does not support a cell: minimum-image distances are not invariant under rigid motions".into(),
@@ -382,11 +405,7 @@ impl CommonSearch {
     }
 
     /// Records whether the search ran to the end; a search stopped at `max_work` that found nothing cannot be flagged, so it is an error.
-    fn flagged(
-        &self,
-        result: Option<CommonAlignment>,
-        complete: bool,
-    ) -> Result<Option<CommonAlignment>> {
+    fn flagged(&self, result: Option<CommonMatch>, complete: bool) -> Result<Option<CommonMatch>> {
         match result {
             Some(mut r) => {
                 r.search_complete = complete;
@@ -411,7 +430,7 @@ impl CommonSearch {
         cell: Option<&Cell>,
         swapped: bool,
         ws: &mut CommonSearchWorkspace,
-    ) -> Result<(Option<CommonAlignment>, bool)> {
+    ) -> Result<(Option<CommonMatch>, bool)> {
         let ((rp, rl), (tp, tl)) = if swapped {
             ((b, b_labels), (a, a_labels))
         } else {
@@ -468,6 +487,7 @@ impl CommonSearch {
             .filter(|f| f.fit.pairs.len() >= self.min_matched)
             .map(|f| {
                 let mut result = run.finish(f, swapped);
+                result.max_deviation = result.deviation_from(a, b, cell);
                 result.exact_completed = upper_bound.is_some();
                 result.upper_bound = upper_bound;
                 result
@@ -477,30 +497,44 @@ impl CommonSearch {
 }
 
 impl CommonSearch {
-    /// Runs `align` of `a` against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of `a` itself are returned unwrapped and first.
-    pub fn one_to_many<L: Eq + Hash + Clone + Debug + Sync>(
+    /// Runs `align` of `a` against many structures over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of `a` itself are returned unwrapped and first. `distances_only` is rejected: a match has no lighter form.
+    pub fn align_many(
         &self,
-        a: &[Point],
-        a_labels: &[L],
-        structures: &[(&[Point], &[L], Option<&Cell>)],
-        threads: Option<usize>,
-    ) -> Result<Vec<Option<CommonAlignment>>> {
-        check_labelled(a, a_labels.len())?;
-        let mut slots: Vec<Option<Result<Option<CommonAlignment>>>> =
+        a: &Structure,
+        structures: &[Structure],
+        opts: &BatchOptions,
+    ) -> Result<Vec<Option<CommonMatch>>> {
+        if opts.distances_only {
+            return Err(Error::InvalidParameter(
+                "CommonSearch does not support distances_only".into(),
+            ));
+        }
+        reject_weights("CommonSearch", &[a])?;
+        check_labelled(a.positions(), a.len())?;
+        let mut slots: Vec<Option<Result<Option<CommonMatch>>>> =
             (0..structures.len()).map(|_| None).collect();
         let lowest = AtomicUsize::new(usize::MAX);
-        in_pool(threads, || {
+        in_pool(opts.threads, || {
             slots
                 .par_iter_mut()
                 .zip(structures.par_iter())
                 .enumerate()
                 .for_each_init(
                     CommonSearchWorkspace::default,
-                    |ws, (k, (slot, &(points, labels, cell)))| {
+                    |ws, (k, (slot, structure))| {
                         if k > lowest.load(Ordering::Relaxed) {
                             return;
                         }
-                        let result = self.align(a, a_labels, points, labels, cell, ws);
+                        let result = self.inputs(a, structure).and_then(|(la, lb, cell)| {
+                            self.align_labelled(
+                                a.positions(),
+                                &la,
+                                structure.positions(),
+                                &lb,
+                                cell,
+                                ws,
+                            )
+                        });
                         if result.is_err() {
                             lowest.fetch_min(k, Ordering::Relaxed);
                         }
@@ -1031,7 +1065,7 @@ impl<'a> Run<'a> {
     }
 
     /// Converts to the original indices and, when the target is `a`, to the transform taking `b` onto `a`.
-    fn finish(&self, found: Found, swapped: bool) -> CommonAlignment {
+    fn finish(&self, found: Found, swapped: bool) -> CommonMatch {
         let Found {
             fit,
             source,
@@ -1072,8 +1106,9 @@ impl<'a> Run<'a> {
         };
         let pairs_a: Vec<u32> = rows.iter().map(|r| r.0).collect();
         let pairs_b: Vec<u32> = rows.iter().map(|r| r.1).collect();
-        CommonAlignment {
+        CommonMatch {
             distance: fit.distance,
+            max_deviation: 0.0,
             rotation,
             inverted: fit.inverted,
             translation,
@@ -1272,7 +1307,7 @@ mod tests {
         }
     }
 
-    fn pairs_of(r: &CommonAlignment) -> Vec<(u32, u32)> {
+    fn pairs_of(r: &CommonMatch) -> Vec<(u32, u32)> {
         r.pairs_a
             .iter()
             .copied()
@@ -1290,8 +1325,8 @@ mod tests {
         la: &[u8],
         b: &[Point],
         lb: &[u8],
-    ) -> Option<CommonAlignment> {
-        c.align(a, la, b, lb, None, &mut CommonSearchWorkspace::default())
+    ) -> Option<CommonMatch> {
+        c.align_labelled(a, la, b, lb, None, &mut CommonSearchWorkspace::default())
             .unwrap()
     }
 
@@ -1446,7 +1481,7 @@ mod tests {
             let pb: Vec<Point> = order.iter().map(|&k| b[k].0).collect();
             let lb: Vec<u8> = order.iter().map(|&k| b[k].1).collect();
             let r = search()
-                .align(
+                .align_labelled(
                     &pa,
                     &la,
                     &pb,
@@ -1515,7 +1550,7 @@ mod tests {
         let err = single
             .clone()
             .with_strict(true)
-            .align(
+            .align_labelled(
                 &one,
                 &[0u8],
                 &[[4.0, 4.0, 4.0]],
@@ -1614,7 +1649,7 @@ mod tests {
         let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
         for big_first in [false, true] {
             let r = if big_first {
-                search().align(
+                search().align_labelled(
                     &big,
                     &lb,
                     &small,
@@ -1623,7 +1658,7 @@ mod tests {
                     &mut CommonSearchWorkspace::default(),
                 )
             } else {
-                search().align(
+                search().align_labelled(
                     &small,
                     &ls,
                     &big,
@@ -1690,7 +1725,7 @@ mod tests {
         assert!(reach.iter().any(|&r| r > limit) && reach.iter().any(|&r| r <= limit));
         let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
         let r = search()
-            .align(
+            .align_labelled(
                 &small,
                 &ls,
                 &big,
@@ -1704,7 +1739,7 @@ mod tests {
 
         let tiny = cubic(6.0);
         let err = search()
-            .align(
+            .align_labelled(
                 &small,
                 &ls,
                 &big,
@@ -1740,7 +1775,7 @@ mod tests {
             }
             let ab = align(&search(), &a, &labels, &b, &labels);
             let ba = align(&search(), &b, &labels, &a, &labels);
-            let n = |r: &Option<CommonAlignment>| r.as_ref().map_or(0, |r| r.n_matched());
+            let n = |r: &Option<CommonMatch>| r.as_ref().map_or(0, |r| r.n_matched());
             assert_eq!(n(&ab), n(&ba), "seed {seed}");
             if let (Some(x), Some(y)) = (&ab, &ba) {
                 assert!((x.distance - y.distance).abs() < 1e-6, "seed {seed}");
@@ -1825,7 +1860,7 @@ mod tests {
             .with_strict(true);
         let started = std::time::Instant::now();
         let err = capped
-            .align(
+            .align_labelled(
                 &a,
                 &la,
                 &b,
@@ -1846,7 +1881,7 @@ mod tests {
         let case = planted(11, 3, 3, true);
         let run = |threads| {
             in_pool(Some(threads), || {
-                search().align(
+                search().align_labelled(
                     &case.a,
                     &case.la,
                     &case.b,
@@ -1864,48 +1899,38 @@ mod tests {
     }
 
     #[test]
-    fn one_to_many_is_thread_independent_and_reports_the_lowest_error() {
+    fn align_many_is_thread_independent_and_reports_the_lowest_error() {
         let base = planted(31, 2, 2, false);
         let others: Vec<Case> = (0..4).map(|k| planted(40 + k, 2, 3, k % 2 == 0)).collect();
-        let mut structures: Vec<(&[Point], &[u8], Option<&Cell>)> = others
-            .iter()
-            .map(|c| (c.b.as_slice(), c.lb.as_slice(), None))
-            .collect();
-        structures.insert(1, (base.b.as_slice(), base.lb.as_slice(), None));
         let disjoint = vec![99u8; base.b.len()];
-        structures.push((base.b.as_slice(), disjoint.as_slice(), None));
+        fn labelled<'a>(p: &'a [Point], l: &[u8]) -> Structure<'a> {
+            Structure::new(p).with_labels(l).unwrap()
+        }
+        let a = labelled(&base.a, &base.la);
+        let mut structures: Vec<Structure> = others.iter().map(|c| labelled(&c.b, &c.lb)).collect();
+        structures.insert(1, labelled(&base.b, &base.lb));
+        structures.push(labelled(&base.b, &disjoint));
+        let opts = |threads| BatchOptions {
+            threads,
+            ..Default::default()
+        };
         let c = search();
-        let one = c
-            .one_to_many(&base.a, &base.la, &structures, Some(1))
-            .unwrap();
-        let four = c
-            .one_to_many(&base.a, &base.la, &structures, Some(4))
-            .unwrap();
-        let default = c.one_to_many(&base.a, &base.la, &structures, None).unwrap();
+        let one = c.align_many(&a, &structures, &opts(Some(1))).unwrap();
+        let four = c.align_many(&a, &structures, &opts(Some(4))).unwrap();
+        let default = c.align_many(&a, &structures, &opts(None)).unwrap();
         assert_eq!(one, four);
         assert_eq!(one, default);
         assert_eq!(one.len(), structures.len());
         assert!(one.last().unwrap().is_none());
-        for (r, &(p, l, cell)) in one.iter().zip(&structures) {
-            let single = c
-                .align(
-                    &base.a,
-                    &base.la,
-                    p,
-                    l,
-                    cell,
-                    &mut CommonSearchWorkspace::default(),
-                )
-                .unwrap();
-            assert_eq!(*r, single);
+        for (r, s) in one.iter().zip(&structures) {
+            assert_eq!(*r, c.align(&a, s).unwrap());
         }
-        let short = &base.lb[1..];
         let mut bad = structures.clone();
-        bad[2].0 = &[];
-        bad[2].1 = &[];
-        bad[4].1 = short;
+        bad[2] = Structure::new(&[]).with_labels::<u8>(&[]).unwrap();
+        let w = vec![1.0; base.b.len()];
+        bad[4] = Structure::new(&base.b).with_weights(&w).unwrap();
         for threads in [Some(1), Some(4), None] {
-            match c.one_to_many(&base.a, &base.la, &bad, threads) {
+            match c.align_many(&a, &bad, &opts(threads)) {
                 Err(Error::Structure { index: 2, error }) => {
                     assert_eq!(*error, Error::Empty);
                 }
@@ -1913,10 +1938,63 @@ mod tests {
             }
         }
         let far = [[1e160, 0.0, 0.0], [0.0; 3]];
-        assert_eq!(
-            c.one_to_many(&far, &base.la[..2], &[], None),
-            Err(Error::OutOfRange)
-        );
+        let far = labelled(&far, &base.la[..2]);
+        assert_eq!(c.align_many(&far, &[], &opts(None)), Err(Error::OutOfRange));
+    }
+
+    #[test]
+    fn rejects_weights_naming_the_search() {
+        let case = planted(5, 2, 2, false);
+        let w = vec![1.0; case.a.len()];
+        let weighted = Structure::new(&case.a).with_weights(&w).unwrap();
+        let plain = Structure::new(&case.b);
+        for (x, y) in [(&weighted, &plain), (&plain, &weighted)] {
+            match search().align(x, y) {
+                Err(Error::InvalidParameter(msg)) => {
+                    assert!(msg.contains("CommonSearch"), "{msg}")
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn exact_raises_only_with_a_periodic_larger_structure() {
+        let case = planted(6, 3, 1, false);
+        let cell = cubic(30.0);
+        let a = || Structure::new(&case.a).with_labels(&case.la).unwrap();
+        let b = || Structure::new(&case.b).with_labels(&case.lb).unwrap();
+        assert!(case.a.len() > case.b.len());
+        assert!(matches!(
+            exact().align(&a().with_cell(cell.clone()), &b()),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(exact().align(&a(), &b().with_cell(cell.clone())).is_ok());
+        let equal = planted(4, 2, 2, false);
+        assert_eq!(equal.a.len(), equal.b.len());
+        let eb = Structure::new(&equal.b).with_labels(&equal.lb).unwrap();
+        let ea = Structure::new(&equal.a).with_labels(&equal.la).unwrap();
+        assert!(matches!(
+            exact().align(&ea, &eb.with_cell(cell)),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
+    fn reports_the_largest_matched_deviation() {
+        let case = planted(7, 2, 2, true);
+        let a = Structure::new(&case.a).with_labels(&case.la).unwrap();
+        let b = Structure::new(&case.b).with_labels(&case.lb).unwrap();
+        let found = search().align(&a, &b).unwrap().unwrap();
+        let moved = found.apply(&case.b).unwrap();
+        let worst = found
+            .pairs_a
+            .iter()
+            .zip(&found.pairs_b)
+            .map(|(&i, &j)| dist(case.a[i as usize], moved[j as usize]))
+            .fold(0.0, f64::max);
+        assert!((found.max_deviation() - worst).abs() < 1e-12);
+        assert!(found.max_deviation() <= found.distance());
     }
 
     fn exact() -> CommonSearch {
@@ -2047,7 +2125,7 @@ mod tests {
         ] {
             let err = limited
                 .with_strict(true)
-                .align(
+                .align_labelled(
                     &case.a,
                     &case.la,
                     &case.b,
@@ -2085,12 +2163,12 @@ mod tests {
 
     #[test]
     fn work_limit_flags_or_names_max_work() {
-        let named = |r: Result<Option<CommonAlignment>>| match r.unwrap_err() {
+        let named = |r: Result<Option<CommonMatch>>| match r.unwrap_err() {
             Error::Incomplete(msg) => assert!(msg.contains("max_work"), "{msg}"),
             other => panic!("unexpected {other:?}"),
         };
         let run = |m: &CommonSearch, case: &Case| {
-            m.align(
+            m.align_labelled(
                 &case.a,
                 &case.la,
                 &case.b,
@@ -2129,7 +2207,7 @@ mod tests {
         let case = planted(4, 2, 2, false);
         let cell = cubic(30.0);
         let err = exact()
-            .align(
+            .align_labelled(
                 &case.a,
                 &case.la,
                 &case.b,
@@ -2169,15 +2247,15 @@ mod tests {
         let p = [[0.0; 3], [1.0, 0.0, 0.0]];
         let mut ws = CommonSearchWorkspace::default();
         assert!(matches!(
-            c.align(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
+            c.align_labelled(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
             Err(Error::ShapeMismatch { .. })
         ));
         assert!(matches!(
-            c.align(&p, &[0u8, 0], &[], &[], None, &mut ws),
+            c.align_labelled(&p, &[0u8, 0], &[], &[], None, &mut ws),
             Err(Error::Empty)
         ));
         assert!(matches!(
-            c.align(&p, &[0u8, 0], &[[f64::NAN; 3]], &[0u8], None, &mut ws),
+            c.align_labelled(&p, &[0u8, 0], &[[f64::NAN; 3]], &[0u8], None, &mut ws),
             Err(Error::NonFinite)
         ));
     }

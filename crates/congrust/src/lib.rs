@@ -2,23 +2,22 @@ pub mod aligner;
 pub mod alignment;
 pub mod batch;
 pub mod blocks;
-pub mod common_alignment;
+pub mod common_match;
 pub mod error;
 pub mod methods;
+pub mod motif_match;
 pub mod structure;
-pub mod sub_alignment;
 
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
 pub use batch::{Alignments, BatchOptions};
-pub use common_alignment::{CommonAlignment, Side};
+pub use common_match::{CommonMatch, Side};
 pub use error::{Error, Result};
 pub use methods::{
-    AnyAligner, BestOf, BranchBoundAlign, CommonMethod, CommonSearch, CommonSearchWorkspace,
-    FrameAlign, IterativeAlign, MotifSearch, MotifWorkspace, PeriodicAlign, PeriodicMethod,
-    SphericalAlign,
+    AnyAligner, BestOf, BranchBoundAlign, CommonMethod, CommonSearch, FrameAlign, IterativeAlign,
+    MotifSearch, PeriodicAlign, PeriodicMethod, SphericalAlign,
 };
+pub use motif_match::MotifMatch;
 pub use structure::{Label, Structure};
-pub use sub_alignment::SubAlignment;
 
 pub type Point = [f64; 3];

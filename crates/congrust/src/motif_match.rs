@@ -1,13 +1,15 @@
 use crate::blocks::cell::Cell;
-use crate::{Error, Point, Result, Source};
+use crate::{Error, Point, Result, Side, Source};
 
 /// Result of matching a smaller structure (the reference) inside a larger one (the target).
 ///
 /// `aligned[i] = s * R @ target_u[permutation[i]] + translation`, where `target_u` are the target positions unwrapped around the winning centre; `matched_centroid` is the centroid of the matched target atoms, kept for reference.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct SubAlignment {
+pub struct MotifMatch {
     pub(crate) distance: f64,
+    pub(crate) rmsd: f64,
+    pub(crate) max_deviation: f64,
     pub(crate) rotation: [[f64; 3]; 3],
     pub(crate) inverted: bool,
     pub(crate) translation: Point,
@@ -16,10 +18,11 @@ pub struct SubAlignment {
     pub(crate) unmatched: Vec<u32>,
     pub(crate) images: Option<Vec<[i32; 3]>>,
     pub(crate) swapped: bool,
+    pub(crate) periodic: Option<Side>,
     pub(crate) source: Source,
 }
 
-impl SubAlignment {
+impl MotifMatch {
     pub fn distance(&self) -> f64 {
         self.distance
     }
@@ -61,7 +64,16 @@ impl SubAlignment {
     }
 
     pub fn rmsd(&self) -> f64 {
-        self.distance / (self.permutation.len() as f64).sqrt()
+        self.rmsd
+    }
+
+    pub fn max_deviation(&self) -> f64 {
+        self.max_deviation
+    }
+
+    /// The argument whose cell was used, `None` for a cluster match.
+    pub fn periodic(&self) -> Option<Side> {
+        self.periodic
     }
 
     /// Moves every target atom with the rigid transform; not defined for periodic matches, whose atoms need unwrapping first.
@@ -130,7 +142,7 @@ mod tests {
     const MOTIF: [Point; 3] = [[2.0, 1.0, -1.0], [1.0, 3.0, -1.0], [1.0, 1.0, 2.0]];
     const RZ: [[f64; 3]; 3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
 
-    fn build(inverted: bool) -> (SubAlignment, Vec<Point>) {
+    fn build(inverted: bool) -> (MotifMatch, Vec<Point>) {
         let s = if inverted { -1.0 } else { 1.0 };
         let perm = vec![3u32, 0, 4];
         let c_ref = centroid(&MOTIF);
@@ -151,8 +163,10 @@ mod tests {
         let mc = centroid(&matched);
         let shift: Point =
             std::array::from_fn(|k| s * (RZ[k][0] * mc[0] + RZ[k][1] * mc[1] + RZ[k][2] * mc[2]));
-        let sub = SubAlignment {
+        let sub = MotifMatch {
             distance: 0.0,
+            rmsd: 0.0,
+            max_deviation: 0.0,
             rotation: RZ,
             inverted,
             translation: std::array::from_fn(|k| c_ref[k] - shift[k]),
@@ -161,13 +175,14 @@ mod tests {
             unmatched: vec![1, 2, 5],
             images: None,
             swapped: false,
+            periodic: None,
             source: Source::Direct,
         };
         (sub, target)
     }
 
     #[test]
-    fn sub_alignment_apply_matches_convention() {
+    fn motif_match_apply_matches_convention() {
         for inverted in [false, true] {
             let (sub, target) = build(inverted);
             let moved = sub.apply(&target).unwrap();
@@ -187,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn sub_alignment_periodic_images_unwrap_and_block_apply() {
+    fn motif_match_periodic_images_unwrap_and_block_apply() {
         let (mut sub, mut target) = build(false);
         let cell = Cell::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]]).unwrap();
         target[3][0] -= 20.0;
