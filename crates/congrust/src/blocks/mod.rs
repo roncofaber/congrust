@@ -1,4 +1,5 @@
 pub mod assignment;
+pub mod best_first;
 pub mod bnb_bounds;
 pub mod cell;
 pub mod clique;

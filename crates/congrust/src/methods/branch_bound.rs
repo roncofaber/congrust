@@ -1,8 +1,6 @@
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-
 use crate::aligner::Aligner;
 use crate::alignment::Source;
+use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds::{
     self, norms, pair_costs, reduce_costs, rotate, upper_bound_rotated, Problem,
 };
@@ -216,42 +214,56 @@ fn sign(inverted: bool) -> f64 {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Open {
-    lb: f64,
-    domain: u8,
-    depth: u32,
-    seq: u64,
-    cube: Cube,
+struct CubeSpace<'a> {
+    method: &'a BranchBoundAlign,
+    problem: &'a Problem<'a>,
+    incumbent: Option<Alignment>,
+    ws: &'a mut BranchBoundWorkspace,
 }
 
-impl Open {
-    fn key(&self) -> (u8, u32, u64) {
-        (self.domain, self.depth, self.seq)
+impl Space for CubeSpace<'_> {
+    type Cell = Cube;
+
+    fn roots(&self) -> Vec<(u8, Cube)> {
+        let domains = if self.method.iterative.invert { 2 } else { 1 };
+        (0..domains).map(|d| (d, Cube::root())).collect()
     }
-}
 
-impl PartialEq for Open {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+    fn children(&self, cell: &Cube) -> Vec<Cube> {
+        cell.children()
+            .into_iter()
+            .filter(|child| !child.outside_ball())
+            .collect()
     }
-}
 
-impl Eq for Open {}
-
-impl PartialOrd for Open {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    fn enter(&mut self, domain: u8, cell: &Cube) {
+        rotate(
+            self.problem,
+            &cell.rotation(),
+            sign(domain == 1),
+            &mut self.ws.bounds,
+        );
     }
-}
 
-impl Ord for Open {
-    /// Reversed, so that the max-heap pops the smallest bound; ties by domain, depth, then insertion order.
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .lb
-            .total_cmp(&self.lb)
-            .then_with(|| other.key().cmp(&self.key()))
+    fn lower_bound(&mut self, cell: &Cube) -> Result<Option<f64>> {
+        self.method
+            .bound(self.problem, cell, &self.incumbent, &mut self.ws.bounds)
+    }
+
+    fn evaluate_upper(&mut self, domain: u8, cell: &Cube) -> Result<()> {
+        self.method.improve(
+            self.problem,
+            cell.rotation(),
+            domain == 1,
+            &mut self.incumbent,
+            self.ws,
+        )
+    }
+
+    fn incumbent_distance(&self) -> f64 {
+        self.incumbent
+            .as_ref()
+            .map_or(f64::INFINITY, |a| a.distance)
     }
 }
 
@@ -359,76 +371,25 @@ impl Aligner for BranchBoundAlign {
             }
         }
 
-        let domains: &[bool] = if self.iterative.invert {
-            &[false, true]
-        } else {
-            &[false]
+        let mut space = CubeSpace {
+            method: self,
+            problem: &problem,
+            incumbent,
+            ws,
         };
-        let mut heap = BinaryHeap::new();
-        let mut seq = 0u64;
-        let mut computed = 0usize;
-        for (domain, &inverted) in domains.iter().enumerate() {
-            let cube = Cube::root();
-            let rotation = cube.rotation();
-            rotate(&problem, &rotation, sign(inverted), &mut ws.bounds);
-            self.improve(&problem, rotation, inverted, &mut incumbent, ws)?;
-            computed += 1;
-            if let Some(lb) = self.bound(&problem, &cube, &incumbent, &mut ws.bounds)? {
-                heap.push(Open {
-                    lb,
-                    domain: domain as u8,
-                    depth: 0,
-                    seq,
-                    cube,
-                });
-                seq += 1;
-            }
-        }
-
-        while let Some(&top) = heap.peek() {
-            let distance = incumbent.as_ref().map_or(f64::INFINITY, |a| a.distance);
-            if top.lb.max(0.0).sqrt() >= distance - self.tolerance(distance)
-                || computed >= self.max_cubes
-            {
-                break;
-            }
-            heap.pop();
-            let inverted = top.domain == 1;
-            let mut stopped = false;
-            for child in top.cube.children() {
-                if child.outside_ball() {
-                    continue;
-                }
-                if computed >= self.max_cubes {
-                    stopped = true;
-                    break;
-                }
-                computed += 1;
-                let rotation = child.rotation();
-                rotate(&problem, &rotation, sign(inverted), &mut ws.bounds);
-                let Some(lb) = self.bound(&problem, &child, &incumbent, &mut ws.bounds)? else {
-                    continue;
-                };
-                self.improve(&problem, rotation, inverted, &mut incumbent, ws)?;
-                heap.push(Open {
-                    lb: lb.max(top.lb),
-                    domain: top.domain,
-                    depth: top.depth + 1,
-                    seq,
-                    cube: child,
-                });
-                seq += 1;
-            }
-            if stopped {
-                heap.push(top);
-            }
-        }
+        let outcome = best_first::search(
+            &mut space,
+            |distance| self.tolerance(distance),
+            self.max_cubes,
+        )?;
+        let computed = outcome.computed;
+        let incumbent = space.incumbent;
 
         let mut best =
             incumbent.ok_or_else(|| Error::Degenerate("the search found no alignment".into()))?;
         best.translation = reference.centroid;
         let distance = best.distance;
-        let open = heap.peek().map_or(distance, |top| top.lb.max(0.0).sqrt());
+        let open = outcome.open_bound.map_or(distance, |lb| lb.max(0.0).sqrt());
         let lower = open.min(distance);
         let gap = distance - lower;
         let certified = gap <= self.tolerance(distance);
