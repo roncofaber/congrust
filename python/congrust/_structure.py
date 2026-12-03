@@ -99,8 +99,14 @@ class _Reducible:
         return (type(self), tuple(getattr(self, f.name) for f in fields(self)))
 
 
-@dataclass(frozen=True, eq=False)
-class Structure(_Reducible):
+class _Cached(_Reducible):
+    """Holds the label encoding computed once per structure; a base class so that slots on the dataclass stay possible."""
+
+    __slots__ = ("_codes",)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Structure(_Cached):
     """Atomic positions with optional per-atom labels, weights and an orthorhombic cell.
 
     `positions` is an (n, 3) array in the unit of the caller. `labels` is a length-n sequence of
@@ -115,9 +121,8 @@ class Structure(_Reducible):
     weights: np.ndarray | None = None
     cell: np.ndarray | None = None
 
-    _codes = None
-
     def __post_init__(self):
+        object.__setattr__(self, "_codes", None)
         positions = _positions(self.positions)
         n = len(positions)
         object.__setattr__(self, "positions", _readonly(positions))

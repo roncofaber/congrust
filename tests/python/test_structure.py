@@ -1,4 +1,6 @@
+import copy
 import dataclasses
+import pickle
 import subprocess
 import sys
 
@@ -109,3 +111,16 @@ class TestFromAse:
     def test_unknown_weights_string(self):
         with pytest.raises(congrust.Error):
             congrust.Structure.from_ase(self.atoms(), weights="mass")
+
+
+def test_structure_has_slots_and_round_trips():
+    s = congrust.Structure(POSITIONS, ["a", "b", "a", "b"], cell=[5.0, 5.0, 5.0])
+    assert not hasattr(s, "__dict__")
+    assert [f.name for f in dataclasses.fields(s)] == ["positions", "labels", "weights", "cell"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        s.labels = None
+    for t in (pickle.loads(pickle.dumps(s)), copy.deepcopy(s), dataclasses.replace(s, weights=[1.0] * 4)):
+        assert list(t.labels) == ["a", "b", "a", "b"]
+        assert t._codes[1] == ["a", "b"]
+        assert not t.positions.flags.writeable
+    assert congrust.Structure(POSITIONS)._codes is None

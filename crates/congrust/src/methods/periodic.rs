@@ -82,9 +82,9 @@ pub enum PeriodicMethod {
     BranchBound,
 }
 
-/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within groups, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
+/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within labels, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 ///
-/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per group at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. Allocation failures are reported as [`Error::OutOfMemory`].
+/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. Allocation failures are reported as [`Error::OutOfMemory`].
 ///
 /// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]

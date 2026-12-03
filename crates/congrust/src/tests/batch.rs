@@ -803,7 +803,7 @@ fn integer_labels_of_any_width_and_type_mismatch() {
 }
 
 #[test]
-fn interned_labels_match_expanded_labels() {
+fn label_codes_match_expanded_labels() {
     use crate::Label;
     let points = clusters(1, 9);
     let names: Vec<&str> = (0..N_ATOMS).map(|i| ["B", "A", "C"][(i * i) % 3]).collect();
@@ -815,25 +815,21 @@ fn interned_labels_match_expanded_labels() {
             .collect(),
         vec!["A".into(), "B".into(), "C".into()],
     );
-    let interned = Structure::new(&points)
-        .with_interned_labels(&ids, distinct)
+    let coded = Structure::new(&points)
+        .with_label_codes(&ids, distinct)
         .unwrap();
     let aligner = IterativeAlign::new();
-    let a = aligner.align(&direct, &interned).unwrap();
+    let a = aligner.align(&direct, &coded).unwrap();
     assert_eq!(a.distance(), 0.0);
     assert_eq!(a.permutation().0, Permutation::identity(N_ATOMS).0);
 
     let two: Vec<Label> = vec!["A".into(), "A".into()];
-    assert!(Structure::new(&points)
-        .with_interned_labels(&ids, two)
-        .is_err());
+    assert!(Structure::new(&points).with_label_codes(&ids, two).is_err());
     let few: Vec<Label> = vec!["A".into()];
-    assert!(Structure::new(&points)
-        .with_interned_labels(&ids, few)
-        .is_err());
+    assert!(Structure::new(&points).with_label_codes(&ids, few).is_err());
     let mixed: Vec<Label> = vec!["A".into(), Label::Int(1), "C".into()];
     assert!(Structure::new(&points)
-        .with_interned_labels(&ids, mixed)
+        .with_label_codes(&ids, mixed)
         .is_err());
 }
 

@@ -59,7 +59,7 @@ type BatchArrays<'py> = (
     Option<Lattice>,
 );
 
-/// The labels of a structure as the Python layer sends them: per-atom indices in order of first appearance and the distinct labels.
+/// The labels of a structure as the Python layer sends them: per-atom label codes in order of first appearance and the distinct labels.
 type LabelCodes<'py> = (PyReadonlyArray1<'py, u32>, Bound<'py, PyList>);
 
 /// A structure as the Python layer sends it: positions, labels, weights and the cell rows.
@@ -115,11 +115,11 @@ fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
         ));
     }
     let mut s = Structure::new(chunks);
-    if let Some((ids, distinct)) = labels {
-        let ids = ids
+    if let Some((codes, labels)) = labels {
+        let codes = codes
             .as_slice()
             .map_err(|e| Error::InvalidParameter(e.to_string()))?;
-        let distinct = distinct
+        let labels = labels
             .iter()
             .map(|item| {
                 if item.is_instance_of::<PyString>() {
@@ -130,7 +130,7 @@ fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
                 .map_err(|e| Error::InvalidParameter(e.to_string()))
             })
             .collect::<Result<Vec<Label>, Error>>()?;
-        s = s.with_interned_labels(ids, distinct)?;
+        s = s.with_label_codes(codes, labels)?;
     }
     if let Some(w) = weights {
         s = s.with_weights(

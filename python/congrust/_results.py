@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 
 import numpy as np
 
@@ -59,7 +59,12 @@ def _source(name):
 def _trusted(cls, **values):
     """An instance built from arrays the extension just produced, without validation or copies."""
     obj = object.__new__(cls)
-    _put(obj, **{f.name: f.default for f in fields(cls) if f.name not in values}, **values)
+    for f in fields(cls):
+        if f.name not in values:
+            if f.default is MISSING:
+                raise Error(f"internal error: {cls.__name__} was built without the field {f.name}")
+            values[f.name] = f.default
+    _put(obj, **values)
     return obj
 
 

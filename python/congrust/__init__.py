@@ -490,11 +490,18 @@ def _work(value):
 
 
 def kabsch(reference, target, inverted: bool = False) -> Alignment:
-    """Best rotation for atoms already in matching order; with ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise), and the two orientations are never compared."""
+    """Best rotation for atoms already in matching order.
+
+    With ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise),
+    and the two orientations are never compared.
+    """
     reference, target = as_structure(reference, "reference"), as_structure(target, "target")
     for name, s in (("reference", reference), ("target", target)):
         if s.weights is not None or s.cell is not None:
-            raise Error(f"kabsch fits atoms in matching order without weights or a cell; the {name} carries {'weights' if s.weights is not None else 'a cell'}")
+            extra = "weights" if s.weights is not None else "a cell"
+            raise Error(
+                f"kabsch fits atoms in matching order without weights or a cell; the {name} carries {extra}"
+            )
     reference, target = reference.positions, target.positions
     if reference.shape != target.shape:
         raise Error(
@@ -616,8 +623,9 @@ class MotifSearch:
         """`align` of one motif against each structure of a sequence of any sizes.
 
         Each structure carries its own labels and cell; the cell of a structure smaller than the
-        motif is ignored and the `periodic` field of each result names the periodic side. Results are in input order and do not depend on `threads`; the first
-        failing structure raises `Error` naming its index.
+        motif is ignored and the `periodic` field of each result names the periodic side. Results are in
+        input order and do not depend on `threads`; the first failing structure raises `Error`
+        naming its index.
         """
         raw = self._core.align_many(
             _pack(motif, "motif"), _pack_many(structures, "structures"), _threads(threads)

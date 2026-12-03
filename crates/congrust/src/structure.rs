@@ -90,7 +90,7 @@ fn check_label_kinds(distinct: &[Label]) -> Result<()> {
 
 /// Atom positions with optional labels, weights and a periodic cell.
 ///
-/// Atoms pair only within equal labels, and the atom order may differ between two structures. Labels are interned when they are set and compared exactly.
+/// Atoms pair only within equal labels, and the atom order may differ between two structures. Labels are encoded as integer codes when they are set and compared exactly.
 #[derive(Debug, Clone)]
 pub struct Structure<'a> {
     positions: &'a [Point],
@@ -141,27 +141,27 @@ impl<'a> Structure<'a> {
         Ok(self)
     }
 
-    /// Labels given as per-atom indices into a list of distinct labels, which spares a caller that already holds them the hashing of `with_labels`. The result is the same as `with_labels` of the expanded labels: an index must be below `distinct.len()` and the labels in `distinct` that the atoms use must be different from each other.
-    pub fn with_interned_labels(mut self, ids: &[u32], distinct: Vec<Label>) -> Result<Self> {
-        if ids.len() != self.positions.len() {
+    /// Sets the labels from a table of distinct `labels` and one index (`codes`) per atom, like the codes and categories of `numpy.unique(..., return_inverse=True)` or a pandas `Categorical`. It spares a caller that already holds the encoding, such as one encoding a large batch once, the hashing of `with_labels`, and gives the same result as `with_labels` of the expanded labels. It returns an error if `codes` does not have one entry per atom, a code is not below `labels.len()`, the labels the atoms use repeat or mix str and int.
+    pub fn with_label_codes(mut self, codes: &[u32], labels: Vec<Label>) -> Result<Self> {
+        if codes.len() != self.positions.len() {
             return Err(Error::ShapeMismatch {
                 expected: self.positions.len(),
-                found: ids.len(),
+                found: codes.len(),
             });
         }
-        let mut remap = vec![u32::MAX; distinct.len()];
+        let mut remap = vec![u32::MAX; labels.len()];
         let mut used: Vec<Label> = Vec::new();
-        let mut out = Vec::with_capacity(ids.len());
-        for &id in ids {
-            let Some(slot) = remap.get_mut(id as usize) else {
+        let mut out = Vec::with_capacity(codes.len());
+        for &code in codes {
+            let Some(slot) = remap.get_mut(code as usize) else {
                 return Err(Error::InvalidParameter(format!(
-                    "label index {id} is out of range for {} distinct labels",
-                    distinct.len()
+                    "label index {code} is out of range for {} distinct labels",
+                    labels.len()
                 )));
             };
             if *slot == u32::MAX {
                 *slot = used.len() as u32;
-                used.push(distinct[id as usize].clone());
+                used.push(labels[code as usize].clone());
             }
             out.push(*slot);
         }
