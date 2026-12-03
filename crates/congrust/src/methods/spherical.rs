@@ -45,34 +45,16 @@ pub(super) fn check_lmax(lmax: usize) -> Result<()> {
 #[derive(Debug, Clone)]
 pub struct SphericalAlign {
     groups: Groups,
-    scale: f64,
-    lmax: usize,
-    invert: bool,
-    n_peaks: usize,
-    n_refine_peaks: usize,
-    max_iter: usize,
-    strict: bool,
-    #[cfg(test)]
-    no_peaks: bool,
+    settings: SearchSettings,
     grid: Arc<Grid>,
 }
 
 impl SphericalAlign {
     /// `scale` is the absolute Gaussian width sigma in the coordinates' length units, so the overlap kernel is `exp(-|a-b|^2 / (4 scale^2))`; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid, which costs memory growing as `lmax^4`.
     pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<SphericalAlign> {
-        check_scale(scale)?;
-        check_lmax(lmax)?;
         Ok(SphericalAlign {
             groups,
-            scale,
-            lmax,
-            invert: true,
-            n_peaks: 10,
-            n_refine_peaks: 1,
-            max_iter: 50,
-            strict: false,
-            #[cfg(test)]
-            no_peaks: false,
+            settings: SearchSettings::new(scale, lmax)?,
             grid: Arc::new(Grid::new(lmax)),
         })
     }
@@ -81,104 +63,73 @@ impl SphericalAlign {
     pub fn with_groups(&self, groups: Groups) -> SphericalAlign {
         SphericalAlign {
             groups,
-            scale: self.scale,
-            lmax: self.lmax,
-            invert: self.invert,
-            n_peaks: self.n_peaks,
-            n_refine_peaks: self.n_refine_peaks,
-            max_iter: self.max_iter,
-            strict: self.strict,
-            #[cfg(test)]
-            no_peaks: self.no_peaks,
-            grid: Arc::clone(&self.grid),
+            ..self.clone()
         }
     }
 
     /// Checks the settings that relate to each other; the builder methods accept them in any order, and alignment calls this first.
     pub fn validate(&self) -> Result<()> {
-        self.search_settings().validate()
-    }
-
-    fn search_settings(&self) -> SearchSettings {
-        SearchSettings {
-            scale: self.scale,
-            lmax: self.lmax,
-            invert: self.invert,
-            n_peaks: self.n_peaks,
-            n_refine_peaks: self.n_refine_peaks,
-            max_iter: self.max_iter,
-            strict: self.strict,
-            #[cfg(test)]
-            no_peaks: self.no_peaks,
-        }
+        self.settings.validate()
     }
 
     /// With `strict`, a grid with no peaks is an `Error::Degenerate` instead of an identity start tagged `Source::Fallback`.
     pub fn with_strict(mut self, strict: bool) -> Self {
-        self.strict = strict;
+        self.settings.strict = strict;
         self
     }
 
     #[cfg(test)]
     fn without_peaks(mut self) -> Self {
-        self.no_peaks = true;
+        self.settings.no_peaks = true;
         self
     }
 
     pub fn with_invert(mut self, invert: bool) -> Self {
-        self.invert = invert;
+        self.settings.invert = invert;
         self
     }
 
     pub fn with_n_peaks(mut self, n_peaks: usize) -> Result<Self> {
-        if n_peaks == 0 {
-            return Err(Error::InvalidParameter("n_peaks must be at least 1".into()));
-        }
-        self.n_peaks = n_peaks;
+        self.settings = self.settings.with_n_peaks(n_peaks)?;
         Ok(self)
     }
 
     pub fn with_n_refine_peaks(mut self, n_refine_peaks: usize) -> Self {
-        self.n_refine_peaks = n_refine_peaks;
+        self.settings.n_refine_peaks = n_refine_peaks;
         self
     }
 
     pub fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
-        if max_iter == 0 {
-            return Err(Error::InvalidParameter(
-                "max_iter must be at least 1".into(),
-            ));
-        }
-        self.max_iter = max_iter;
+        self.settings = self.settings.with_max_iter(max_iter)?;
         Ok(self)
     }
 
     pub fn scale(&self) -> f64 {
-        self.scale
+        self.settings.scale
     }
 
     pub fn lmax(&self) -> usize {
-        self.lmax
+        self.settings.lmax
     }
 
     pub fn invert(&self) -> bool {
-        self.invert
+        self.settings.invert
     }
 
     pub fn n_peaks(&self) -> usize {
-        self.n_peaks
+        self.settings.n_peaks
     }
 
     pub fn n_refine_peaks(&self) -> usize {
-        self.n_refine_peaks
+        self.settings.n_refine_peaks
     }
 
     pub fn max_iter(&self) -> usize {
-        self.max_iter
+        self.settings.max_iter
     }
 
     pub fn strict(&self) -> bool {
-        self.strict
+        self.settings.strict
     }
 }
 
@@ -284,6 +235,40 @@ pub(super) struct SearchSettings {
 }
 
 impl SearchSettings {
+    pub(super) fn new(scale: f64, lmax: usize) -> Result<SearchSettings> {
+        check_scale(scale)?;
+        check_lmax(lmax)?;
+        Ok(SearchSettings {
+            scale,
+            lmax,
+            invert: true,
+            n_peaks: 10,
+            n_refine_peaks: 1,
+            max_iter: 50,
+            strict: false,
+            #[cfg(test)]
+            no_peaks: false,
+        })
+    }
+
+    pub(super) fn with_n_peaks(mut self, n_peaks: usize) -> Result<Self> {
+        if n_peaks == 0 {
+            return Err(Error::InvalidParameter("n_peaks must be at least 1".into()));
+        }
+        self.n_peaks = n_peaks;
+        Ok(self)
+    }
+
+    pub(super) fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
+        if max_iter == 0 {
+            return Err(Error::InvalidParameter(
+                "max_iter must be at least 1".into(),
+            ));
+        }
+        self.max_iter = max_iter;
+        Ok(self)
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.n_refine_peaks > self.n_peaks {
             return Err(Error::InvalidParameter(format!(
@@ -441,7 +426,7 @@ impl Aligner for SphericalAlign {
         check_finite(structure)?;
         let (centred, centroid) = centered(structure);
         check_magnitude(&centred, &centroid)?;
-        let harmonics = Harmonics::new(&centred, self.lmax);
+        let harmonics = Harmonics::new(&centred, self.settings.lmax);
         Ok(SphericalPrepared {
             centred,
             centroid,
@@ -452,9 +437,9 @@ impl Aligner for SphericalAlign {
     fn workspace(&self) -> SphericalWorkspace {
         SphericalWorkspace {
             grid_size: self.grid.size(),
-            lmax: self.lmax,
+            lmax: self.settings.lmax,
             scratch: OverlapScratch::default(),
-            search: SearchWorkspace::new(&self.grid, self.lmax),
+            search: SearchWorkspace::new(&self.grid, self.settings.lmax),
         }
     }
 
@@ -473,14 +458,16 @@ impl Aligner for SphericalAlign {
                     found: prepared.centred.len(),
                 });
             }
-            if prepared.harmonics.lmax != self.lmax || prepared.harmonics.radii.len() != n_atoms {
+            if prepared.harmonics.lmax != self.settings.lmax
+                || prepared.harmonics.radii.len() != n_atoms
+            {
                 return Err(Error::InvalidParameter(format!(
                     "structure was prepared with lmax {}, this aligner uses {}",
-                    prepared.harmonics.lmax, self.lmax
+                    prepared.harmonics.lmax, self.settings.lmax
                 )));
             }
         }
-        if ws.grid_size != self.grid.size() || ws.lmax != self.lmax {
+        if ws.grid_size != self.grid.size() || ws.lmax != self.settings.lmax {
             return Err(Error::InvalidParameter(
                 "workspace was created by a different aligner".into(),
             ));
@@ -490,12 +477,12 @@ impl Aligner for SphericalAlign {
             &reference.harmonics,
             &target.harmonics,
             &self.groups,
-            self.scale,
+            self.settings.scale,
             &mut ws.search.coefficients,
             &mut ws.scratch,
         );
         let mut best = search(
-            &self.search_settings(),
+            &self.settings,
             &self.grid,
             &self.groups,
             &reference.centred,

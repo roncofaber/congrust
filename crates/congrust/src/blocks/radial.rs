@@ -11,6 +11,14 @@ pub const DEFAULT_POINTS_PER_SIGMA: usize = 6;
 const TAIL_SIGMAS: f64 = 7.0;
 const EXPONENT_CUTOFF: f64 = 42.0;
 
+/// The largest distance of a centred structure's atoms from the origin.
+pub fn radius(centred: &[Point]) -> f64 {
+    centred
+        .iter()
+        .map(|p| p[0].hypot(p[1]).hypot(p[2]))
+        .fold(0.0_f64, f64::max)
+}
+
 /// Number of panels of width `scale` that cover a structure of radius `radius`, saturating for absurd ratios.
 pub fn panel_count(radius: f64, scale: f64) -> usize {
     (((radius + TAIL_SIGMAS * scale) / scale).ceil() as usize).max(1)
@@ -95,7 +103,7 @@ impl Projection {
         let p = rule.nodes.len();
         let (xs, ws) = (&rule.nodes, &rule.weights);
         let harmonics = Harmonics::new(centred, lmax);
-        let radius = harmonics.radii.iter().fold(0.0_f64, |m, &r| m.max(r));
+        let radius = radius(centred);
         let panels = panel_count(radius, scale);
         let nodes = panels * p;
         let width = (lmax + 1) * (lmax + 1);

@@ -3,7 +3,7 @@ use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::radial::{self, panel_count, Projection, Rule};
 use crate::blocks::so3::Grid;
-use crate::methods::spherical::{check_lmax, check_scale, search, SearchSettings, SearchWorkspace};
+use crate::methods::spherical::{search, SearchSettings, SearchWorkspace};
 use crate::{Alignment, Error, Point, Result};
 use std::sync::Arc;
 
@@ -12,18 +12,12 @@ const MAX_PROJECTION_BYTES: f64 = 1073741824.0;
 
 /// Global alignment as in `SphericalAlign`, with the overlap coefficients computed from a radial projection of each structure instead of from every atom pair.
 ///
-/// The work per pair is independent of the atom count, so it pays off for large clusters and batches, at the price of a projection per structure that is kept for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
+/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms, so the saving is largest for large clusters and batches, at the price of a projection per structure that is kept for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
 #[derive(Debug, Clone)]
 pub struct HarmonicAlign {
     groups: Groups,
-    scale: f64,
-    lmax: usize,
+    settings: SearchSettings,
     points_per_sigma: usize,
-    invert: bool,
-    n_peaks: usize,
-    n_refine_peaks: usize,
-    max_iter: usize,
-    strict: bool,
     rule: Arc<Rule>,
     grid: Arc<Grid>,
 }
@@ -31,19 +25,12 @@ pub struct HarmonicAlign {
 impl HarmonicAlign {
     /// `scale`, `lmax` and the search settings mean what they do in `SphericalAlign`; `points_per_sigma` starts at `DEFAULT_POINTS_PER_SIGMA`.
     pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<HarmonicAlign> {
-        check_scale(scale)?;
-        check_lmax(lmax)?;
+        let settings = SearchSettings::new(scale, lmax)?;
         let points = radial::DEFAULT_POINTS_PER_SIGMA;
         Ok(HarmonicAlign {
             groups,
-            scale,
-            lmax,
+            settings,
             points_per_sigma: points,
-            invert: true,
-            n_peaks: 10,
-            n_refine_peaks: 1,
-            max_iter: 50,
-            strict: false,
             rule: Arc::new(Rule::new(points)),
             grid: Arc::new(Grid::new(lmax)),
         })
@@ -59,24 +46,10 @@ impl HarmonicAlign {
 
     /// Checks the settings that relate to each other; alignment calls this first.
     pub fn validate(&self) -> Result<()> {
-        self.search_settings().validate()
+        self.settings.validate()
     }
 
-    fn search_settings(&self) -> SearchSettings {
-        SearchSettings {
-            scale: self.scale,
-            lmax: self.lmax,
-            invert: self.invert,
-            n_peaks: self.n_peaks,
-            n_refine_peaks: self.n_refine_peaks,
-            max_iter: self.max_iter,
-            strict: self.strict,
-            #[cfg(test)]
-            no_peaks: false,
-        }
-    }
-
-    /// Gauss-Legendre points per radial panel of width `scale`, from 1 to 64; more is slower and, past the default, no more accurate in practice.
+    /// Gauss-Legendre points per radial panel of width `scale`, from 1 to 64.
     pub fn with_points_per_sigma(mut self, points: usize) -> Result<Self> {
         if !(1..=MAX_POINTS_PER_SIGMA).contains(&points) {
             return Err(Error::InvalidParameter(format!(
@@ -90,44 +63,36 @@ impl HarmonicAlign {
 
     /// With `strict`, a grid with no peaks is an `Error::Degenerate` instead of an identity start tagged `Source::Fallback`.
     pub fn with_strict(mut self, strict: bool) -> Self {
-        self.strict = strict;
+        self.settings.strict = strict;
         self
     }
 
     pub fn with_invert(mut self, invert: bool) -> Self {
-        self.invert = invert;
+        self.settings.invert = invert;
         self
     }
 
     pub fn with_n_peaks(mut self, n_peaks: usize) -> Result<Self> {
-        if n_peaks == 0 {
-            return Err(Error::InvalidParameter("n_peaks must be at least 1".into()));
-        }
-        self.n_peaks = n_peaks;
+        self.settings = self.settings.with_n_peaks(n_peaks)?;
         Ok(self)
     }
 
     pub fn with_n_refine_peaks(mut self, n_refine_peaks: usize) -> Self {
-        self.n_refine_peaks = n_refine_peaks;
+        self.settings.n_refine_peaks = n_refine_peaks;
         self
     }
 
     pub fn with_max_iter(mut self, max_iter: usize) -> Result<Self> {
-        if max_iter == 0 {
-            return Err(Error::InvalidParameter(
-                "max_iter must be at least 1".into(),
-            ));
-        }
-        self.max_iter = max_iter;
+        self.settings = self.settings.with_max_iter(max_iter)?;
         Ok(self)
     }
 
     pub fn scale(&self) -> f64 {
-        self.scale
+        self.settings.scale
     }
 
     pub fn lmax(&self) -> usize {
-        self.lmax
+        self.settings.lmax
     }
 
     pub fn points_per_sigma(&self) -> usize {
@@ -135,23 +100,23 @@ impl HarmonicAlign {
     }
 
     pub fn invert(&self) -> bool {
-        self.invert
+        self.settings.invert
     }
 
     pub fn n_peaks(&self) -> usize {
-        self.n_peaks
+        self.settings.n_peaks
     }
 
     pub fn n_refine_peaks(&self) -> usize {
-        self.n_refine_peaks
+        self.settings.n_refine_peaks
     }
 
     pub fn max_iter(&self) -> usize {
-        self.max_iter
+        self.settings.max_iter
     }
 
     pub fn strict(&self) -> bool {
-        self.strict
+        self.settings.strict
     }
 }
 
@@ -192,23 +157,25 @@ impl Aligner for HarmonicAlign {
         check_finite(structure)?;
         let (centred, centroid) = centered(structure);
         check_magnitude(&centred, &centroid)?;
-        let radius = centred
-            .iter()
-            .map(|p| p[0].hypot(p[1]).hypot(p[2]))
-            .fold(0.0_f64, f64::max);
-        let panels = panel_count(radius, self.scale);
-        let width = ((self.lmax + 1) * (self.lmax + 1)) as f64;
+        let radius = radial::radius(&centred);
+        let panels = panel_count(radius, self.settings.scale);
+        let width = ((self.settings.lmax + 1) * (self.settings.lmax + 1)) as f64;
         let n_groups = self.groups.iter().count() as f64;
         let bytes = n_groups * panels as f64 * self.points_per_sigma as f64 * width * 16.0;
         if bytes > MAX_PROJECTION_BYTES {
             return Err(Error::InvalidParameter(format!(
-                "a structure of radius {radius:.6e} is {panels} panels wide at scale {}, and its radial projection would need {:.1} GiB (limit 1 GiB); use a larger scale or drop the far outlier",
-                self.scale,
+                "a structure of radius {radius:.6e} is {panels} panels wide at scale {}, and its radial projection would need {:.2} GiB (limit 1 GiB); use a larger scale or drop the far outlier",
+                self.settings.scale,
                 bytes / MAX_PROJECTION_BYTES,
             )));
         }
-        let projection =
-            Projection::with_rule(&centred, &self.groups, self.scale, self.lmax, &self.rule);
+        let projection = Projection::with_rule(
+            &centred,
+            &self.groups,
+            self.settings.scale,
+            self.settings.lmax,
+            &self.rule,
+        );
         Ok(HarmonicPrepared {
             centred,
             centroid,
@@ -220,8 +187,8 @@ impl Aligner for HarmonicAlign {
     fn workspace(&self) -> HarmonicWorkspace {
         HarmonicWorkspace {
             grid_size: self.grid.size(),
-            lmax: self.lmax,
-            search: SearchWorkspace::new(&self.grid, self.lmax),
+            lmax: self.settings.lmax,
+            search: SearchWorkspace::new(&self.grid, self.settings.lmax),
         }
     }
 
@@ -241,9 +208,9 @@ impl Aligner for HarmonicAlign {
                 });
             }
             let p = &prepared.projection;
-            if p.lmax() != self.lmax
+            if p.lmax() != self.settings.lmax
                 || p.points_per_sigma() != self.points_per_sigma
-                || p.scale() != self.scale
+                || p.scale() != self.settings.scale
                 || prepared.groups != self.groups
             {
                 return Err(Error::InvalidParameter(
@@ -251,7 +218,7 @@ impl Aligner for HarmonicAlign {
                 ));
             }
         }
-        if ws.grid_size != self.grid.size() || ws.lmax != self.lmax {
+        if ws.grid_size != self.grid.size() || ws.lmax != self.settings.lmax {
             return Err(Error::InvalidParameter(
                 "workspace was created by a different aligner".into(),
             ));
@@ -262,7 +229,7 @@ impl Aligner for HarmonicAlign {
             &mut ws.search.coefficients,
         );
         let mut best = search(
-            &self.search_settings(),
+            &self.settings,
             &self.grid,
             &self.groups,
             &reference.centred,

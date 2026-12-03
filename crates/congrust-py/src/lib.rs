@@ -385,6 +385,35 @@ macro_rules! method_api {
     };
 }
 
+/// The method for `n_atoms` atoms: `base` itself when it has explicit groups, otherwise a copy over one group, cached per atom count.
+fn cached_with_groups<T>(
+    explicit: bool,
+    base: &Arc<T>,
+    cache: &Mutex<HashMap<usize, Arc<T>>>,
+    n_atoms: usize,
+    with_groups: fn(&T, Groups) -> T,
+) -> PyResult<Arc<T>> {
+    if explicit {
+        return Ok(Arc::clone(base));
+    }
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let found = cache
+        .entry(n_atoms)
+        .or_insert_with(|| Arc::new(with_groups(base, Groups::single(n_atoms))));
+    Ok(Arc::clone(found))
+}
+
+fn adopt_groups(partition: Option<&[Vec<u32>]>, n_atoms: usize) -> PyResult<Groups> {
+    match partition {
+        Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error),
+        None => Ok(Groups::single(n_atoms)),
+    }
+}
+
+fn explicit_partition(groups: &Groups) -> Vec<Vec<u32>> {
+    groups.iter().map(<[u32]>::to_vec).collect()
+}
+
 #[pyclass(frozen, module = "congrust._core")]
 struct Spherical {
     #[pyo3(get)]
@@ -439,14 +468,13 @@ fn build_spherical(settings: SphericalSettings) -> Result<SphericalAlign, Error>
 
 impl Spherical {
     fn method(&self, n_atoms: usize) -> PyResult<Arc<SphericalAlign>> {
-        if self.groups.is_some() {
-            return Ok(Arc::clone(&self.base));
-        }
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let found = cache
-            .entry(n_atoms)
-            .or_insert_with(|| Arc::new(self.base.with_groups(Groups::single(n_atoms))));
-        Ok(Arc::clone(found))
+        cached_with_groups(
+            self.groups.is_some(),
+            &self.base,
+            &self.cache,
+            n_atoms,
+            SphericalAlign::with_groups,
+        )
     }
 }
 
@@ -553,14 +581,13 @@ fn build_harmonic(settings: HarmonicSettings) -> Result<HarmonicAlign, Error> {
 
 impl Harmonic {
     fn method(&self, n_atoms: usize) -> PyResult<Arc<HarmonicAlign>> {
-        if self.groups.is_some() {
-            return Ok(Arc::clone(&self.base));
-        }
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let found = cache
-            .entry(n_atoms)
-            .or_insert_with(|| Arc::new(self.base.with_groups(Groups::single(n_atoms))));
-        Ok(Arc::clone(found))
+        cached_with_groups(
+            self.groups.is_some(),
+            &self.base,
+            &self.cache,
+            n_atoms,
+            HarmonicAlign::with_groups,
+        )
     }
 }
 
@@ -849,14 +876,9 @@ impl Member {
     fn explicit_groups(&self) -> Option<Vec<Vec<u32>>> {
         match self {
             Member::Iterative { groups, .. } => groups.clone(),
-            Member::Spherical(base, true) => {
-                Some(base.groups().iter().map(<[u32]>::to_vec).collect())
-            }
-            Member::Spherical(..) => None,
-            Member::Harmonic(base, true) => {
-                Some(base.groups().iter().map(<[u32]>::to_vec).collect())
-            }
-            Member::Harmonic(..) => None,
+            Member::Spherical(base, true) => Some(explicit_partition(base.groups())),
+            Member::Harmonic(base, true) => Some(explicit_partition(base.groups())),
+            Member::Spherical(..) | Member::Harmonic(..) => None,
             Member::Frame(s) => s.groups.clone(),
             Member::BranchBound(s) => s.groups.clone(),
         }
@@ -878,17 +900,11 @@ impl Member {
             )?),
             Member::Spherical(base, true) => AnyAligner::Spherical((**base).clone()),
             Member::Spherical(base, false) => {
-                AnyAligner::Spherical(base.with_groups(match partition {
-                    Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error)?,
-                    None => Groups::single(n_atoms),
-                }))
+                AnyAligner::Spherical(base.with_groups(adopt_groups(partition, n_atoms)?))
             }
             Member::Harmonic(base, true) => AnyAligner::Harmonic((**base).clone()),
             Member::Harmonic(base, false) => {
-                AnyAligner::Harmonic(base.with_groups(match partition {
-                    Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error)?,
-                    None => Groups::single(n_atoms),
-                }))
+                AnyAligner::Harmonic(base.with_groups(adopt_groups(partition, n_atoms)?))
             }
             Member::Frame(s) => {
                 let mut s = s.clone();

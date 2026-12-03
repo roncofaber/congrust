@@ -429,10 +429,12 @@ class SphericalAlign(_Method):
 class HarmonicAlign(_Method):
     """`SphericalAlign` with the overlap coefficients computed from a radial projection of each structure.
 
-    It gives the same alignments as `SphericalAlign` (distances agree to about 1e-6; the
-    overlap coefficients to 1e-8 relative), with the cost per pair independent of the atom
-    count, so prefer it for large clusters or many pairs; for small clusters `SphericalAlign`
-    needs no projection and is the simpler choice. Each structure is projected once and the
+    At the default `points_per_sigma` the overlap coefficients agree with `SphericalAlign`'s
+    to 1e-8 relative and distances to about 1e-6; near-tied grid peaks may resolve
+    differently, and a smaller `points_per_sigma` (5 or fewer) breaks that accuracy. The
+    coefficients of a pair cost the same for any atom count, but the refinement of the
+    starts still grows with the atoms, so prefer it for large clusters or many pairs; for
+    small clusters `SphericalAlign` needs no projection and is the simpler choice. Each structure is projected once and the
     projection is reused across a batch, which costs `n_groups * nodes * (lmax + 1)**2`
     complex numbers (16 bytes each) per structure, where `nodes` is `points_per_sigma`
     times (structure radius / `scale` + 7). A structure whose projection would exceed 1 GiB

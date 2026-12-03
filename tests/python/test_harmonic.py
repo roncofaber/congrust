@@ -78,10 +78,9 @@ def test_settings_pickle_and_copy():
         {"max_iter": 0},
     ],
 )
-def test_bad_settings_raise_value_error(kw, rng):
-    reference = random_cluster(rng, 5)
+def test_bad_settings_raise_value_error(kw):
     with pytest.raises(ValueError):
-        congrust.HarmonicAlign(**{"lmax": 6, **kw}).align(reference, reference)
+        congrust.HarmonicAlign(**{"lmax": 6, **kw})
 
 
 def test_far_outlier_raises_instead_of_allocating(rng):
