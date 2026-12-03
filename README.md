@@ -27,6 +27,8 @@ print(result.distance)        # ~0 for a rotated, shuffled copy
 aligned = result.apply(target)  # target moved onto reference
 ```
 
+Matching can be restricted to groups of atoms, for example by element: `congrust.IterativeAlign(groups=congrust.groups_from_labels(symbols))`. The groups are index groups that apply to both structures, so atom `i` of the reference and of the target must be in the same group.
+
 `congrust.SphericalAlign(scale=0.8, lmax=10)` has the same interface and finds the rotation by an FFT over the rotation group instead of principal-axis starts. `congrust.FrameAlign()` builds candidate rotations from local atomic frames, and `congrust.BestOf([congrust.SphericalAlign(), congrust.FrameAlign()])` keeps the lowest distance of several methods.
 
 `distance` is the square root of the summed squared coordinate differences; the RMSD is `distance / sqrt(n_atoms)`. Batch calls (`one_to_many`, `many_to_many`, `all_pairs`) take a `threads` argument and give the same results for any thread count.

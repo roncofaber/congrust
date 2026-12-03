@@ -69,6 +69,17 @@ def test_missing_atom_inserted_anywhere(rng):
         assert index in result.unmatched
 
 
+def test_matched_positions_rejects_bad_cell(rng):
+    centre = np.array([0.3, 12.3, 0.2])
+    placed, symbols = plant(rng, centre)
+    points = placed % np.diag(CELL)
+    result = congrust.MotifSearch().align(MOTIF, points, SYMBOLS, symbols, cell=CELL)
+    assert result.images is not None
+    for bad in (np.zeros((3, 3)), np.array([np.nan, 10.0, 10.0])):
+        with pytest.raises(ValueError):
+            result.matched_positions(points, cell=bad)
+
+
 def test_periodic_straddling_boundary_and_swap(rng):
     centre = np.array([0.3, 12.3, 0.2])
     placed, symbols = plant(rng, centre)

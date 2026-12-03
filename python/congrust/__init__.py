@@ -55,28 +55,48 @@ def _points(x, name, *, ndim=2):
 
 
 def _threads(threads):
-    if threads is None:
-        return None
-    try:
-        n = operator.index(threads)
-    except TypeError:
-        raise ValueError(f"threads must be an integer or None, got {threads!r}") from None
-    if n < 1:
-        raise ValueError(f"threads must be at least 1, got {n}")
-    return n
+    return None if threads is None else _count(threads, "threads", 1)
 
 
 def _groups(groups):
     if groups is None:
         return None
+    if isinstance(groups, (str, bytes)):
+        raise ValueError("groups must be a sequence of index sequences, not a string")
+    try:
+        members_list = list(groups)
+    except TypeError:
+        raise ValueError(f"groups must be a sequence of index sequences, got {groups!r}") from None
+    if not members_list:
+        raise ValueError("groups must not be empty")
     out = []
-    for g, members in enumerate(groups):
-        a = np.asarray(members)
+    for g, members in enumerate(members_list):
+        try:
+            a = np.asarray(members)
+        except (TypeError, ValueError):
+            raise ValueError(f"group {g} must be a 1-D sequence of integer indices") from None
         if a.ndim != 1 or (a.size and a.dtype.kind not in "iu"):
             raise ValueError(f"group {g} must be a 1-D sequence of integer indices")
-        if a.size and (a.min() < 0 or a.max() > np.iinfo(np.uint32).max):
+        if a.size == 0:
+            raise ValueError(f"group {g} is empty")
+        if a.min() < 0 or a.max() > np.iinfo(np.uint32).max:
             raise ValueError(f"group {g} contains an index out of range")
         out.append(a.astype(np.int64).tolist())
+    n = sum(len(g) for g in out)
+    seen = np.zeros(n, dtype=bool)
+    for members in out:
+        for i in members:
+            if i >= n:
+                raise ValueError(
+                    f"groups must contain each index 0 to {n - 1} exactly once; "
+                    f"index {i} is out of range"
+                )
+            if seen[i]:
+                raise ValueError(
+                    f"groups must contain each index 0 to {n - 1} exactly once; "
+                    f"index {i} appears twice"
+                )
+            seen[i] = True
     return out
 
 
@@ -270,6 +290,8 @@ class _Method:
 
 
 def _count(value, name, minimum):
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
     try:
         n = operator.index(value)
     except TypeError:
@@ -284,21 +306,32 @@ def _count(value, name, minimum):
 class IterativeAlign(_Method):
     """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
 
-    ``groups`` is a list of index sequences; atoms are only matched within a group. With
-    ``None`` all atoms form one group sized to each input.
+    `groups` is a list of index sequences; atoms are only matched within a group. The same
+    index groups apply to both structures, so each group names the same atoms (for example
+    one element) in the reference and in the target. They must contain each index
+    `0..n-1` exactly once. With `None` all atoms form one group sized to each input.
+    `invert` also tries mirror images; `max_iter` is the maximum number of rounds of
+    alternating assignment and rotation fits per start. Settings are fixed at construction.
     """
 
-    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 max_iter: int = 50):
-        self.groups = _groups(groups)
-        self.invert = bool(invert)
-        self.max_iter = _count(max_iter, "max_iter", 1)
+    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
+                 invert: bool = True, max_iter: int = 50):
+        self._groups = _groups(groups)
+        self._invert = bool(invert)
+        self._max_iter = _count(max_iter, "max_iter", 1)
+
+    def __reduce__(self):
+        return (IterativeAlign, (self.groups, self.invert, self.max_iter))
+
+    groups = property(lambda self: self._groups)
+    invert = property(lambda self: self._invert)
+    max_iter = property(lambda self: self._max_iter)
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms,)
         tail = () if threads is None and distances_only is None else (threads, distances_only)
         return getattr(_core, name)(
-            *arrays, *extra, self.groups, self.invert, self.max_iter, *tail
+            *arrays, *extra, self._groups, self._invert, self._max_iter, *tail
         )
 
 
@@ -321,15 +354,11 @@ class SphericalAlign(_Method):
     """
 
     def __init__(self, scale: float = 0.8, lmax: int = 10,
-                 groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
+                 groups: Sequence[Sequence[int] | np.ndarray] | None = None,
+                 invert: bool = True, n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
                  strict: bool = False):
-        try:
-            scale = float(scale)
-        except (TypeError, ValueError):
-            raise ValueError(f"scale must be a number, got {scale!r}") from None
         self._core = _core.Spherical(
-            scale, _count(lmax, "lmax", 0), _groups(groups), bool(invert),
+            _real(scale, "scale"), _count(lmax, "lmax", 0), _groups(groups), bool(invert),
             _count(n_peaks, "n_peaks", 1),
             _count(n_refine_peaks, "n_refine_peaks", 0), _count(max_iter, "max_iter", 1),
             bool(strict),
@@ -381,19 +410,17 @@ class FrameAlign(_Method):
 
     The method falls back to principal-axis starts, reported as source `fallback`, only when
     no frame can be built: the reference has fewer than two atoms away from its centroid, or
-    all its frame pairs are collinear with it. With `strict=True` that raises `ValueError`
-    instead.
+    all its frame pairs are collinear with it, or the target has no usable atom pair in the
+    matching groups. With `strict=True` that raises `ValueError` instead. Atoms within 1e-8
+    length units of a centre are not used for frames; coordinates are expected in units like
+    Angstrom, and much smaller units (metres) make the frame methods fall back.
     """
 
-    def __init__(self, groups: Sequence[Sequence[int]] | None = None, invert: bool = True,
-                 k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
+    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
+                 invert: bool = True, k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
                  max_iter: int = 50, strict: bool = False):
-        try:
-            cutoff_factor = float(cutoff_factor)
-        except (TypeError, ValueError):
-            raise ValueError(f"cutoff_factor must be a number, got {cutoff_factor!r}") from None
         self._core = _core.Frame(
-            _groups(groups), _count(k_ref, "k_ref", 2), cutoff_factor,
+            _groups(groups), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
             _count(n_frames, "n_frames", 1), bool(invert), _count(max_iter, "max_iter", 1),
             bool(strict),
         )
@@ -476,7 +503,10 @@ def kabsch(reference, target, inverted: bool = False) -> Alignment:
 
 def linear_assignment(cost):
     """Minimum-cost assignment, returning ``(rows, cols)`` like scipy's ``linear_sum_assignment``."""
-    cost = np.ascontiguousarray(cost, dtype=np.float64)
+    try:
+        cost = np.ascontiguousarray(cost, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"cost must be a numeric array: {e}") from None
     if cost.ndim != 2:
         raise ValueError(f"cost must be 2-D, got shape {cost.shape}")
     if not np.isfinite(cost).all():
@@ -494,9 +524,11 @@ def linear_assignment(cost):
 
 
 def _real(value, name):
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{name} must be a number, got {value!r}") from None
 
 
@@ -511,7 +543,9 @@ def _cell(cell):
         a = np.diag(a)
     if a.shape != (3, 3):
         raise ValueError(f"cell must have shape (3, 3) or (3,), got {a.shape}")
-    return a.tolist()
+    lattice = a.tolist()
+    _core.check_cell(lattice)
+    return lattice
 
 
 def _labels(symbols, n, name):
@@ -632,7 +666,9 @@ class MotifSearch:
     that atom are matched to frames around each centre within `cutoff_factor` times the largest
     distance of a motif atom from it (at least 1), the best `n_frames` are refined by rectangular
     assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
-    `find_all` refines the best `n_per_centre` distinct candidates of each centre. If no
+    `find_all` refines the best `n_per_centre` distinct candidates of each centre. Atoms within
+    1e-8 length units of a centre are not used for frames; coordinates are expected in units
+    like Angstrom, and much smaller units (metres) make the method fall back. If no
     centre yields a candidate the method falls back to principal-axis starts reported as source
     `fallback`, or with `strict=True` raises `ValueError`.
 
@@ -887,8 +923,11 @@ class CommonSearch:
     returned with `exact_completed=False`, or with `strict=True` `ValueError` is raised.
     `invert` also tries mirror images.
 
-    The smaller structure is the reference; equal sizes without a cell are searched with both roles
-    and the better result kept, so the order of the arguments does not matter. A `cell` is a (3, 3)
+    The smaller structure is the reference; equal sizes without a cell are searched with both roles,
+    each with its own `max_expansions` budget so the cost can double, and the better result kept,
+    so the order of the arguments does not matter. Atoms within 1e-8 length units of a centre are
+    not used for frames; coordinates are expected in units like Angstrom, and much smaller units
+    (metres) make the frame search fall back. A `cell` is a (3, 3)
     array of lattice rows or a length-3 diagonal; it is the cell of the larger structure (of
     `b` when equal), and `images` of the result belong to its atoms, `periodic` naming that
     side. Centres whose environment (the extent of the smaller structure around the atom plus twice
@@ -978,6 +1017,8 @@ class CommonSearch:
 
 def groups_from_labels(labels) -> list[np.ndarray]:
     """Index groups of equal labels, ordered by first appearance."""
+    if isinstance(labels, (str, bytes)):
+        raise ValueError("labels must be a sequence of labels, not a single string")
     slots: dict = {}
     for i, label in enumerate(labels):
         slots.setdefault(label, []).append(i)

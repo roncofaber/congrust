@@ -69,6 +69,45 @@ def test_invalid_settings_raise_value_error():
         congrust.IterativeAlign(max_iter=0)
 
 
+def test_bool_and_oversized_numbers_are_rejected(rng):
+    x = random_cluster(rng, 5)
+    aligner = congrust.IterativeAlign()
+    with pytest.raises(ValueError):
+        aligner.one_to_many(x, x[None], True)
+    with pytest.raises(ValueError):
+        aligner.all_pairs(x[None], 2**70)
+    with pytest.raises(ValueError):
+        congrust.SphericalAlign(True)
+    with pytest.raises(ValueError):
+        congrust.SphericalAlign(lmax=True)
+    with pytest.raises(ValueError):
+        congrust.FrameAlign(cutoff_factor=True)
+
+
+@pytest.mark.parametrize("groups", [[], [[]], [[0, 0]], [[1]], 42, "01"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda g: congrust.IterativeAlign(groups=g),
+        lambda g: congrust.SphericalAlign(lmax=2, groups=g),
+        lambda g: congrust.FrameAlign(groups=g),
+    ],
+)
+def test_groups_are_checked_at_construction(make, groups):
+    with pytest.raises(ValueError):
+        make(groups)
+
+
+def test_iterative_settings_are_read_only():
+    import pickle
+
+    aligner = congrust.IterativeAlign(groups=[[0, 1], [2]], invert=False, max_iter=7)
+    with pytest.raises(AttributeError):
+        aligner.max_iter = 3
+    clone = pickle.loads(pickle.dumps(aligner))
+    assert (clone.groups, clone.invert, clone.max_iter) == ([[0, 1], [2]], False, 7)
+
+
 def test_input_layouts_give_identical_results(rng):
     n = 12
     base32 = random_cluster(rng, n).astype(np.float32)

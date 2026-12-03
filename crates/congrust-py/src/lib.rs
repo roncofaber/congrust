@@ -739,6 +739,11 @@ fn cell(lattice: Option<Lattice>) -> PyResult<Option<Cell>> {
     lattice.map(Cell::new).transpose().map_err(core_error)
 }
 
+#[pyfunction]
+fn check_cell(lattice: Lattice) -> PyResult<()> {
+    Cell::new(lattice).map(|_| ()).map_err(core_error)
+}
+
 #[pyclass(frozen, module = "congrust._core")]
 struct Motif {
     #[pyo3(get)]
@@ -1112,6 +1117,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(align, m)?)?;
     m.add_function(wrap_pyfunction!(kabsch_fit, m)?)?;
     m.add_function(wrap_pyfunction!(assign, m)?)?;
+    m.add_function(wrap_pyfunction!(check_cell, m)?)?;
     m.add_function(wrap_pyfunction!(one_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;

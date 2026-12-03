@@ -42,6 +42,8 @@ def test_linear_assignment_rejects_bad_cost():
         congrust.linear_assignment(np.ones(4))
     with pytest.raises(ValueError):
         congrust.linear_assignment(np.array([[1e308, -1e308], [-1e308, 1e308]]))
+    with pytest.raises(ValueError):
+        congrust.linear_assignment([[object()]])
 
 
 def test_kabsch_inverted(rng):
@@ -64,6 +66,8 @@ def test_groups_from_labels():
     groups = congrust.groups_from_labels(["O", "C", "O", "H", "C"])
     assert [g.tolist() for g in groups] == [[0, 2], [1, 4], [3]]
     assert all(g.dtype == np.int64 for g in groups)
+    with pytest.raises(ValueError):
+        congrust.groups_from_labels("OH2")
 
 
 def test_ase_helpers():

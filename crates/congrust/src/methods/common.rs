@@ -135,7 +135,7 @@ impl CommonSearch {
         Ok(self)
     }
 
-    /// Budget of the exact search, in units of one branch node of the clique search; every clique visited, which costs two refinements, is charged 1000 units. At the default of one million that is at most about a thousand visited cliques, a few seconds on clusters of tens of atoms; the cost grows with the number of atoms. The budget is a count, not a clock, so results are deterministic.
+    /// Budget of the exact search, in units of one branch node of the clique search; every clique visited, which costs two refinements, is charged 1000 units. At the default of one million that is at most about a thousand visited cliques, a few seconds on clusters of tens of atoms; the cost grows with the number of atoms. Equal sizes without a cell search both roles, each with its own budget, so the cost can double. The budget is a count, not a clock, so results are deterministic.
     pub fn with_max_expansions(mut self, max_expansions: usize) -> Result<Self> {
         self.max_expansions = at_least_one(max_expansions, "max_expansions")?;
         Ok(self)
