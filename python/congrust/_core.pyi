@@ -4,7 +4,8 @@ from numpy.typing import NDArray
 __version__: str
 
 _Alignment = tuple[
-    float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32], int, int
+    float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32], int, int,
+    float | None, bool,
 ]
 _Batch = tuple[
     NDArray[np.float64],
@@ -13,6 +14,8 @@ _Batch = tuple[
     NDArray[np.bool_] | None,
     NDArray[np.uint32] | None,
     NDArray[np.uint8],
+    NDArray[np.float64],
+    NDArray[np.bool_],
 ]
 _Groups = list[list[int]] | None
 
@@ -54,6 +57,33 @@ class Frame:
     def __init__(
         self, groups: _Groups, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool,
         max_iter: int, strict: bool,
+    ) -> None: ...
+    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
+    def one_to_many(
+        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def many_to_many(
+        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def all_pairs(
+        self, structures: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+
+class BranchBound:
+    invert: bool
+    abs_tol: float
+    rel_tol: float
+    max_cubes: int
+    seed: str
+    max_iter: int
+    strict: bool
+    groups: _Groups
+    def __init__(
+        self, groups: _Groups, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int,
+        seed: str, max_iter: int, strict: bool,
     ) -> None: ...
     def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
     def one_to_many(

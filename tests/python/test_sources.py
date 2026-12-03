@@ -13,7 +13,7 @@ N = 12
 def test_source_names_in_code_order():
     assert congrust.SOURCES == (
         "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
-        "direct", "clique",
+        "direct", "clique", "branch_bound",
     )
 
 

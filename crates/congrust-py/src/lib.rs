@@ -2,11 +2,11 @@ use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
 use congrust::blocks::{assignment, kabsch};
-use congrust::methods::AnyAligner;
+use congrust::methods::{AnyAligner, Seed};
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
-    Aligner, Alignment, BestOf, CommonAlignment, Error, FrameAlign, IterativeAlign, MotifSearch,
-    MotifWorkspace, Point, Side, SphericalAlign, SubAlignment,
+    Aligner, Alignment, BestOf, BranchBoundAlign, CommonAlignment, Error, FrameAlign,
+    IterativeAlign, MotifSearch, MotifWorkspace, Point, Side, SphericalAlign, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -22,6 +22,8 @@ type Arrays<'py> = (
     Bound<'py, PyArray1<u32>>,
     u8,
     i64,
+    Option<f64>,
+    bool,
 );
 
 type BatchArrays<'py> = (
@@ -31,6 +33,8 @@ type BatchArrays<'py> = (
     Option<Bound<'py, PyArray1<bool>>>,
     Option<Bound<'py, PyArray1<u32>>>,
     Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<bool>>,
 );
 
 fn value_error(e: impl ToString) -> PyErr {
@@ -83,14 +87,27 @@ fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>>
         PyArray1::from_vec(py, a.permutation.0),
         a.source.code(),
         a.source.rank().map_or(-1, i64::from),
+        a.lower_bound,
+        a.certified,
     ))
 }
 
 fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArrays<'py> {
     let distance = PyArray1::from_vec(py, r.distance);
     let source = PyArray1::from_vec(py, r.sources);
+    let lower_bound = PyArray1::from_vec(py, r.lower_bound);
+    let certified = PyArray1::from_vec(py, r.certified);
     if out == Output::DistancesOnly {
-        return (distance, None, None, None, None, source);
+        return (
+            distance,
+            None,
+            None,
+            None,
+            None,
+            source,
+            lower_bound,
+            certified,
+        );
     }
     let rotation = r.rotation.into_flattened().into_flattened();
     let translation = r.translation.into_flattened();
@@ -101,6 +118,8 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
         Some(PyArray1::from_vec(py, r.inverted)),
         Some(PyArray1::from_vec(py, r.permutation)),
         source,
+        lower_bound,
+        certified,
     )
 }
 
@@ -573,6 +592,131 @@ method_api!(Frame, {
     }
 });
 
+#[derive(Clone)]
+struct BranchBoundSettings {
+    groups: Option<Vec<Vec<u32>>>,
+    invert: bool,
+    abs_tol: f64,
+    rel_tol: f64,
+    max_cubes: usize,
+    seed: Seed,
+    max_iter: usize,
+    strict: bool,
+}
+
+fn parse_seed(seed: &str) -> PyResult<Seed> {
+    match seed {
+        "spherical" => Ok(Seed::Spherical),
+        "iterative" => Ok(Seed::Iterative),
+        "none" => Ok(Seed::None),
+        other => Err(value_error(format!(
+            "seed must be 'spherical', 'iterative' or 'none', got {other:?}"
+        ))),
+    }
+}
+
+fn seed_name(seed: Seed) -> &'static str {
+    match seed {
+        Seed::Spherical => "spherical",
+        Seed::Iterative => "iterative",
+        Seed::None => "none",
+    }
+}
+
+fn build_branch_bound(s: &BranchBoundSettings, n_atoms: usize) -> Result<BranchBoundAlign, Error> {
+    let groups = match &s.groups {
+        None => Groups::single(n_atoms),
+        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
+    };
+    Ok(BranchBoundAlign::new(groups)
+        .with_invert(s.invert)
+        .with_abs_tol(s.abs_tol)?
+        .with_rel_tol(s.rel_tol)?
+        .with_max_cubes(s.max_cubes)?
+        .with_seed(s.seed)
+        .with_max_iter(s.max_iter)?
+        .with_strict(s.strict))
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct BranchBound {
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    abs_tol: f64,
+    #[pyo3(get)]
+    rel_tol: f64,
+    #[pyo3(get)]
+    max_cubes: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    strict: bool,
+    #[pyo3(get)]
+    groups: Option<Vec<Vec<u32>>>,
+    settings: BranchBoundSettings,
+    cache: Mutex<HashMap<usize, Arc<BranchBoundAlign>>>,
+}
+
+impl BranchBound {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<BranchBoundAlign>> {
+        let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache.get(&n_atoms) {
+            return Ok(Arc::clone(found));
+        }
+        let built = Arc::new(build_branch_bound(&self.settings, n_atoms).map_err(core_error)?);
+        cache.insert(n_atoms, Arc::clone(&built));
+        Ok(built)
+    }
+}
+
+method_api!(BranchBound, {
+    #[getter]
+    fn seed(&self) -> &'static str {
+        seed_name(self.settings.seed)
+    }
+
+    #[new]
+    #[pyo3(signature = (groups, invert, abs_tol, rel_tol, max_cubes, seed, max_iter, strict))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        groups: Option<Vec<Vec<u32>>>,
+        invert: bool,
+        abs_tol: f64,
+        rel_tol: f64,
+        max_cubes: usize,
+        seed: &str,
+        max_iter: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let settings = BranchBoundSettings {
+            groups: groups.clone(),
+            invert,
+            abs_tol,
+            rel_tol,
+            max_cubes,
+            seed: parse_seed(seed)?,
+            max_iter,
+            strict,
+        };
+        py.detach(|| build_branch_bound(&settings, 1))
+            .map_err(core_error)?;
+        Ok(BranchBound {
+            invert,
+            abs_tol,
+            rel_tol,
+            max_cubes,
+            max_iter,
+            strict,
+            groups,
+            settings,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+});
+
 enum Member {
     Iterative {
         groups: Option<Vec<Vec<u32>>>,
@@ -581,6 +725,7 @@ enum Member {
     },
     Spherical(Arc<SphericalAlign>, bool),
     Frame(FrameSettings),
+    BranchBound(BranchBoundSettings),
 }
 
 impl Member {
@@ -592,6 +737,7 @@ impl Member {
             }
             Member::Spherical(..) => None,
             Member::Frame(s) => s.groups.clone(),
+            Member::BranchBound(s) => s.groups.clone(),
         }
     }
 
@@ -621,6 +767,11 @@ impl Member {
                 s.groups = s.groups.or_else(adopted);
                 AnyAligner::Frame(build_frame(&s, n_atoms).map_err(core_error)?)
             }
+            Member::BranchBound(s) => {
+                let mut s = s.clone();
+                s.groups = s.groups.or_else(adopted);
+                AnyAligner::BranchBound(build_branch_bound(&s, n_atoms).map_err(core_error)?)
+            }
         })
     }
 }
@@ -632,6 +783,9 @@ fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
     }
     if let Ok(f) = obj.cast::<Frame>() {
         return Ok(Member::Frame(f.get().settings.clone()));
+    }
+    if let Ok(b) = obj.cast::<BranchBound>() {
+        return Ok(Member::BranchBound(b.get().settings.clone()));
     }
     let (groups, invert, max_iter) = obj
         .extract::<(Option<Vec<Vec<u32>>>, bool, usize)>()
@@ -1133,6 +1287,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
     m.add_class::<Spherical>()?;
     m.add_class::<Frame>()?;
+    m.add_class::<BranchBound>()?;
     m.add_class::<Best>()?;
     m.add_class::<Motif>()?;
     m.add_class::<Common>()?;

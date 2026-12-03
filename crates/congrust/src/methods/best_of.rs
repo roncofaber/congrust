@@ -2,8 +2,9 @@ use crate::aligner::Aligner;
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
 use crate::methods::{
-    FrameAlign, FramePrepared, FrameWorkspace, IterativeAlign, IterativePrepared, SphericalAlign,
-    SphericalPrepared, SphericalWorkspace,
+    BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, FrameAlign, FramePrepared,
+    FrameWorkspace, IterativeAlign, IterativePrepared, SphericalAlign, SphericalPrepared,
+    SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
@@ -13,6 +14,13 @@ pub enum AnyAligner {
     Iterative(IterativeAlign),
     Spherical(SphericalAlign),
     Frame(FrameAlign),
+    BranchBound(BranchBoundAlign),
+}
+
+impl From<BranchBoundAlign> for AnyAligner {
+    fn from(m: BranchBoundAlign) -> Self {
+        AnyAligner::BranchBound(m)
+    }
 }
 
 impl From<IterativeAlign> for AnyAligner {
@@ -39,6 +47,7 @@ pub enum AnyPrepared {
     Iterative(IterativePrepared),
     Spherical(SphericalPrepared),
     Frame(FramePrepared),
+    BranchBound(BranchBoundPrepared),
 }
 
 #[derive(Debug)]
@@ -47,6 +56,7 @@ pub enum AnyWorkspace {
     Iterative(Box<refine::Workspace>),
     Spherical(Box<SphericalWorkspace>),
     Frame(Box<FrameWorkspace>),
+    BranchBound(Box<BranchBoundWorkspace>),
 }
 
 impl AnyAligner {
@@ -55,6 +65,7 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => m.groups(),
             AnyAligner::Spherical(m) => m.groups(),
             AnyAligner::Frame(m) => m.groups(),
+            AnyAligner::BranchBound(m) => m.groups(),
         }
     }
 
@@ -63,6 +74,7 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => m.symmetric(),
             AnyAligner::Spherical(m) => m.symmetric(),
             AnyAligner::Frame(m) => m.symmetric(),
+            AnyAligner::BranchBound(m) => m.symmetric(),
         }
     }
 
@@ -71,6 +83,7 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => AnyPrepared::Iterative(m.prepare(structure)?),
             AnyAligner::Spherical(m) => AnyPrepared::Spherical(m.prepare(structure)?),
             AnyAligner::Frame(m) => AnyPrepared::Frame(m.prepare(structure)?),
+            AnyAligner::BranchBound(m) => AnyPrepared::BranchBound(m.prepare(structure)?),
         })
     }
 
@@ -79,6 +92,7 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => AnyWorkspace::Iterative(Box::new(m.workspace())),
             AnyAligner::Spherical(m) => AnyWorkspace::Spherical(Box::new(m.workspace())),
             AnyAligner::Frame(m) => AnyWorkspace::Frame(Box::new(m.workspace())),
+            AnyAligner::BranchBound(m) => AnyWorkspace::BranchBound(Box::new(m.workspace())),
         }
     }
 
@@ -107,6 +121,12 @@ impl AnyAligner {
                 AnyPrepared::Frame(t),
                 AnyWorkspace::Frame(w),
             ) => m.align_prepared(r, t, w),
+            (
+                AnyAligner::BranchBound(m),
+                AnyPrepared::BranchBound(r),
+                AnyPrepared::BranchBound(t),
+                AnyWorkspace::BranchBound(w),
+            ) => m.align_prepared(r, t, w),
             _ => Err(Error::InvalidParameter(
                 "prepared structure or workspace does not belong to this combinator".into(),
             )),
@@ -118,11 +138,20 @@ impl AnyAligner {
             AnyAligner::Iterative(m) => m.align(reference, target),
             AnyAligner::Spherical(m) => m.align(reference, target),
             AnyAligner::Frame(m) => m.align(reference, target),
+            AnyAligner::BranchBound(m) => m.align(reference, target),
+        }
+    }
+
+    /// The certificate tolerance `abs_tol + rel_tol * distance` of a member that proves lower bounds.
+    fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
+        match self {
+            AnyAligner::BranchBound(m) => Some(m.abs_tol() + m.rel_tol() * distance),
+            _ => None,
         }
     }
 }
 
-/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. All members must partition the atoms into the same groups.
+/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for the best distance of every member, so the result keeps the largest one and is certified when a bounding member's own tolerance covers its gap to the winning distance. All members must partition the atoms into the same groups.
 #[derive(Debug, Clone)]
 pub struct BestOf {
     members: Vec<AnyAligner>,
@@ -191,12 +220,71 @@ impl Aligner for BestOf {
             ));
         }
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
-        for (i, m) in self.members.iter().enumerate().skip(1) {
-            let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
-            if a.distance < best.distance {
-                best = a;
+        let mut bounds = Vec::new();
+        for (i, m) in self.members.iter().enumerate() {
+            if i > 0 {
+                let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
+                if let Some(lb) = a.lower_bound {
+                    bounds.push((i, lb));
+                }
+                if a.distance < best.distance {
+                    best = a;
+                }
+            } else if let Some(lb) = best.lower_bound {
+                bounds.push((0, lb));
             }
         }
+        if let Some(lower) = bounds.iter().map(|&(_, lb)| lb).max_by(f64::total_cmp) {
+            let distance = best.distance;
+            let lower = lower.min(distance);
+            let certified = bounds.iter().any(|&(i, lb)| {
+                self.members[i]
+                    .certificate_tolerance(distance)
+                    .is_some_and(|tol| distance - lb.min(distance) <= tol)
+            });
+            best.lower_bound = Some(lower);
+            best.certified = certified;
+        }
         Ok(best)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::methods::BranchBoundAlign;
+
+    fn octahedron() -> Vec<Point> {
+        vec![
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ]
+    }
+
+    #[test]
+    fn heuristic_member_keeps_the_certificate_of_branch_bound() {
+        let reference = octahedron();
+        let target: Vec<Point> = [3, 1, 5, 0, 2, 4]
+            .iter()
+            .map(|&i| {
+                let p = reference[i];
+                [p[1], -p[0], p[2]]
+            })
+            .collect();
+        let groups = Groups::single(6);
+        let members: Vec<AnyAligner> = vec![
+            SphericalAlign::new(groups.clone(), 0.8, 8).unwrap().into(),
+            BranchBoundAlign::new(groups).into(),
+        ];
+        let best = BestOf::new(members).unwrap();
+        let result = best.align(&reference, &target).unwrap();
+        assert!(result.distance < 1e-6);
+        assert_ne!(result.source, crate::alignment::Source::BranchBound);
+        assert!(result.certified);
+        assert!(result.lower_bound.is_some_and(|lb| lb <= result.distance));
     }
 }

@@ -14,6 +14,7 @@ __all__ = [
     "Alignment",
     "BatchAlignment",
     "BestOf",
+    "BranchBoundAlign",
     "CommonAlignment",
     "CommonSearch",
     "FrameAlign",
@@ -33,7 +34,7 @@ _MAX_COST = 1e150
 
 SOURCES = (
     "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
-    "direct", "clique",
+    "direct", "clique", "branch_bound",
 )
 _FALLBACK = SOURCES.index("fallback")
 
@@ -115,14 +116,21 @@ class Alignment:
 
     ``source`` names where the winning start came from (one of ``SOURCES``) and
     ``source_rank`` is its rank among the candidates of that kind, or -1 when not applicable.
+
+    ``lower_bound`` is a proven lower bound on the best distance (the Euclidean norm, like
+    ``distance``) and ``certified`` says it is within the method's tolerance of ``distance``, so
+    ``distance`` is the global minimum up to that tolerance. Only `BranchBoundAlign` (and
+    `BestOf` containing it) proves bounds; for every other method ``lower_bound`` is ``None``
+    and ``certified`` is ``False``.
     """
 
     __slots__ = (
         "distance", "rotation", "translation", "inverted", "permutation", "source", "source_rank",
+        "lower_bound", "certified",
     )
 
     def __init__(self, distance, rotation, translation, inverted, permutation,
-                 source="identity", source_rank=-1):
+                 source="identity", source_rank=-1, lower_bound=None, certified=False):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -130,6 +138,8 @@ class Alignment:
         self.permutation = permutation
         self.source = source
         self.source_rank = source_rank
+        self.lower_bound = lower_bound
+        self.certified = certified
 
     @property
     def rmsd(self) -> float:
@@ -153,17 +163,30 @@ class BatchAlignment:
     Arrays have leading shape ``(A, B)`` (references by targets), or ``(B,)`` for
     ``one_to_many``. Everything but ``distance`` and ``source`` is ``None`` for distance-only
     runs. ``source`` is a uint8 array of the winning start's code (indices into ``SOURCES``).
+
+    ``lower_bound`` is a float array of proven lower bounds on the best distances and
+    ``certified`` a bool array saying which cells are within the method's tolerance of their
+    bound, as for `Alignment`. ``lower_bound`` is NaN, and ``certified`` False, where the method
+    proves no bound (every method except `BranchBoundAlign` and `BestOf` containing it). The
+    diagonal of `all_pairs` (a structure against itself) is certified for every method, with a
+    lower bound of 0 where bounds are proven.
     """
 
-    __slots__ = ("distance", "rotation", "translation", "inverted", "permutation", "source")
+    __slots__ = (
+        "distance", "rotation", "translation", "inverted", "permutation", "source",
+        "lower_bound", "certified",
+    )
 
-    def __init__(self, distance, rotation, translation, inverted, permutation, source):
+    def __init__(self, distance, rotation, translation, inverted, permutation, source,
+                 lower_bound=None, certified=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
         self.inverted = inverted
         self.permutation = permutation
         self.source = source
+        self.lower_bound = lower_bound
+        self.certified = certified
 
     @property
     def fallbacks(self) -> int:
@@ -192,18 +215,23 @@ class BatchAlignment:
 
 
 def _alignment(raw) -> Alignment:
-    distance, rotation, translation, inverted, permutation, source, source_rank = raw
+    distance, rotation, translation, inverted, permutation, source, source_rank = raw[:7]
+    lower_bound, certified = raw[7:]
     return Alignment(
         distance, rotation, translation, inverted, permutation.view(np.int32),
-        SOURCES[source], source_rank,
+        SOURCES[source], source_rank, lower_bound, certified,
     )
 
 
-def _batch(raw, shape, n_atoms) -> BatchAlignment:
-    distance, rotation, translation, inverted, permutation, source = raw
+def _batch(raw, shape, n_atoms, has_bound=False) -> BatchAlignment:
+    distance, rotation, translation, inverted, permutation, source, lower_bound, certified = raw
     source = source.reshape(shape)
+    certified = certified.reshape(shape)
+    lower_bound = lower_bound.reshape(shape) if has_bound else np.full(shape, np.nan)
     if rotation is None:
-        return BatchAlignment(distance.reshape(shape), None, None, None, None, source)
+        return BatchAlignment(
+            distance.reshape(shape), None, None, None, None, source, lower_bound, certified
+        )
     return BatchAlignment(
         distance.reshape(shape),
         rotation.reshape(*shape, 3, 3),
@@ -211,11 +239,15 @@ def _batch(raw, shape, n_atoms) -> BatchAlignment:
         inverted.reshape(shape),
         permutation.view(np.int32).reshape(*shape, n_atoms),
         source,
+        lower_bound,
+        certified,
     )
 
 
 class _Method:
     """Input checking and result wrapping shared by the alignment methods."""
+
+    _has_bound = False
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)
@@ -250,7 +282,7 @@ class _Method:
             "one_to_many", (reference, targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(targets),), n_atoms)
+        return _batch(raw, (len(targets),), n_atoms, self._has_bound)
 
     def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``targets`` onto every structure in ``references``.
@@ -267,7 +299,7 @@ class _Method:
             "many_to_many", (references.reshape(-1, 3), targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(references), len(targets)), n_atoms)
+        return _batch(raw, (len(references), len(targets)), n_atoms, self._has_bound)
 
     def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
@@ -287,7 +319,7 @@ class _Method:
             "all_pairs", (structures.reshape(-1, 3),), structures.shape[1],
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (n, n), structures.shape[1])
+        return _batch(raw, (n, n), structures.shape[1], self._has_bound)
 
 
 def _count(value, name, minimum):
@@ -449,11 +481,64 @@ class FrameAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
+class BranchBoundAlign(_Method):
+    """Global alignment with a certificate, by branch and bound over the rotation ball.
+
+    Searches rotations (and mirror images when `invert`) with best-first branch and bound;
+    atoms are matched optimally within `groups` (as in `IterativeAlign`) at every rotation.
+    The result carries a proven lower bound on the best distance (`lower_bound`) and is
+    `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance
+    found, so the distance is the global minimum up to that tolerance. When `max_cubes`
+    bound evaluations are used up first the best alignment so far is returned with
+    `certified=False` and the remaining gap visible in `lower_bound`; with `strict=True` that
+    raises `ValueError` instead.
+
+    `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
+    alignment and principal-axis starts), `"iterative"` (principal-axis starts only) or
+    `"none"`. A better seed only saves work. `max_iter` bounds the rounds of alternating
+    assignment and rotation fits when polishing. Cost grows quickly with the number of atoms
+    and the tolerance; settings are fixed at construction. Results do not depend on the number of
+    threads. Alignments found by the search report source `branch_bound`.
+    """
+
+    _has_bound = True
+
+    def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
+                 invert: bool = True, abs_tol: float = 1e-6, rel_tol: float = 1e-3,
+                 max_cubes: int = 200_000, seed: str = "spherical", max_iter: int = 50,
+                 strict: bool = False):
+        if not isinstance(seed, str):
+            raise ValueError(f"seed must be a string, got {seed!r}")
+        self._core = _core.BranchBound(
+            _groups(groups), bool(invert), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
+            _count(max_cubes, "max_cubes", 1), seed, _count(max_iter, "max_iter", 1),
+            bool(strict),
+        )
+
+    def __reduce__(self):
+        return (BranchBoundAlign, (
+            self.groups, self.invert, self.abs_tol, self.rel_tol, self.max_cubes, self.seed,
+            self.max_iter, self.strict,
+        ))
+
+    groups = property(lambda self: self._core.groups)
+    invert = property(lambda self: self._core.invert)
+    abs_tol = property(lambda self: self._core.abs_tol)
+    rel_tol = property(lambda self: self._core.rel_tol)
+    max_cubes = property(lambda self: self._core.max_cubes)
+    seed = property(lambda self: self._core.seed)
+    max_iter = property(lambda self: self._core.max_iter)
+    strict = property(lambda self: self._core.strict)
+
+
 class BestOf(_Method):
     """Runs several methods and keeps the lowest distance for each pair.
 
-    `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign` or `FrameAlign`
-    objects. Exact ties go to the earlier method. `source` is that of the winning method.
+    `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`, `FrameAlign` or
+    `BranchBoundAlign` objects. Exact ties go to the earlier method. `source` is that of the
+    winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
+    (the largest among such members) whichever member wins, and is `certified` when a bounding
+    member's tolerance covers the gap to the winning distance.
     All members must partition the atoms the same way, otherwise a match of one member could
     cross the groups of another. Members with explicit groups must all have the same
     partition (the order of groups and of atoms within them does not matter), or
@@ -462,7 +547,10 @@ class BestOf(_Method):
     are read when the object is built.
     """
 
-    def __init__(self, methods: Sequence[IterativeAlign | SphericalAlign | FrameAlign]):
+    def __init__(
+        self,
+        methods: Sequence[IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign],
+    ):
         if isinstance(methods, (str, bytes)):
             raise ValueError("methods must be a sequence of alignment methods")
         try:
@@ -473,16 +561,17 @@ class BestOf(_Method):
         for m in methods:
             if isinstance(m, IterativeAlign):
                 specs.append((m.groups, m.invert, m.max_iter))
-            elif isinstance(m, (SphericalAlign, FrameAlign)):
+            elif isinstance(m, (SphericalAlign, FrameAlign, BranchBoundAlign)):
                 specs.append(m._core)
             else:
                 raise ValueError(
-                    "methods must be IterativeAlign, SphericalAlign or FrameAlign objects, "
-                    f"got {type(m).__name__}"
+                    "methods must be IterativeAlign, SphericalAlign, FrameAlign or "
+                    f"BranchBoundAlign objects, got {type(m).__name__}"
                 )
         if not specs:
             raise ValueError("methods must not be empty")
         self._methods = methods
+        self._has_bound = any(isinstance(m, BranchBoundAlign) for m in methods)
         self._core = _core.Best(specs)
 
     def __reduce__(self):
