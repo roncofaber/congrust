@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::aligner::Aligner;
-use crate::alignment::{Alignment, Permutation, Source};
+use crate::alignment::{periodic_transposed, Alignment, Permutation, Source};
 use crate::blocks::assignment;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{check_finite, dot, norm};
@@ -328,12 +328,12 @@ impl PeriodicAlign {
         let mut t = t0;
         let mut best: Option<(f64, Point, Vec<u32>)> = None;
         let mut previous: Vec<u32> = Vec::new();
-        for _ in 0..self.max_iter {
+        for iteration in 0..=self.max_iter {
             let distance = self.assign(reference, moved, t, ws)?.sqrt();
             if best.as_ref().is_none_or(|b| distance < b.0) {
                 best = Some((distance, t, ws.perm.clone()));
             }
-            if previous == ws.perm {
+            if previous == ws.perm || iteration == self.max_iter {
                 break;
             }
             let mut sum = [0.0; 3];
@@ -369,8 +369,9 @@ impl PeriodicAlign {
         }
         let mut candidates = Vec::new();
         for (o, op) in self.ops.iter().enumerate() {
-            let rotated = target.factors.rotated(&op.m);
-            overlap_grid(&reference.factors, &rotated, &mut ws.grid, &mut ws.fft)?;
+            let rotated = ws.rotated.get_or_insert_with(|| target.factors.clone());
+            target.factors.rotated_into(&op.m, rotated);
+            overlap_grid(&reference.factors, rotated, &mut ws.grid, &mut ws.fft)?;
             for (index, value) in peaks(&ws.grid, self.n_peaks) {
                 candidates.push(Candidate {
                     value,
@@ -388,7 +389,7 @@ impl PeriodicAlign {
         candidates.truncate(self.n_peaks);
 
         let lattice = self.cell.lattice();
-        let mut best: Option<Alignment> = None;
+        let mut best: Option<(Alignment, (usize, usize))> = None;
         let mut moved: Vec<Point> = Vec::with_capacity(target.points.len());
         for (rank, c) in candidates.iter().enumerate() {
             let op = &self.ops[c.op];
@@ -405,38 +406,22 @@ impl PeriodicAlign {
                 f[0] * lattice[0][k] + f[1] * lattice[1][k] + f[2] * lattice[2][k]
             });
             let (distance, t, perm) = self.refine(&reference.points, &moved, t0, ws)?;
-            if best.as_ref().is_none_or(|b| distance < b.distance) {
-                best = Some(
+            let key = (c.op, rank);
+            if best
+                .as_ref()
+                .is_none_or(|(b, k)| distance < b.distance || (distance == b.distance && key < *k))
+            {
+                best = Some((
                     Alignment::new(distance, op.rotation, t, op.s < 0.0, Permutation(perm))
                         .with_source(Source::TranslationPeak { rank: rank as u32 })
                         .with_periodic(true),
-                );
+                    key,
+                ));
             }
         }
-        best.ok_or_else(|| Error::Degenerate("the overlap grid has no translation peak".into()))
+        best.map(|(a, _)| a)
+            .ok_or_else(|| Error::Degenerate("the overlap grid has no translation peak".into()))
     }
-}
-
-/// The alignment of the reference onto the target that undoes `forward`: `R^T`, `s`, `t' = -s R^T t` and the inverse permutation.
-pub(crate) fn periodic_transposed(forward: &Alignment) -> Result<Alignment> {
-    let r = &forward.rotation;
-    let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
-    let s = if forward.inverted { -1.0 } else { 1.0 };
-    let t = forward.translation;
-    let translation =
-        std::array::from_fn(|i| -s * (r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2]));
-    let mut transposed = Alignment::new(
-        forward.distance,
-        rotation,
-        translation,
-        forward.inverted,
-        forward.permutation.inverse()?,
-    )
-    .with_source(forward.source)
-    .with_periodic(true);
-    transposed.lower_bound = forward.lower_bound;
-    transposed.certified = forward.certified;
-    Ok(transposed)
 }
 
 #[derive(Debug, Clone)]
@@ -448,6 +433,7 @@ pub struct PeriodicPrepared {
 #[derive(Debug)]
 pub struct PeriodicWorkspace {
     fft: FftWorkspace,
+    rotated: Option<Factors>,
     grid: Grid3,
     assign: assignment::Workspace,
     cost: Vec<f64>,
@@ -484,6 +470,7 @@ impl Aligner for PeriodicAlign {
     fn workspace(&self) -> PeriodicWorkspace {
         PeriodicWorkspace {
             fft: FftWorkspace::new(&self.layout),
+            rotated: None,
             grid: Grid3::new(&self.layout),
             assign: assignment::Workspace::default(),
             cost: Vec::new(),
@@ -646,35 +633,45 @@ mod tests {
         assert_eq!(result.permutation, Permutation(perm));
     }
 
+    fn first_op(cell: &Cell, improper: bool) -> LatticeOp {
+        let ops = lattice_ops(cell, true);
+        *ops.iter()
+            .skip(1)
+            .find(|op| (op.s < 0.0) == improper)
+            .unwrap()
+    }
+
     #[test]
     fn symmetry_images_are_recovered_only_with_symmetries() {
-        for (l, k) in [([10.0; 3], 29), ([9.0, 11.0, 13.0], 5)] {
-            let cell = ortho(l);
-            let ops = lattice_ops(&cell, true);
-            let op = ops[k];
-            assert!(op.m != ops[0].m);
-            let mut rng = ChaCha8Rng::seed_from_u64(6);
-            let groups = two_groups(64);
-            let reference = random_box(&mut rng, 64, l);
-            let perm = shuffled_within_groups(&mut rng, &groups);
-            let target = make_target(&cell, &reference, &op, [1.3, 2.1, -0.7], &perm);
-            let off = PeriodicAlign::new(cell.clone(), groups.clone()).unwrap();
-            let found_off = off.align(&reference, &target).unwrap();
-            assert!(found_off.distance > 1.0, "{}", found_off.distance);
-            let on = off.clone().with_symmetries(true);
-            let found = on.align(&reference, &target).unwrap();
-            assert!(found.distance < 1e-9, "{}", found.distance);
-            assert_eq!(found.rotation, op.rotation);
-            assert_eq!(found.inverted, op.s < 0.0);
-            assert_eq!(found.permutation, Permutation(perm));
-            let no_mirror = on.with_invert(false);
-            if op.s < 0.0 {
-                assert!(no_mirror.align(&reference, &target).unwrap().distance > 1.0);
+        for l in [[10.0; 3], [9.0, 11.0, 13.0]] {
+            for improper in [false, true] {
+                let cell = ortho(l);
+                let op = first_op(&cell, improper);
+                let mut rng = ChaCha8Rng::seed_from_u64(6);
+                let groups = two_groups(64);
+                let reference = random_box(&mut rng, 64, l);
+                let perm = shuffled_within_groups(&mut rng, &groups);
+                let target = make_target(&cell, &reference, &op, [1.3, 2.1, -0.7], &perm);
+                let off = PeriodicAlign::new(cell.clone(), groups.clone()).unwrap();
+                let found_off = off.align(&reference, &target).unwrap();
+                assert!(found_off.distance > 1.0, "{}", found_off.distance);
+                let on = off.clone().with_symmetries(true);
+                let found = on.align(&reference, &target).unwrap();
+                assert!(found.distance < 1e-9, "{}", found.distance);
+                assert_eq!(found.rotation, op.rotation);
+                assert_eq!(found.inverted, improper);
+                assert_eq!(found.permutation, Permutation(perm));
+                let no_mirror = on.with_invert(false).align(&reference, &target).unwrap();
+                assert_eq!(no_mirror.distance < 1e-9, !improper);
             }
         }
     }
 
     fn batch(seed: u64) -> (PeriodicAlign, Vec<Point>) {
+        batch_with(seed, false)
+    }
+
+    fn batch_with(seed: u64, symmetric: bool) -> (PeriodicAlign, Vec<Point>) {
         let l = [9.0, 11.0, 13.0];
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -688,7 +685,12 @@ mod tests {
                 rng.gen_range(0.0..l[1]),
                 rng.gen_range(0.0..l[2]),
             ];
-            let mut s = make_target(&cell, &base, &identity_op(&cell), t, &perm);
+            let op = match (symmetric, k) {
+                (true, 1) => first_op(&cell, true),
+                (true, 2) => first_op(&cell, false),
+                _ => identity_op(&cell),
+            };
+            let mut s = make_target(&cell, &base, &op, t, &perm);
             for p in s.iter_mut() {
                 for x in p.iter_mut() {
                     *x += 0.01 * f64::from(k) * rng.gen_range(-1.0..1.0);
@@ -696,15 +698,16 @@ mod tests {
             }
             all.extend(s);
         }
-        (PeriodicAlign::new(cell, groups).unwrap(), all)
+        let method = PeriodicAlign::new(cell, groups)
+            .unwrap()
+            .with_symmetries(symmetric);
+        (method, all)
     }
 
-    #[test]
-    fn all_pairs_transposes_consistently_and_is_thread_independent() {
-        let (method, all) = batch(8);
-        let set = StructureSet::new(&all, 32).unwrap();
-        let one = all_pairs(&method, &set, Output::Full, Some(1)).unwrap();
-        let many = all_pairs(&method, &set, Output::Full, Some(4)).unwrap();
+    fn check_all_pairs<A: Aligner>(m: &A, method: &PeriodicAlign, all: &[Point]) {
+        let set = StructureSet::new(all, 32).unwrap();
+        let one = all_pairs(m, &set, Output::Full, Some(1)).unwrap();
+        let many = all_pairs(m, &set, Output::Full, Some(4)).unwrap();
         assert_eq!(one, many);
         assert!(one.periodic);
         let n = set.len();
@@ -723,9 +726,28 @@ mod tests {
                 let applied = method.apply(&alignment, set.get(j)).unwrap();
                 let direct = residual(method.cell(), set.get(i), &applied);
                 assert!((direct - one.distance[k]).abs() < 1e-8, "{i} {j}");
+                assert!(one.distance[k] < 0.5, "{i} {j} {}", one.distance[k]);
                 assert!((one.distance[k] - one.distance[j * n + i]).abs() < 1e-12);
             }
         }
+        assert!(one.inverted.iter().any(|&x| x));
+    }
+
+    #[test]
+    fn all_pairs_transposes_consistently_and_is_thread_independent() {
+        let (method, all) = batch_with(8, true);
+        check_all_pairs(&method, &method, &all);
+    }
+
+    #[test]
+    fn best_of_periodic_members_transposes_in_all_pairs() {
+        let (method, all) = batch_with(8, true);
+        let members: Vec<AnyAligner> = vec![
+            method.clone().into(),
+            method.clone().with_n_peaks(4).unwrap().into(),
+        ];
+        let best = BestOf::new(members).unwrap();
+        check_all_pairs(&best, &method, &all);
     }
 
     #[test]

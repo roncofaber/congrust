@@ -79,6 +79,7 @@ impl Cell {
             let f =
                 p[0] * self.inverse[0][a] + p[1] * self.inverse[1][a] + p[2] * self.inverse[2][a];
             let f = f - f.floor();
+            let f = if f >= 1.0 { 0.0 } else { f };
             for (k, o) in out.iter_mut().enumerate() {
                 *o += f * self.lattice[a][k];
             }

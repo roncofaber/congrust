@@ -200,30 +200,28 @@ impl Factors {
     /// matrix `m` (`f' = f M`): `S'(n) = S(M n)`, a signed permutation of the indices for
     /// orthorhombic cells.
     pub fn rotated(&self, m: &IntMatrix) -> Factors {
+        let mut out = self.clone();
+        self.rotated_into(m, &mut out);
+        out
+    }
+
+    /// Like `rotated`, writing into `out` so its buffers are reused.
+    pub fn rotated_into(&self, m: &IntMatrix, out: &mut Factors) {
         let layout = &self.layout;
         let zero = Complex64::new(0.0, 0.0);
-        let s = self
-            .s
-            .iter()
-            .map(|src| {
+        out.layout = Arc::clone(layout);
+        out.s.resize_with(self.s.len(), Vec::new);
+        for (src, dst) in self.s.iter().zip(out.s.iter_mut()) {
+            dst.clear();
+            dst.extend(layout.modes.iter().map(|mode| {
+                let n = mode.n;
+                let mn = [0, 1, 2].map(|i| (0..3).map(|j| m[i][j] * n[j]).sum::<i32>());
                 layout
-                    .modes
-                    .iter()
-                    .map(|mode| {
-                        let n = mode.n;
-                        let mn = [0, 1, 2].map(|i| (0..3).map(|j| m[i][j] * n[j]).sum::<i32>());
-                        layout
-                            .dense(mn)
-                            .map(|d| layout.lookup[d])
-                            .filter(|&k| k != NO_MODE)
-                            .map_or(zero, |k| src[k as usize])
-                    })
-                    .collect()
-            })
-            .collect();
-        Factors {
-            layout: Arc::clone(layout),
-            s,
+                    .dense(mn)
+                    .map(|d| layout.lookup[d])
+                    .filter(|&k| k != NO_MODE)
+                    .map_or(zero, |k| src[k as usize])
+            }));
         }
     }
 }

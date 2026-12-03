@@ -1,6 +1,6 @@
+use crate::alignment::periodic_transposed;
 use crate::blocks::geometry::centroid;
 use crate::blocks::groups::Groups;
-use crate::methods::periodic_transposed;
 use crate::{Alignment, Point, Result};
 
 pub trait Aligner: Sync {

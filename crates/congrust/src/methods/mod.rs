@@ -15,6 +15,5 @@ pub use frame::{FrameAlign, FramePrepared, FrameWorkspace};
 pub use harmonic::{HarmonicAlign, HarmonicPrepared, HarmonicWorkspace};
 pub use iterative::{IterativeAlign, IterativePrepared};
 pub use motif::{MotifSearch, MotifWorkspace};
-pub(crate) use periodic::periodic_transposed;
 pub use periodic::{PeriodicAlign, PeriodicMethod, PeriodicPrepared, PeriodicWorkspace};
 pub use spherical::{SphericalAlign, SphericalPrepared, SphericalWorkspace};
