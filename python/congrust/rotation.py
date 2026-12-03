@@ -15,6 +15,8 @@ __all__ = ["from_euler_zyz", "rotate_l_resolved", "to_euler_zyz", "wigner_d"]
 
 ORDERS = ("standard", "pyscf", "qe")
 
+MAX_L = 64
+
 _ORTHO_TOL = 1e-6
 
 
@@ -31,6 +33,8 @@ def _degree(l, name="l"):
         raise ValueError(f"{name} must be a non-negative integer, got {l!r}") from None
     if value < 0:
         raise ValueError(f"{name} must be a non-negative integer, got {l!r}")
+    if value > MAX_L:
+        raise ValueError(f"{name} must be at most {MAX_L}, got {l!r}")
     return value
 
 
@@ -51,7 +55,7 @@ def _rotations(rotation):
 
 
 def wigner_d(l, rotation, basis="real", order="standard"):
-    """Wigner D matrix of degree `l` for a rotation or a stack of rotations.
+    """Wigner D matrix of degree `l` (at most 64) for a rotation or a stack of rotations.
 
     `rotation` is (3, 3) or (n, 3, 3); the result is (2l+1, 2l+1) or (n, 2l+1, 2l+1).
     With `basis="real"` (float64) a function f with real-harmonic coefficients c has coefficients
@@ -84,12 +88,14 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
     """Rotates l-resolved real-harmonic coefficients, returning a new array.
 
     Along `axis` the data holds consecutive blocks of 2l+1 coefficients, one per entry of `ls`.
-    Each block is multiplied by D(rotation) (see `wigner_d`), and by (-1)^l when `inverted`, which
+    Each degree is at most 64. Each block is multiplied by D(rotation) (see `wigner_d`), and by (-1)^l when `inverted`, which
     gives the coefficients of r -> f(-R.T @ r). An alignment result maps the target onto the
     reference with its `rotation` and `inverted`, so data attached to the target atoms, taken in
     `result.permutation` order, is brought into the reference frame by
     `rotate_l_resolved(data[result.permutation], ls, result.rotation, inverted=result.inverted)`.
     """
+    if np.iscomplexobj(data):
+        raise ValueError("data must be real; rotate the real and imaginary parts separately")
     try:
         data = np.asarray(data, dtype=np.float64)
     except (TypeError, ValueError):
@@ -107,6 +113,8 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
         raise ValueError("ls must be a 1-D sequence of non-negative integers")
     if layout.size and layout.min() < 0:
         raise ValueError("ls must be a 1-D sequence of non-negative integers")
+    if layout.size and layout.max() > MAX_L:
+        raise ValueError(f"ls must be at most {MAX_L}, got {int(layout.max())}")
     layout = layout.astype(np.int64).tolist()
     order = _order(order)
     rotation = _rotations(rotation)
@@ -144,7 +152,7 @@ def to_euler_zyz(rotation):
     """Angles `(alpha, beta, gamma)` with beta in [0, pi] such that `from_euler_zyz` gives back the rotation.
 
     Accepts (3, 3) or (n, 3, 3) and returns (3,) or (n, 3). At the poles (beta near 0 or pi) only
-    the sum or difference of alpha and gamma is defined, and gamma is then 0 (alpha carries it).
+    the sum or difference of alpha and gamma is defined, and exactly at the poles (sin beta <= 1e-12) gamma is set to 0 with alpha carrying the angle.
     """
     rotations = _rotations(rotation)
     single = rotations.ndim == 2

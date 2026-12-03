@@ -6,9 +6,11 @@ from congrust import rotation as rot
 
 from conftest import random_cluster, random_rotation
 
-special = pytest.importorskip("scipy.special")
-if not hasattr(special, "sph_harm_y"):
-    pytest.skip("scipy.special.sph_harm_y is not available", allow_module_level=True)
+def sph_harm_y(*args):
+    special = pytest.importorskip("scipy.special")
+    if not hasattr(special, "sph_harm_y"):
+        pytest.skip("scipy.special.sph_harm_y is not available")
+    return special.sph_harm_y(*args)
 
 
 def directions(rng, n):
@@ -19,7 +21,7 @@ def directions(rng, n):
 def complex_harmonics(l, r):
     theta = np.arccos(np.clip(r[:, 2], -1.0, 1.0))
     phi = np.arctan2(r[:, 1], r[:, 0])
-    return np.stack([special.sph_harm_y(l, m, theta, phi) for m in range(-l, l + 1)], axis=-1)
+    return np.stack([sph_harm_y(l, m, theta, phi) for m in range(-l, l + 1)], axis=-1)
 
 
 def real_harmonics(l, r):
@@ -169,5 +171,11 @@ def test_validation_errors(rng):
         rot.rotate_l_resolved(np.zeros(3), [1], R, axis=2)
     with pytest.raises(ValueError, match="ls"):
         rot.rotate_l_resolved(np.zeros(3), [1.5], R)
+    with pytest.raises(ValueError, match="at most 64"):
+        rot.wigner_d(65, R)
+    with pytest.raises(ValueError, match="at most 64"):
+        rot.rotate_l_resolved(np.zeros(131), [65], R)
+    with pytest.raises(ValueError, match="real"):
+        rot.rotate_l_resolved(np.zeros(3, dtype=complex), [1], R)
     with pytest.raises(ValueError, match="NaN"):
         rot.from_euler_zyz(np.nan, 0.0, 0.0)
