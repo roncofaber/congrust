@@ -7,6 +7,7 @@ use crate::{Alignment, Error, Point, Result};
 
 const CELL_RTOL: f64 = 1e-5;
 const CELL_ATOL: f64 = 1e-8;
+const WEIGHT_RTOL: f64 = 1e-9;
 
 /// An atom label: an integer or a string. Labels compare exactly; an integer never equals a string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -123,13 +124,19 @@ impl<'a> Structure<'a> {
         Ok(self)
     }
 
-    /// One weight per atom; the aligners do not use weights yet and reject structures that carry them.
+    /// One positive, finite weight per atom, constant within each label. The aligners minimise the weighted sum of squared deviations and centre on the weighted centroid. Weights on one structure of a pair are used for both; weights on both must agree per label. Candidate stages stay unweighted, the final fit and the reported distance, rmsd and translation are weighted, and `max_deviation` is not. Branch and bound methods reject weights.
     pub fn with_weights(mut self, weights: &'a [f64]) -> Result<Self> {
         if weights.len() != self.positions.len() {
             return Err(Error::ShapeMismatch {
                 expected: self.positions.len(),
                 found: weights.len(),
             });
+        }
+        if let Some(i) = weights.iter().position(|w| !(w.is_finite() && *w > 0.0)) {
+            return Err(Error::InvalidParameter(format!(
+                "weight {i} is {}; weights must be positive and finite",
+                weights[i]
+            )));
         }
         self.weights = Some(weights);
         Ok(self)
@@ -177,15 +184,40 @@ pub(crate) struct Canonical<'a> {
     pub ids: Vec<u32>,
     pub cell: Option<Cell>,
     pub(crate) target_order: Option<Vec<u32>>,
+    /// The weight of each label, from whichever structure carries weights; `None` when neither does.
+    pub label_weights: Option<Vec<f64>>,
+}
+
+fn agree(a: f64, b: f64) -> bool {
+    (a - b).abs() <= WEIGHT_RTOL * a.abs().max(b.abs())
+}
+
+/// The weight of each label of one structure, which must be constant within a label.
+fn weights_by_label(
+    who: &str,
+    ids: &[u32],
+    weights: &[f64],
+    n_labels: usize,
+    name: &dyn Fn(usize) -> String,
+) -> Result<Vec<f64>> {
+    let mut found: Vec<Option<f64>> = vec![None; n_labels];
+    for (&id, &w) in ids.iter().zip(weights) {
+        match &mut found[id as usize] {
+            slot @ None => *slot = Some(w),
+            Some(first) if agree(*first, w) => {}
+            Some(first) => {
+                return Err(Error::InvalidParameter(format!(
+                    "the weights of the {who} differ within {}: {first} and {w}",
+                    name(id as usize)
+                )))
+            }
+        }
+    }
+    Ok(found.into_iter().map(|w| w.unwrap_or(1.0)).collect())
 }
 
 impl<'a> Canonical<'a> {
     pub fn new(reference: &Structure<'a>, target: &Structure<'a>) -> Result<Self> {
-        if reference.weights.is_some() || target.weights.is_some() {
-            return Err(Error::InvalidParameter(
-                "weights are not supported yet".into(),
-            ));
-        }
         let cell = match (&reference.cell, &target.cell) {
             (None, None) => None,
             (Some(a), Some(b)) if cells_agree(a, b) => Some(a.clone()),
@@ -206,8 +238,13 @@ impl<'a> Canonical<'a> {
                 found: target.len(),
             });
         }
-        let (ids, target_order) = match (&reference.labels, &target.labels) {
-            (None, None) => (vec![0u32; reference.len()], None),
+        let (ids, target_ids, target_order, distinct) = match (&reference.labels, &target.labels) {
+            (None, None) => (
+                vec![0u32; reference.len()],
+                vec![0u32; reference.len()],
+                None,
+                None,
+            ),
             (Some(r), Some(t)) => {
                 let known: HashMap<&Label, u32> = r
                     .distinct
@@ -262,13 +299,41 @@ impl<'a> Canonical<'a> {
                             .collect::<Result<Vec<u32>>>()?,
                     )
                 };
-                (r.ids.clone(), order)
+                (r.ids.clone(), target_ids, order, Some(&r.distinct))
             }
             _ => {
                 return Err(Error::InvalidGroups(
                     "one structure has labels and the other has none".into(),
                 ))
             }
+        };
+        let n_labels = distinct.map_or(1, |d| d.len());
+        let name = |id: usize| match distinct {
+            Some(d) => format!("label {:?}", d[id]),
+            None => "the structure".to_string(),
+        };
+        let reference_weights = reference
+            .weights
+            .map(|w| weights_by_label("reference", &ids, w, n_labels, &name))
+            .transpose()?;
+        let target_weights = target
+            .weights
+            .map(|w| weights_by_label("target", &target_ids, w, n_labels, &name))
+            .transpose()?;
+        let label_weights = match (reference_weights, target_weights) {
+            (Some(r), Some(t)) => {
+                if let Some(id) = (0..n_labels).find(|&id| !agree(r[id], t[id])) {
+                    return Err(Error::InvalidParameter(format!(
+                        "the structures weigh {} differently: {} and {}",
+                        name(id),
+                        r[id],
+                        t[id]
+                    )));
+                }
+                Some(r)
+            }
+            (Some(w), None) | (None, Some(w)) => Some(w),
+            (None, None) => None,
         };
         let target_points = match &target_order {
             None => Cow::Borrowed(target.positions),
@@ -285,7 +350,15 @@ impl<'a> Canonical<'a> {
             ids,
             cell,
             target_order,
+            label_weights,
         })
+    }
+
+    /// The weight of each atom in the reference's order.
+    pub fn atom_weights(&self) -> Option<Vec<f64>> {
+        self.label_weights
+            .as_ref()
+            .map(|w| self.ids.iter().map(|&id| w[id as usize]).collect())
     }
 
     /// Rewrites the permutation of a result found on the reordered target so that it indexes the caller's target.
@@ -297,4 +370,31 @@ impl<'a> Canonical<'a> {
         }
         alignment
     }
+}
+
+/// Merges the label weights of the structures of one batch call, which must agree wherever more than one carries weights.
+pub(crate) fn merge_label_weights<'w>(
+    layout: Option<&[f64]>,
+    others: impl Iterator<Item = (usize, Option<&'w [f64]>)>,
+    wrap: impl Fn(usize, Error) -> Error,
+) -> Result<Option<Vec<f64>>> {
+    let mut merged: Option<Vec<f64>> = layout.map(<[f64]>::to_vec);
+    for (i, weights) in others {
+        match (&merged, weights) {
+            (_, None) => {}
+            (None, Some(w)) => merged = Some(w.to_vec()),
+            (Some(m), Some(w)) => {
+                if let Some(id) = m.iter().zip(w).position(|(&a, &b)| !agree(a, b)) {
+                    return Err(wrap(
+                        i,
+                        Error::InvalidParameter(format!(
+                            "its weights disagree with the other structures of the call for the label at position {id} in order of first appearance in the reference: {} and {}",
+                            w[id], m[id]
+                        )),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(merged)
 }

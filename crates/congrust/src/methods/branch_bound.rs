@@ -325,6 +325,10 @@ pub struct BranchBoundWorkspace {
 }
 
 impl GroupAligner for BranchBoundKernel {
+    fn weights_unsupported(&self) -> Option<&'static str> {
+        Some("BranchBoundAlign")
+    }
+
     type Prepared = BranchBoundPrepared;
     type Workspace = BranchBoundWorkspace;
 

@@ -457,12 +457,6 @@ fn errors_name_the_problem_and_degenerate_inputs_return() {
     .contains("disagree"));
     assert!(message(PeriodicAlign::new().unwrap().align(&with_cell, &plain)).contains("only one"));
 
-    let weights = [1.0; 4];
-    let weighted = Structure::new(&points).with_weights(&weights).unwrap();
-    assert!(message(aligner.align(&weighted, &plain)).contains("weights are not supported yet"));
-    let best = BestOf::new(vec![FrameAlign::new().into()]).unwrap();
-    assert!(message(best.align(&plain, &weighted)).contains("weights are not supported yet"));
-
     for n in [1usize, 2] {
         let few = &points[..n];
         let one = vec!["x"; n];
@@ -556,4 +550,353 @@ fn non_contiguous_labels_match_index_groups_bit_for_bit() {
             assert_eq!(new.distance().to_bits(), old.distance().to_bits());
         }
     }
+}
+
+fn weighted_sum(
+    reference: &[Point],
+    aligned: &[Point],
+    weights: &[f64],
+    cell: Option<&Cell>,
+) -> f64 {
+    reference
+        .iter()
+        .zip(aligned)
+        .zip(weights)
+        .map(|((r, a), w)| {
+            let d = std::array::from_fn(|k| a[k] - r[k]);
+            let d = cell.map_or(d, |c| c.min_image(d).0);
+            w * d.iter().map(|x| x * x).sum::<f64>()
+        })
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn strings(labels: &[u8]) -> Vec<String> {
+    labels.iter().map(|l| format!("e{l}")).collect()
+}
+
+fn periodic_structures<'a>(
+    reference: &'a [Point],
+    target: &'a [Point],
+    names: &[String],
+    cell: &Cell,
+    weights: Option<&'a [f64]>,
+) -> (Structure<'a>, Structure<'a>) {
+    let a = Structure::new(reference).with_labels(names).unwrap();
+    let a = match weights {
+        Some(w) => a.with_weights(w).unwrap(),
+        None => a,
+    };
+    let b = Structure::new(target).with_labels(names).unwrap();
+    (a.with_cell(cell.clone()), b.with_cell(cell.clone()))
+}
+
+fn atom_weights(labels: &[u8], by_label: [f64; 2]) -> Vec<f64> {
+    labels.iter().map(|&l| by_label[l as usize]).collect()
+}
+
+fn close(a: &Alignment, b: &Alignment, scale: f64, tol: f64) {
+    assert_eq!(a.permutation(), b.permutation());
+    assert_eq!(a.inverted(), b.inverted());
+    for k in 0..3 {
+        assert!((a.translation()[k] - b.translation()[k]).abs() < tol);
+        for l in 0..3 {
+            assert!((a.rotation()[k][l] - b.rotation()[k][l]).abs() < tol);
+        }
+    }
+    assert!((a.distance() - scale * b.distance()).abs() < tol * (1.0 + a.distance()));
+    assert!((a.rmsd() - b.rmsd()).abs() < tol);
+    assert!((a.max_deviation() - b.max_deviation()).abs() < tol);
+}
+
+#[test]
+fn uniform_weights_scale() {
+    let names = ["O", "H"];
+    let c = 4.0;
+    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    let best = BestOf::new(vec![FrameAlign::new().into(), IterativeAlign::new().into()]).unwrap();
+    for (i, (reference, target, labels)) in pairs().into_iter().enumerate().take(6) {
+        let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+        let weights = vec![c; reference.len()];
+        let plain = (labelled(&reference, &labels), labelled(&target, &labels));
+        let heavy = (
+            labelled(&reference, &labels)
+                .with_weights(&weights)
+                .unwrap(),
+            labelled(&target, &labels),
+        );
+        for aligner in [
+            &IterativeAlign::new() as &dyn Aligner,
+            &spherical,
+            &FrameAlign::new(),
+            &best,
+        ] {
+            let unweighted = aligner.align(&plain.0, &plain.1).unwrap();
+            let weighted = aligner.align(&heavy.0, &heavy.1).unwrap();
+            close(&weighted, &unweighted, c.sqrt(), 1e-9);
+            assert_eq!(weighted.lower_bound(), None, "pair {i}");
+        }
+    }
+    let (reference, target, labels, cell) = periodic_pair();
+    let names = strings(&labels);
+    let weights = vec![c; reference.len()];
+    let periodic = |w: Option<&[f64]>| {
+        let (a, b) = periodic_structures(&reference, &target, &names, &cell, w);
+        PeriodicAlign::new().unwrap().align(&a, &b).unwrap()
+    };
+    close(&periodic(Some(&weights)), &periodic(None), c.sqrt(), 1e-9);
+}
+
+#[test]
+fn weighted_fit_is_optimal() {
+    let mut rng = ChaCha8Rng::seed_from_u64(5);
+    let reference: Vec<Point> = (0..8)
+        .map(|_| std::array::from_fn(|k| rng.gen_range(-2.0..2.0) * (k as f64 + 1.0)))
+        .collect();
+    let labels = two_labels(4, 8);
+    let integer = atom_weights(&labels, [3.0, 1.0]);
+    let mut target = transform(
+        &reference,
+        &random_rotation(&mut rng),
+        1.0,
+        [1.0, 2.0, -3.0],
+    );
+    for p in &mut target {
+        for c in p.iter_mut() {
+            *c += 0.3 * rng.gen_range(-1.0..1.0);
+        }
+    }
+    let names = ["O", "H"];
+    let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+    let weighted = IterativeAlign::new()
+        .align(
+            &labelled(&reference, &labels)
+                .with_weights(&integer)
+                .unwrap(),
+            &labelled(&target, &labels),
+        )
+        .unwrap();
+    let unweighted = IterativeAlign::new()
+        .align(&labelled(&reference, &labels), &labelled(&target, &labels))
+        .unwrap();
+    let identity: Vec<u32> = (0..8).collect();
+    assert_eq!(weighted.permutation().0, identity);
+    assert!((0..3)
+        .any(|k| (0..3)
+            .any(|l| (weighted.rotation()[k][l] - unweighted.rotation()[k][l]).abs() > 1e-4)));
+
+    let (mut repeated_reference, mut repeated_target) = (Vec::new(), Vec::new());
+    for (i, &w) in integer.iter().enumerate() {
+        for _ in 0..w as usize {
+            repeated_reference.push(reference[i]);
+            repeated_target.push(target[i]);
+        }
+    }
+    let closed =
+        congrust::blocks::kabsch::fit(&repeated_reference, &repeated_target, false).unwrap();
+    for k in 0..3 {
+        assert!((weighted.translation()[k] - closed.translation()[k]).abs() < 1e-10);
+        for l in 0..3 {
+            assert!((weighted.rotation()[k][l] - closed.rotation()[k][l]).abs() < 1e-10);
+        }
+    }
+    let moved = weighted.apply(&target).unwrap();
+    let mass: f64 = integer.iter().sum();
+    for k in 0..3 {
+        let centroid =
+            |p: &[Point]| p.iter().zip(&integer).map(|(p, w)| w * p[k]).sum::<f64>() / mass;
+        assert!((centroid(&moved) - centroid(&reference)).abs() < 1e-10);
+    }
+    let direct = weighted_sum(&reference, &moved, &integer, None);
+    assert!((direct - weighted.distance()).abs() < 1e-12);
+    assert!((weighted.rmsd() - direct / mass.sqrt()).abs() < 1e-12);
+    let (_, max) = deviations(&reference, &moved);
+    assert!((weighted.max_deviation() - max).abs() < 1e-12);
+}
+
+#[test]
+fn weighted_changes_result() {
+    let mut rng = ChaCha8Rng::seed_from_u64(8);
+    let reference: Vec<Point> = (0..9)
+        .map(|_| std::array::from_fn(|k| rng.gen_range(-2.0..2.0) * (k as f64 + 1.0)))
+        .collect();
+    let labels = two_labels(3, 9);
+    let mut target = transform(&reference, &random_rotation(&mut rng), 1.0, [1.0, 0.0, 2.0]);
+    for p in target.iter_mut().skip(3) {
+        for c in p.iter_mut() {
+            *c += 0.8 * rng.gen_range(-1.0..1.0);
+        }
+    }
+    let weights = atom_weights(&labels, [100.0, 1.0]);
+    let names = ["Fe", "H"];
+    let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    for aligner in [
+        &IterativeAlign::new() as &dyn Aligner,
+        &spherical,
+        &FrameAlign::new(),
+    ] {
+        let weighted = aligner
+            .align(
+                &labelled(&reference, &labels)
+                    .with_weights(&weights)
+                    .unwrap(),
+                &labelled(&target, &labels),
+            )
+            .unwrap();
+        let plain = aligner
+            .align(&labelled(&reference, &labels), &labelled(&target, &labels))
+            .unwrap();
+        let own = weighted_sum(
+            &reference,
+            &weighted.apply(&target).unwrap(),
+            &weights,
+            None,
+        );
+        assert!((own - weighted.distance()).abs() < 1e-10);
+        let under_weights =
+            weighted_sum(&reference, &plain.apply(&target).unwrap(), &weights, None);
+        assert!(
+            weighted.distance() < under_weights - 1e-3,
+            "{} {under_weights}",
+            weighted.distance()
+        );
+    }
+}
+
+#[test]
+fn periodic_weights_follow_the_minimum_image_objective() {
+    let (reference, target, labels, cell) = periodic_pair();
+    let names = strings(&labels);
+    let weights = atom_weights(&labels, [10.0, 0.5]);
+    let aligner = PeriodicAlign::new().unwrap();
+    let (a, b) = periodic_structures(&reference, &target, &names, &cell, Some(&weights));
+    let weighted = aligner.align(&a, &b).unwrap();
+    let (a, b) = periodic_structures(&reference, &target, &names, &cell, None);
+    let plain = aligner.align(&a, &b).unwrap();
+    let direct = weighted_sum(
+        &reference,
+        &weighted.apply(&target).unwrap(),
+        &weights,
+        Some(&cell),
+    );
+    assert!((direct - weighted.distance()).abs() < 1e-10);
+    let under_weights = weighted_sum(
+        &reference,
+        &plain.apply(&target).unwrap(),
+        &weights,
+        Some(&cell),
+    );
+    assert!(weighted.distance() <= under_weights + 1e-10);
+    let mass: f64 = weights.iter().sum();
+    assert!((weighted.rmsd() - direct / mass.sqrt()).abs() < 1e-10);
+}
+
+#[test]
+fn weight_errors_and_rules() {
+    let points: Vec<Point> = (0..6)
+        .map(|i| [i as f64, (i * i) as f64 * 0.3, 0.5 * (i % 3) as f64])
+        .collect();
+    let labels = ["x", "x", "x", "y", "y", "y"];
+    let message = |result: Result<Alignment, Error>| result.unwrap_err().to_string();
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut w = [1.0; 6];
+        w[2] = bad;
+        assert!(Structure::new(&points).with_weights(&w).is_err(), "{bad}");
+    }
+    let w = [2.0, 2.0, 2.0, 1.0, 1.0, 1.0];
+    let uneven = [2.0, 2.0, 3.0, 1.0, 1.0, 1.0];
+    let heavier = [3.0, 3.0, 3.0, 1.0, 1.0, 1.0];
+    let plain = labelled(&points, &labels);
+    let aligner = IterativeAlign::new();
+    let text = message(aligner.align(&plain.clone().with_weights(&uneven).unwrap(), &plain));
+    assert!(text.contains("differ within"), "{text}");
+    let text = message(aligner.align(
+        &plain.clone().with_weights(&w).unwrap(),
+        &plain.clone().with_weights(&heavier).unwrap(),
+    ));
+    assert!(text.contains("differently"), "{text}");
+
+    let weighted = plain.clone().with_weights(&w).unwrap();
+    let one = aligner.align(&weighted, &plain).unwrap();
+    let swapped = aligner.align(&plain, &weighted).unwrap();
+    let both = aligner.align(&weighted, &weighted).unwrap();
+    assert_eq!(one.distance().to_bits(), both.distance().to_bits());
+    assert_eq!(swapped.distance().to_bits(), both.distance().to_bits());
+
+    let bb = BranchBoundAlign::new();
+    assert!(message(bb.align(&weighted, &plain)).contains("BranchBoundAlign"));
+    let best = BestOf::new(vec![
+        FrameAlign::new().into(),
+        BranchBoundAlign::new().into(),
+    ])
+    .unwrap();
+    assert!(message(best.align(&plain, &weighted)).contains("BranchBoundAlign"));
+    assert!(bb.align(&plain, &plain).is_ok());
+
+    let (reference, target, pl, cell) = periodic_pair();
+    let names = strings(&pl);
+    let weights = atom_weights(&pl, [2.0, 1.0]);
+    let periodic = PeriodicAlign::new()
+        .unwrap()
+        .with_method(congrust::PeriodicMethod::BranchBound);
+    let a = Structure::new(&reference)
+        .with_labels(&names)
+        .unwrap()
+        .with_weights(&weights)
+        .unwrap()
+        .with_cell(cell.clone());
+    let b = Structure::new(&target)
+        .with_labels(&names)
+        .unwrap()
+        .with_cell(cell);
+    assert!(message(periodic.align(&a, &b)).contains("BranchBound"));
+}
+
+#[test]
+fn weighted_batches_match_single_aligns() {
+    let names = ["O", "H"];
+    let all = pairs();
+    let (reference, _, labels) = &all[0];
+    let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+    let weights = atom_weights(&all[0].2, [3.0, 0.5]);
+    let targets: Vec<(Vec<Point>, Vec<&str>)> = all
+        .iter()
+        .take(5)
+        .map(|(_, t, l)| (t.clone(), l.iter().map(|&l| names[l as usize]).collect()))
+        .collect();
+    let reference_structure = labelled(reference, &labels).with_weights(&weights).unwrap();
+    let structures: Vec<Structure> = targets.iter().map(|(t, l)| labelled(t, l)).collect();
+    let aligner = FrameAlign::new();
+    for threads in [1, 24] {
+        let opts = congrust::BatchOptions {
+            threads: Some(threads),
+            ..Default::default()
+        };
+        let many = aligner
+            .align_many(&reference_structure, &structures, &opts)
+            .unwrap();
+        for (j, s) in structures.iter().enumerate() {
+            let single = aligner.align(&reference_structure, s).unwrap();
+            assert_eq!(many.get(j).unwrap(), single, "threads {threads} target {j}");
+        }
+    }
+    let mut all_structures = vec![reference_structure.clone()];
+    all_structures.extend(structures.iter().cloned());
+    let matrix = aligner
+        .pairwise(&all_structures, None, &Default::default())
+        .unwrap();
+    assert_eq!(matrix.shape(), (6, 6));
+    assert_eq!(matrix.get(0).unwrap().distance(), 0.0);
+
+    let other: Vec<f64> = weights.iter().map(|w| w * 2.0).collect();
+    let mut clashing = structures.clone();
+    clashing[3] = labelled(&targets[3].0, &targets[3].1)
+        .with_weights(&other)
+        .unwrap();
+    let error = aligner
+        .align_many(&reference_structure, &clashing, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("structure 3"), "{error}");
 }

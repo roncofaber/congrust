@@ -227,6 +227,38 @@ impl Alignment {
         self
     }
 
+    /// Recomputes the metrics of this transform under per-atom `weights` in the reference's order: `distance = sqrt(sum w d^2)`, `rmsd = sqrt(sum w d^2 / sum w)`, and the unweighted `max_deviation`. A result with a cell uses minimum-image deviations. Any certificate is dropped, since bounds are for the unweighted objective.
+    pub(crate) fn weighted(
+        mut self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+    ) -> Self {
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let (mut total, mut mass, mut worst) = (0.0f64, 0.0f64, 0.0f64);
+        for ((r, &j), &w) in reference.iter().zip(&self.permutation.0).zip(weights) {
+            let m = rotate(&self.rotation, s, target[j as usize]);
+            let mut d: Point = std::array::from_fn(|k| m[k] + self.translation[k] - r[k]);
+            if let Some(cell) = &self.cell {
+                d = cell.min_image(d).0;
+            }
+            let squared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            total += w * squared;
+            mass += w;
+            worst = worst.max(squared.sqrt());
+        }
+        self.distance = total.sqrt();
+        self.rmsd = if mass > 0.0 {
+            (total / mass).sqrt()
+        } else {
+            0.0
+        };
+        self.max_deviation = worst;
+        self.lower_bound = None;
+        self.certified = false;
+        self
+    }
+
     /// Stores the cell, wraps the translation into it and records the largest minimum-image deviation. `reference` and `target` are the raw coordinates.
     pub(crate) fn finish_periodic(
         mut self,

@@ -308,12 +308,13 @@ impl PeriodicKernel {
         Ok(())
     }
 
-    /// Assigns each reference atom to a target atom of its group by minimum-image squared distance to the moved target shifted by `t`; fills `ws.perm` and returns the total squared distance.
+    /// Assigns each reference atom to a target atom of its group by minimum-image squared distance to the moved target shifted by `t`; fills `ws.perm` and returns the total squared distance, weighted per reference atom when `weights` is given. Weights are constant within a group, so they do not change the assignment.
     fn assign(
         &self,
         reference: &[Point],
         moved: &[Point],
         t: Point,
+        weights: Option<&[f64]>,
         ws: &mut PeriodicWorkspace,
     ) -> Result<f64> {
         ws.perm.clear();
@@ -336,26 +337,28 @@ impl PeriodicKernel {
             let (chosen, _) = assignment::solve_with(&mut ws.assign, &ws.cost, k, k)?;
             for (row, &col) in chosen.iter().enumerate() {
                 ws.perm[group[row] as usize] = group[col as usize];
-                total += ws.cost[row * k + col as usize];
+                let cost = ws.cost[row * k + col as usize];
+                total += weights.map_or(cost, |w| w[group[row] as usize] * cost);
             }
         }
         Ok(total)
     }
 
-    /// Alternates assignment and the mean-residual translation update from `t0` until the permutation repeats or `max_iter`; returns the best distance seen with its translation and permutation.
+    /// Alternates assignment and the mean-residual translation update from `t0` until the permutation repeats or `max_iter`; returns the best distance seen with its translation and permutation. With `weights` the distance and the translation update are weighted.
     fn refine(
         &self,
         reference: &[Point],
         moved: &[Point],
         t0: Point,
+        weights: Option<&[f64]>,
         ws: &mut PeriodicWorkspace,
     ) -> Result<(f64, Point, Vec<u32>)> {
-        let n = reference.len() as f64;
+        let n = weights.map_or(reference.len() as f64, |w| w.iter().sum());
         let mut t = t0;
         let mut best: Option<(f64, Point, Vec<u32>)> = None;
         let mut previous: Vec<u32> = Vec::new();
         for iteration in 0..=self.max_iter {
-            let distance = self.assign(reference, moved, t, ws)?.sqrt();
+            let distance = self.assign(reference, moved, t, weights, ws)?.sqrt();
             if best.as_ref().is_none_or(|b| distance < b.0) {
                 best = Some((distance, t, ws.perm.clone()));
             }
@@ -370,8 +373,9 @@ impl PeriodicKernel {
                     a[1] - b[1] - t[1],
                     a[2] - b[2] - t[2],
                 ]);
+                let w = weights.map_or(1.0, |w| w[i]);
                 for k in 0..3 {
-                    sum[k] += d[k];
+                    sum[k] += w * d[k];
                 }
             }
             for k in 0..3 {
@@ -380,6 +384,33 @@ impl PeriodicKernel {
             std::mem::swap(&mut previous, &mut ws.perm);
         }
         best.ok_or_else(|| Error::Degenerate("the refinement produced no alignment".into()))
+    }
+
+    /// Refits `found` under per-atom `weights`: the lattice operation is kept, and the translation and permutation are re-refined against the weighted minimum-image objective.
+    fn refit_periodic_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+        found: Alignment,
+    ) -> Result<Alignment> {
+        let s = if found.inverted { -1.0 } else { 1.0 };
+        let r = &found.rotation;
+        let moved: Vec<Point> = target
+            .iter()
+            .map(|p| {
+                std::array::from_fn(|k| s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]))
+            })
+            .collect();
+        let mut ws = self.workspace();
+        let (_, t, perm) =
+            self.refine(reference, &moved, found.translation, Some(weights), &mut ws)?;
+        Ok(
+            Alignment::new(0.0, found.rotation, t, found.inverted, Permutation(perm))
+                .with_source(found.source)
+                .finish_periodic(&self.cell, reference, target)
+                .weighted(reference, target, weights),
+        )
     }
 
     fn tolerance(&self, distance: f64) -> f64 {
@@ -521,7 +552,7 @@ impl PeriodicKernel {
             let t0: Point = std::array::from_fn(|k| {
                 f[0] * lattice[0][k] + f[1] * lattice[1][k] + f[2] * lattice[2][k]
             });
-            let (distance, t, perm) = self.refine(&reference.points, &moved, t0, ws)?;
+            let (distance, t, perm) = self.refine(&reference.points, &moved, t0, None, ws)?;
             let key = (c.op, rank);
             if best
                 .as_ref()
@@ -626,14 +657,14 @@ impl Space for TranslationSpace<'_> {
     fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
         let value = self
             .method
-            .assign(self.reference, &self.moved, self.centre, self.ws)?
+            .assign(self.reference, &self.moved, self.centre, None, self.ws)?
             .sqrt();
         if value >= self.incumbent.distance {
             return Ok(());
         }
         let (distance, t, perm) =
             self.method
-                .refine(self.reference, &self.moved, self.centre, self.ws)?;
+                .refine(self.reference, &self.moved, self.centre, None, self.ws)?;
         if distance < self.incumbent.distance {
             let op = &self.method.ops[usize::from(domain)];
             self.incumbent =
@@ -680,6 +711,21 @@ impl GroupAligner for PeriodicKernel {
 
     fn periodic_cell(&self) -> Option<&Cell> {
         Some(&self.cell)
+    }
+
+    fn weights_unsupported(&self) -> Option<&'static str> {
+        (self.method == PeriodicMethod::BranchBound)
+            .then_some("PeriodicAlign with the BranchBound method")
+    }
+
+    fn refit_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+        found: Alignment,
+    ) -> Result<Alignment> {
+        self.refit_periodic_weighted(reference, target, weights, found)
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<PeriodicPrepared> {
@@ -1131,14 +1177,14 @@ mod tests {
                     cube.centre[k] + u * cube.half[k]
                 });
                 let truth = method
-                    .assign(&reference, &moved, at(f), &mut truth_ws)
+                    .assign(&reference, &moved, at(f), None, &mut truth_ws)
                     .unwrap();
                 assert!(lb <= truth * (1.0 + 1e-12) + 1e-12, "{lb} > {truth}");
             }
             informative += usize::from(lb > 0.0);
             let centre = space.centre;
             let at_centre = method
-                .assign(&reference, &moved, centre, &mut truth_ws)
+                .assign(&reference, &moved, centre, None, &mut truth_ws)
                 .unwrap();
             let point_bound = method
                 .bound(
@@ -1179,8 +1225,9 @@ mod tests {
         let mut ws = method.workspace();
         let mut moved = Vec::new();
         method.move_target(0, &t.points, &mut moved);
-        let (distance, translation, permutation) =
-            method.refine(&r.points, &moved, [0.0; 3], &mut ws).unwrap();
+        let (distance, translation, permutation) = method
+            .refine(&r.points, &moved, [0.0; 3], None, &mut ws)
+            .unwrap();
         assert!(distance > 1.0);
         let seed = Alignment::new(
             distance,

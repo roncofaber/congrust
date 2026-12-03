@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use crate::batch::{self, Alignments, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
-use crate::structure::Canonical;
+use crate::structure::{merge_label_weights, Canonical};
 use crate::{Alignment, Error, Point, Result, Structure};
 
 /// Aligns one structure onto another; atoms pair only within equal labels.
@@ -66,6 +66,22 @@ pub trait GroupAligner: Sync {
         let target = self.prepare(target)?;
         let mut ws = self.workspace();
         self.align_prepared(&reference, &target, &mut ws)
+    }
+
+    /// The name of the method when its search or certificate is only valid for the unweighted objective, so that weighted structures are rejected.
+    fn weights_unsupported(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Refits a result found by the unweighted search under per-atom `weights` in the reference's order, giving absolute transforms and weighted metrics.
+    fn refit_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+        found: Alignment,
+    ) -> Result<Alignment> {
+        crate::blocks::refine::refit_weighted(reference, target, weights, self.groups(), found)
     }
 
     /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`.
@@ -242,12 +258,137 @@ fn orders_of<'a>(laid: &'a [Canonical]) -> Vec<Option<&'a [u32]>> {
     laid.iter().map(|c| c.target_order.as_deref()).collect()
 }
 
+/// A kernel whose results are refit under per-atom weights in the reference's order.
+struct Weighted<'k, K: GroupAligner> {
+    inner: &'k K,
+    weights: Vec<f64>,
+}
+
+struct WeightedPrepared<P> {
+    inner: P,
+    points: Vec<Point>,
+}
+
+impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
+    type Prepared = WeightedPrepared<K::Prepared>;
+    type Workspace = K::Workspace;
+
+    fn groups(&self) -> &Groups {
+        self.inner.groups()
+    }
+
+    fn symmetric(&self) -> bool {
+        self.inner.symmetric()
+    }
+
+    fn periodic_cell(&self) -> Option<&Cell> {
+        self.inner.periodic_cell()
+    }
+
+    fn prepare(&self, structure: &[Point]) -> Result<Self::Prepared> {
+        Ok(WeightedPrepared {
+            inner: self.inner.prepare(structure)?,
+            points: structure.to_vec(),
+        })
+    }
+
+    fn workspace(&self) -> K::Workspace {
+        self.inner.workspace()
+    }
+
+    fn align_prepared(
+        &self,
+        reference: &Self::Prepared,
+        target: &Self::Prepared,
+        ws: &mut K::Workspace,
+    ) -> Result<Alignment> {
+        let found = self
+            .inner
+            .align_prepared(&reference.inner, &target.inner, ws)?;
+        self.inner
+            .refit_weighted(&reference.points, &target.points, &self.weights, found)
+    }
+
+    fn transposed(&self, forward: &Alignment) -> Result<Alignment> {
+        self.inner.transposed(forward)
+    }
+}
+
+fn many_with<A: GroupAligner>(
+    kernel: &A,
+    reference: &[Point],
+    laid: &[Canonical],
+    out: batch::Output,
+) -> Result<Alignments> {
+    let prepared_reference = kernel.prepare(reference)?;
+    let prepared =
+        batch::prepare_with(kernel, laid.len(), |i| &laid[i].target).map_err(prepare_error)?;
+    let mut result = batch::run_grid(
+        kernel,
+        std::slice::from_ref(&prepared_reference),
+        &prepared,
+        out,
+    )?;
+    restore_permutations(&mut result, &[None], &orders_of(laid));
+    Ok(result)
+}
+
+fn pairs_with<A: GroupAligner>(
+    kernel: &A,
+    rows: &[Canonical],
+    columns: Option<&[Canonical]>,
+    out: batch::Output,
+) -> Result<Alignments> {
+    let prepared_rows =
+        batch::prepare_with(kernel, rows.len(), |i| &rows[i].target).map_err(prepare_error)?;
+    let row_orders = orders_of(rows);
+    let (mut result, orders) = match columns {
+        None => (
+            batch::run_pairs(kernel, &prepared_rows, out)?,
+            row_orders.clone(),
+        ),
+        Some(columns) => {
+            let prepared = batch::prepare_with(kernel, columns.len(), |i| &columns[i].target)
+                .map_err(|(i, e)| Error::InvalidParameter(format!("others[{i}]: {e}")))?;
+            (
+                batch::run_grid(kernel, &prepared_rows, &prepared, out)?,
+                orders_of(columns),
+            )
+        }
+    };
+    restore_permutations(&mut result, &row_orders, &orders);
+    Ok(result)
+}
+
+fn per_atom(ids: &[u32], label_weights: &[f64]) -> Vec<f64> {
+    ids.iter().map(|&id| label_weights[id as usize]).collect()
+}
+
+impl<K: Recompose + GroupAligner> Labelled<K> {
+    fn check_weights(&self) -> Result<()> {
+        match self.template.weights_unsupported() {
+            Some(name) => Err(Error::InvalidParameter(format!(
+                "{name} does not support weights: its search and lower bound are for the unweighted objective"
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
 impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
     fn align(&self, reference: &Structure, target: &Structure) -> Result<Alignment> {
         let canonical = Canonical::new(reference, target)?;
         self.check_cell(canonical.cell.is_some())?;
+        let weights = canonical.atom_weights();
+        if weights.is_some() {
+            self.check_weights()?;
+        }
         let kernel = self.kernel(&canonical.ids, canonical.cell.as_ref())?;
-        let found = kernel.align(canonical.reference, &canonical.target)?;
+        let mut found = kernel.align(canonical.reference, &canonical.target)?;
+        if let Some(weights) = weights {
+            found =
+                kernel.refit_weighted(canonical.reference, &canonical.target, &weights, found)?;
+        }
         Ok(canonical.restore(found))
     }
 
@@ -265,18 +406,25 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
         let out = opts.output();
         batch::in_pool(opts.threads, || {
             let laid = lay_out(reference, targets, in_structure)?;
-            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
-            let prepared_reference = kernel.prepare(own.reference)?;
-            let prepared = batch::prepare_with(&*kernel, laid.len(), |i| &laid[i].target)
-                .map_err(prepare_error)?;
-            let mut result = batch::run_grid(
-                &*kernel,
-                std::slice::from_ref(&prepared_reference),
-                &prepared,
-                out,
+            let weights = merge_label_weights(
+                own.label_weights.as_deref(),
+                laid.iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, c.label_weights.as_deref())),
+                in_structure,
             )?;
-            restore_permutations(&mut result, &[None], &orders_of(&laid));
-            Ok(result)
+            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
+            match weights {
+                None => many_with(&*kernel, own.reference, &laid, out),
+                Some(w) => {
+                    self.check_weights()?;
+                    let weighted = Weighted {
+                        inner: &*kernel,
+                        weights: per_atom(&own.ids, &w),
+                    };
+                    many_with(&weighted, own.reference, &laid, out)
+                }
+            }
         })?
     }
 
@@ -304,29 +452,36 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
                 })?),
                 None => None,
             };
-            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
-            let prepared_rows = batch::prepare_with(&*kernel, rows.len(), |i| &rows[i].target)
-                .map_err(prepare_error)?;
-            let row_orders = orders_of(&rows);
-            let (mut result, orders) = match &columns {
-                None => (
-                    batch::run_pairs(&*kernel, &prepared_rows, out)?,
-                    row_orders.clone(),
-                ),
-                Some(columns) => {
-                    let prepared =
-                        batch::prepare_with(&*kernel, columns.len(), |i| &columns[i].target)
-                            .map_err(|(i, e)| {
-                                Error::InvalidParameter(format!("others[{i}]: {e}"))
-                            })?;
-                    (
-                        batch::run_grid(&*kernel, &prepared_rows, &prepared, out)?,
-                        orders_of(columns),
-                    )
-                }
+            let weights = merge_label_weights(
+                own.label_weights.as_deref(),
+                rows.iter()
+                    .enumerate()
+                    .map(|(i, c)| (i, c.label_weights.as_deref())),
+                in_structure,
+            )?;
+            let weights = match &columns {
+                None => weights,
+                Some(columns) => merge_label_weights(
+                    weights.as_deref(),
+                    columns
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| (i, c.label_weights.as_deref())),
+                    |i, e| Error::InvalidParameter(format!("others[{i}]: {e}")),
+                )?,
             };
-            restore_permutations(&mut result, &row_orders, &orders);
-            Ok(result)
+            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
+            match weights {
+                None => pairs_with(&*kernel, &rows, columns.as_deref(), out),
+                Some(w) => {
+                    self.check_weights()?;
+                    let weighted = Weighted {
+                        inner: &*kernel,
+                        weights: per_atom(&own.ids, &w),
+                    };
+                    pairs_with(&weighted, &rows, columns.as_deref(), out)
+                }
+            }
         })?
     }
 }

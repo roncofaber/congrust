@@ -98,6 +98,92 @@ pub fn iterate(
     ))
 }
 
+const WEIGHTED_MAX_ITER: usize = 100;
+
+/// Refits `found`, a result on the raw coordinates, under per-atom `weights` (reference order, constant within each group): the rotation is the weighted Kabsch fit about the weighted centroids and the permutation is reassigned until it repeats. Weights are constant within a group and atoms pair within groups, so the weighted target centroid does not depend on the permutation and assignment costs only scale per group. The result carries absolute transforms and weighted metrics.
+pub(crate) fn refit_weighted(
+    reference: &[Point],
+    target: &[Point],
+    weights: &[f64],
+    groups: &Groups,
+    found: Alignment,
+) -> Result<Alignment> {
+    let inverted = found.inverted;
+    let s = if inverted { -1.0 } else { 1.0 };
+    let mut perm = found.permutation.0.clone();
+    let mass: f64 = weights.iter().sum();
+    let weighted_centroid = |points: &mut dyn Iterator<Item = (f64, Point)>| -> Point {
+        let mut sum = [0.0; 3];
+        for (w, p) in points {
+            for k in 0..3 {
+                sum[k] += w * p[k];
+            }
+        }
+        sum.map(|x| x / mass)
+    };
+    let centroid_r = weighted_centroid(&mut weights.iter().copied().zip(reference.iter().copied()));
+    let centroid_t = weighted_centroid(
+        &mut weights
+            .iter()
+            .copied()
+            .zip(perm.iter().map(|&j| target[j as usize])),
+    );
+    let shift = |p: &Point, c: &Point| -> Point { std::array::from_fn(|k| p[k] - c[k]) };
+    let reference_centred: Vec<Point> = reference.iter().map(|p| shift(p, &centroid_r)).collect();
+    let target_centred: Vec<Point> = target.iter().map(|p| shift(p, &centroid_t)).collect();
+    let roots: Vec<f64> = weights.iter().map(|w| w.sqrt()).collect();
+    let scaled_reference: Vec<Point> = reference_centred
+        .iter()
+        .zip(&roots)
+        .map(|(p, &w)| p.map(|x| w * x))
+        .collect();
+
+    let mut assignment = assignment::Workspace::default();
+    let mut rotated = Vec::new();
+    let mut matched: Vec<Point> = Vec::with_capacity(perm.len());
+    let mut next = Vec::new();
+    let mut iteration = 0;
+    let rotation = loop {
+        matched.clear();
+        matched.extend(
+            perm.iter()
+                .zip(&roots)
+                .map(|(&j, &w)| target_centred[j as usize].map(|x| w * x)),
+        );
+        let (rotation, _) = fit_centered(&scaled_reference, &matched, inverted);
+        iteration += 1;
+        if iteration >= WEIGHTED_MAX_ITER {
+            break rotation;
+        }
+        rotate_into(&mut rotated, &rotation, s, &target_centred);
+        assign_into(
+            &reference_centred,
+            &rotated,
+            groups,
+            &mut assignment,
+            &mut next,
+            iteration > 1,
+        )?;
+        if next == perm {
+            break rotation;
+        }
+        std::mem::swap(&mut perm, &mut next);
+    };
+    let turned = rotated_point(&rotation, s, centroid_t);
+    let translation = std::array::from_fn(|k| centroid_r[k] - turned[k]);
+    Ok(
+        Alignment::new(0.0, rotation, translation, inverted, Permutation(perm))
+            .with_source(found.source)
+            .weighted(reference, target, weights),
+    )
+}
+
+fn rotated_point(rotation: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
+    std::array::from_fn(|k| {
+        s * (rotation[k][0] * p[0] + rotation[k][1] * p[1] + rotation[k][2] * p[2])
+    })
+}
+
 /// As `iterate`, leaving the permutation in `ws.perm`.
 fn iterate_core(
     reference: &[Point],

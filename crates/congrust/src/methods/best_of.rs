@@ -172,6 +172,16 @@ impl AnyKernel {
         }
     }
 
+    fn weights_unsupported(&self) -> Option<&'static str> {
+        match self {
+            AnyKernel::Iterative(m) => m.weights_unsupported(),
+            AnyKernel::Spherical(m) => m.weights_unsupported(),
+            AnyKernel::Frame(m) => m.weights_unsupported(),
+            AnyKernel::BranchBound(m) => m.weights_unsupported(),
+            AnyKernel::Periodic(m) => m.weights_unsupported(),
+        }
+    }
+
     fn inverts(&self) -> bool {
         match self {
             AnyKernel::Iterative(m) => m.invert,
@@ -346,6 +356,23 @@ impl GroupAligner for BestOfKernel {
 
     fn symmetric(&self) -> bool {
         self.members.iter().all(AnyKernel::symmetric)
+    }
+
+    fn weights_unsupported(&self) -> Option<&'static str> {
+        self.members.iter().find_map(AnyKernel::weights_unsupported)
+    }
+
+    fn refit_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+        found: Alignment,
+    ) -> Result<Alignment> {
+        match &self.members[0] {
+            AnyKernel::Periodic(m) => m.refit_weighted(reference, target, weights, found),
+            _ => refine::refit_weighted(reference, target, weights, self.groups(), found),
+        }
     }
 
     fn periodic_cell(&self) -> Option<&Cell> {
