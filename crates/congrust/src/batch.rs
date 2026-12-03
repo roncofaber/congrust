@@ -603,15 +603,27 @@ mod tests {
     fn pools_built_by_another_process_are_not_reused() {
         let n = 11;
         let ours = std::process::id();
-        let first = {
-            let held = PooledThreads::checkout_as(n, ours.wrapping_add(1)).unwrap();
-            Arc::clone(held.pool.as_ref().unwrap())
-        };
-        drop(first);
+        let foreign = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .build()
+                .unwrap(),
+        );
+        pools()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(n)
+            .or_default()
+            .push((ours.wrapping_add(1), Arc::clone(&foreign)));
         let held = PooledThreads::checkout_as(n, ours).unwrap();
         assert_eq!(held.pid, ours);
+        assert!(!Arc::ptr_eq(&foreign, held.pool.as_ref().unwrap()));
         let cache = pools().lock().unwrap_or_else(|p| p.into_inner());
-        assert!(cache.get(&n).unwrap().iter().all(|(o, _)| *o == ours));
+        assert!(cache
+            .get(&n)
+            .unwrap()
+            .iter()
+            .all(|(o, p)| *o == ours && !Arc::ptr_eq(p, &foreign)));
     }
 
     #[test]

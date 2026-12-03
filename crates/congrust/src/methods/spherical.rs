@@ -885,7 +885,15 @@ mod tests {
         let mut rotated = Vec::new();
         let (mut old, mut new) = (0, 0);
         for _ in 0..10 {
-            let start = matmul(&exp_rotation([0.12, -0.1, 0.08]), &truth);
+            let axis = loop {
+                let v: [f64; 3] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
+                let n2: f64 = v.iter().map(|x| x * x).sum();
+                if n2 > 0.01 && n2 <= 1.0 {
+                    break v.map(|x| x / n2.sqrt());
+                }
+            };
+            let angle = rng.gen_range(0.1..0.2);
+            let start = matmul(&exp_rotation(axis.map(|x| x * angle)), &truth);
             let a = refine_peak_reference(
                 &reference,
                 &target,

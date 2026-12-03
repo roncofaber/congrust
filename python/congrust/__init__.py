@@ -450,7 +450,7 @@ class SphericalAlign(_Method):
     harmonic cutoff (0 to 64), which sets the rotation grid; memory grows as `lmax**4`.
     `n_peaks` is the number of grid peaks used as starting rotations for permutational
     refinement (alternating assignment and Kabsch fits); `n_refine_peaks` is how many of
-    the best peaks first get a local refinement off the grid by gradient ascent of the
+    the best peaks first get a local refinement off the grid by quasi-Newton (BFGS) steps on the
     overlap (0 to `n_peaks`; 0 turns it off). `groups`
     restricts matching as in `IterativeAlign`; with `None` all atoms form one group sized
     to each input. The rotation grid is built once at construction and shared by all atom

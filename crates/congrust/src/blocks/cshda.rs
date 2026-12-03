@@ -34,7 +34,7 @@ impl Workspace {
     }
 }
 
-/// As `distance`, but returns None when the result is at least `threshold`, usually without sorting every pair.
+/// As `distance`, but returns None when the result is at least `threshold`, usually without sorting every pair. After a None, `matched_target` is meaningless.
 pub fn distance_below(
     reference: &[Point],
     target: &[Point],
@@ -44,6 +44,14 @@ pub fn distance_below(
     threshold: f64,
 ) -> Result<Option<f64>> {
     validate(reference, target, reference_groups, target_groups)?;
+    if reference
+        .iter()
+        .chain(target)
+        .any(|p| !p.iter().all(|x| x.is_finite()))
+    {
+        let h = run(reference, target, reference_groups, target_groups, ws, None)?;
+        return Ok((h < threshold).then_some(h));
+    }
     let mut limit = f64::INFINITY;
     if threshold.is_finite() {
         limit = threshold * threshold * (1.0 + 1e-12);
@@ -313,6 +321,19 @@ mod tests {
                 assert_eq!(got, want, "case {case} threshold {t}");
             }
         }
+    }
+
+    #[test]
+    fn bounded_distance_agrees_with_distance_on_nan() {
+        let g = Groups::single(2);
+        let reference = [[0.0; 3], [1.0, 0.0, 0.0]];
+        let target = [[0.0; 3], [5.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]];
+        let tg = Groups::single(3);
+        let mut ws = Workspace::default();
+        let full = distance(&reference, &target, &g, &tg, &mut ws).unwrap();
+        assert_eq!(full, 4.0);
+        let got = distance_below(&reference, &target, &g, &tg, &mut ws, 2.0).unwrap();
+        assert_eq!(got, None);
     }
 
     #[test]

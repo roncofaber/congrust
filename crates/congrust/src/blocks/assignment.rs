@@ -70,6 +70,7 @@ pub fn solve_warm(
     Ok((cols, total))
 }
 
+/// As `solve_warm`; with `prechecked` the caller has already checked that every entry satisfies `|c| <= cost_bound(n_rows, n_cols)`.
 pub(crate) fn solve_warm_into(
     ws: &mut Workspace,
     cost: &[f64],
