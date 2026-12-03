@@ -21,9 +21,9 @@ use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, MIN_RADIU
 use crate::{CommonAlignment, Error, Point, Result, Side};
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-/// Cap on the atom-pair evaluations of one frames search, with each hit counting `HIT_COST` for its sort; about a few seconds of work.
-const MAX_FRAME_WORK: u64 = 6_000_000_000;
+/// Each atom pair within the tolerance costs this many pair evaluations in `CommonSearch::max_work`, for the sort of the hits.
 const HIT_COST: usize = 16;
+const DEFAULT_MAX_WORK: u64 = 6_000_000_000;
 const UNBOUNDED_RADIUS: f64 = 1e150;
 /// Frame candidates from pairs of basis atoms are enough when one of them matches this many atoms; otherwise single-vector candidates are added.
 const ENOUGH_MATCHED: usize = 3;
@@ -42,6 +42,8 @@ pub enum CommonMethod {
 
 /// Largest set of same-label atom pairs of two structures that one rigid motion (rotation, optional inversion, translation) brings within a tolerance.
 ///
+/// The frames search stops with `Error::InvalidParameter` once its work exceeds `max_work` (see `with_max_work`).
+///
 /// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i, compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it suits clusters and environments of tens to a few hundred atoms.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
@@ -55,6 +57,7 @@ pub struct CommonSearch {
     max_iter: usize,
     max_nodes: usize,
     max_expansions: usize,
+    max_work: Option<u64>,
     strict: bool,
 }
 
@@ -86,6 +89,7 @@ impl CommonSearch {
             max_iter: 50,
             max_nodes: 4000,
             max_expansions: 1_000_000,
+            max_work: Some(DEFAULT_MAX_WORK),
             strict: false,
         })
     }
@@ -148,6 +152,21 @@ impl CommonSearch {
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
+    }
+
+    /// Limit on the work of one frames search; `None` removes it. Work counts every candidate frame scored: the atom pairs compared (reference size times environment size) plus `HIT_COST` for each pair within the tolerance, so it grows with the number of centre pairs, `k_ref^2 * max_pairs` and the square of the atom count, and a tolerance far above the structure size makes every pair a hit. The default of 6e9 is a few seconds to ten seconds; the search then returns `Error::InvalidParameter` naming `max_work`.
+    pub fn with_max_work(mut self, max_work: Option<u64>) -> Result<Self> {
+        if max_work == Some(0) {
+            return Err(Error::InvalidParameter(
+                "max_work must be at least 1".into(),
+            ));
+        }
+        self.max_work = max_work;
+        Ok(self)
+    }
+
+    pub fn max_work(&self) -> Option<u64> {
+        self.max_work
     }
 
     pub fn tolerance(&self) -> f64 {
@@ -800,9 +819,10 @@ impl<'a> Run<'a> {
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
                     self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
-                    if ws.work > MAX_FRAME_WORK {
+                    if self.cfg.max_work.is_some_and(|limit| ws.work > limit) {
                         return Err(Error::InvalidParameter(format!(
-                            "the frames search exceeded its limit of {MAX_FRAME_WORK} atom-pair evaluations; reduce tolerance, max_pairs or k_ref, or use smaller structures"
+                            "the frames search exceeded max_work ({}); raise max_work (None removes the limit), or reduce tolerance, max_pairs or k_ref, or use smaller structures",
+                            self.cfg.max_work.unwrap_or(0)
                         )));
                     }
                 }
@@ -2042,6 +2062,8 @@ mod tests {
         assert!(c.clone().with_max_iter(0).is_err());
         assert!(c.clone().with_max_nodes(0).is_err());
         assert!(c.clone().with_max_expansions(0).is_err());
+        assert!(c.clone().with_max_work(Some(0)).is_err());
+        assert_eq!(c.clone().with_max_work(None).unwrap().max_work(), None);
         let p = [[0.0; 3], [1.0, 0.0, 0.0]];
         let mut ws = CommonSearchWorkspace::default();
         assert!(matches!(

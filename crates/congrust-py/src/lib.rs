@@ -992,6 +992,8 @@ struct Common {
     #[pyo3(get)]
     max_expansions: usize,
     #[pyo3(get)]
+    max_work: Option<u64>,
+    #[pyo3(get)]
     strict: bool,
     method: CommonSearch,
 }
@@ -999,7 +1001,7 @@ struct Common {
 #[pymethods]
 impl Common {
     #[new]
-    #[pyo3(signature = (tolerance, method, invert, k_ref, n_frames, max_pairs, min_matched, max_iter, max_nodes, max_expansions, strict))]
+    #[pyo3(signature = (tolerance, method, invert, k_ref, n_frames, max_pairs, min_matched, max_iter, max_nodes, max_expansions, max_work, strict))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         tolerance: f64,
@@ -1012,6 +1014,7 @@ impl Common {
         max_iter: usize,
         max_nodes: usize,
         max_expansions: usize,
+        max_work: Option<u64>,
         strict: bool,
     ) -> PyResult<Self> {
         let kind = match method {
@@ -1032,6 +1035,7 @@ impl Common {
             .and_then(|m| m.with_max_iter(max_iter))
             .and_then(|m| m.with_max_nodes(max_nodes))
             .and_then(|m| m.with_max_expansions(max_expansions))
+            .and_then(|m| m.with_max_work(max_work))
             .map_err(core_error)?;
         Ok(Common {
             tolerance,
@@ -1044,6 +1048,7 @@ impl Common {
             max_iter,
             max_nodes,
             max_expansions,
+            max_work,
             strict,
             method: built,
         })

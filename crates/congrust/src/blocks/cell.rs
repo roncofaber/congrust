@@ -1,4 +1,4 @@
-use crate::blocks::geometry::{cross, norm};
+use crate::blocks::geometry::{cross, dot, norm};
 use crate::{Error, Point, Result};
 
 const SINGULAR_TOL: f64 = 1e-9;
@@ -28,14 +28,14 @@ impl Cell {
         let unit = |v: &Point, n: f64| [v[0] / n, v[1] / n, v[2] / n];
         let (ua, ub, uc) = (unit(a, norms[0]), unit(b, norms[1]), unit(c, norms[2]));
         let ubc = cross(ub, uc);
-        let unit_det = ua[0] * ubc[0] + ua[1] * ubc[1] + ua[2] * ubc[2];
+        let unit_det = dot(ua, ubc);
         if !unit_det.is_finite() || unit_det.abs() <= SINGULAR_TOL {
             return Err(Error::InvalidParameter(
                 "cell is singular or nearly singular".into(),
             ));
         }
         let (bc, ca, ab) = (cross(*b, *c), cross(*c, *a), cross(*a, *b));
-        let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+        let det = dot(*a, bc);
         // Columns of the inverse are the cross products divided by the determinant.
         let mut inverse = [[0.0; 3]; 3];
         for k in 0..3 {

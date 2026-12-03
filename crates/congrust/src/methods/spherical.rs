@@ -44,7 +44,7 @@ impl SphericalAlign {
         let width = 4.0 * scale * scale;
         if !width.is_normal() || !(1.0 / width).is_normal() {
             return Err(Error::InvalidParameter(format!(
-                "scale {scale} is too small or too large, use a value between 7.5e-155 and 1.05e154"
+                "scale {scale} is too small or too large, use a value between 7.5e-155 and 3.3e153"
             )));
         }
         if lmax > MAX_LMAX {

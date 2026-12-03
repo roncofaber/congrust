@@ -1,5 +1,4 @@
 import pickle
-import time
 
 import numpy as np
 import pytest
@@ -178,15 +177,15 @@ def test_cells_rules(rng):
 def test_settings_pickle_and_read_only(rng):
     search = congrust.CommonSearch(
         0.25, method="exact", invert=False, k_ref=3, n_frames=5, max_pairs=7, min_matched=4,
-        max_iter=9, max_nodes=11, max_expansions=13, strict=True,
+        max_iter=9, max_nodes=11, max_expansions=13, max_work=17, strict=True,
     )
     clone = pickle.loads(pickle.dumps(search))
     for s in (search, clone):
         assert (s.tolerance, s.method, s.invert, s.k_ref, s.n_frames, s.max_pairs) == (
             0.25, "exact", False, 3, 5, 7,
         )
-        assert (s.min_matched, s.max_iter, s.max_nodes, s.max_expansions, s.strict) == (
-            4, 9, 11, 13, True,
+        assert (s.min_matched, s.max_iter, s.max_nodes, s.max_expansions, s.max_work, s.strict) == (
+            4, 9, 11, 13, 17, True,
         )
     with pytest.raises(AttributeError):
         search.tolerance = 1.0
@@ -196,6 +195,9 @@ def test_settings_pickle_and_read_only(rng):
     )
     assert (defaults.max_pairs, defaults.min_matched, defaults.max_iter) == (64, 3, 50)
     assert (defaults.max_nodes, defaults.max_expansions, defaults.strict) == (4000, 1_000_000, False)
+    assert defaults.max_work == 6_000_000_000
+    unbounded = pickle.loads(pickle.dumps(congrust.CommonSearch(1.0, max_work=None)))
+    assert unbounded.max_work is None
 
     a, b, sa, sb, _ = pair(rng)
     result = congrust.CommonSearch(TOL).align(a, b, sa, sb)
@@ -211,7 +213,8 @@ def test_validation_errors(rng):
         with pytest.raises(ValueError, match="tolerance"):
             congrust.CommonSearch(bad)
     for bad in ({"method": "bogus"}, {"min_matched": 0}, {"k_ref": 1}, {"n_frames": 0},
-                {"max_pairs": 0}, {"max_iter": 0}, {"max_nodes": 0}, {"max_expansions": 0}):
+                {"max_pairs": 0}, {"max_iter": 0}, {"max_nodes": 0}, {"max_expansions": 0},
+                {"max_work": 0}, {"max_work": 1.5}):
         with pytest.raises(ValueError):
             congrust.CommonSearch(1.0, **bad)
     a, b, sa, sb, _ = pair(rng)
@@ -228,14 +231,11 @@ def test_validation_errors(rng):
         search.align(np.full((3, 3), np.nan), b[:3], ["A"] * 3, ["A"] * 3)
 
 
-def test_huge_tolerance_is_bounded(rng):
-    n = 40
-    a = rng.uniform(-4, 4, (n, 3))
-    b = rng.uniform(-4, 4, (n, 3))
-    start = time.monotonic()
-    with pytest.raises(ValueError, match="limit"):
-        congrust.CommonSearch(1e3).align(a, b, ["X"] * n, ["X"] * n)
-    assert time.monotonic() - start < 30
+def test_work_limit_raises_naming_max_work(rng):
+    a, b, sa, sb, _ = pair(rng)
+    with pytest.raises(ValueError, match="max_work"):
+        congrust.CommonSearch(TOL, max_work=1).align(a, b, sa, sb)
+    assert congrust.CommonSearch(TOL, max_work=None).align(a, b, sa, sb) is not None
 
 
 def test_clique_source_is_listed():
