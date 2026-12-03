@@ -84,6 +84,40 @@ pub trait GroupAligner: Sync {
         crate::blocks::refine::refit_weighted(reference, target, weights, self.groups(), found)
     }
 
+    /// Aligns and refits under `weights`; a combinator that chooses among several searches refits each before comparing.
+    #[allow(clippy::too_many_arguments)]
+    fn align_prepared_weighted(
+        &self,
+        reference: &Self::Prepared,
+        target: &Self::Prepared,
+        reference_points: &[Point],
+        target_points: &[Point],
+        weights: &[f64],
+        ws: &mut Self::Workspace,
+    ) -> Result<Alignment> {
+        let found = self.align_prepared(reference, target, ws)?;
+        self.refit_weighted(reference_points, target_points, weights, found)
+    }
+
+    fn align_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+    ) -> Result<Alignment> {
+        let prepared_reference = self.prepare(reference)?;
+        let prepared_target = self.prepare(target)?;
+        let mut ws = self.workspace();
+        self.align_prepared_weighted(
+            &prepared_reference,
+            &prepared_target,
+            reference,
+            target,
+            weights,
+            &mut ws,
+        )
+    }
+
     /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`.
     fn transposed(&self, forward: &Alignment) -> Result<Alignment> {
         forward.inverse()
@@ -302,11 +336,14 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         target: &Self::Prepared,
         ws: &mut K::Workspace,
     ) -> Result<Alignment> {
-        let found = self
-            .inner
-            .align_prepared(&reference.inner, &target.inner, ws)?;
-        self.inner
-            .refit_weighted(&reference.points, &target.points, &self.weights, found)
+        self.inner.align_prepared_weighted(
+            &reference.inner,
+            &target.inner,
+            &reference.points,
+            &target.points,
+            &self.weights,
+            ws,
+        )
     }
 
     fn transposed(&self, forward: &Alignment) -> Result<Alignment> {
@@ -384,11 +421,12 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
             self.check_weights()?;
         }
         let kernel = self.kernel(&canonical.ids, canonical.cell.as_ref())?;
-        let mut found = kernel.align(canonical.reference, &canonical.target)?;
-        if let Some(weights) = weights {
-            found =
-                kernel.refit_weighted(canonical.reference, &canonical.target, &weights, found)?;
-        }
+        let found = match weights {
+            None => kernel.align(canonical.reference, &canonical.target)?,
+            Some(weights) => {
+                kernel.align_weighted(canonical.reference, &canonical.target, &weights)?
+            }
+        };
         Ok(canonical.restore(found))
     }
 

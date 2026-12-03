@@ -172,6 +172,22 @@ impl AnyKernel {
         }
     }
 
+    fn refit_weighted(
+        &self,
+        reference: &[Point],
+        target: &[Point],
+        weights: &[f64],
+        found: Alignment,
+    ) -> Result<Alignment> {
+        match self {
+            AnyKernel::Iterative(m) => m.refit_weighted(reference, target, weights, found),
+            AnyKernel::Spherical(m) => m.refit_weighted(reference, target, weights, found),
+            AnyKernel::Frame(m) => m.refit_weighted(reference, target, weights, found),
+            AnyKernel::BranchBound(m) => m.refit_weighted(reference, target, weights, found),
+            AnyKernel::Periodic(m) => m.refit_weighted(reference, target, weights, found),
+        }
+    }
+
     fn weights_unsupported(&self) -> Option<&'static str> {
         match self {
             AnyKernel::Iterative(m) => m.weights_unsupported(),
@@ -341,6 +357,23 @@ impl BestOfKernel {
         Ok(BestOfKernel { members })
     }
 
+    fn check_prepared(
+        &self,
+        reference: &[AnyPrepared],
+        target: &[AnyPrepared],
+        ws: &[AnyWorkspace],
+    ) -> Result<()> {
+        if reference.len() != self.members.len()
+            || target.len() != self.members.len()
+            || ws.len() != self.members.len()
+        {
+            return Err(Error::InvalidParameter(
+                "prepared structure or workspace does not belong to this combinator".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn members(&self) -> &[AnyKernel] {
         &self.members
     }
@@ -362,19 +395,6 @@ impl GroupAligner for BestOfKernel {
         self.members.iter().find_map(AnyKernel::weights_unsupported)
     }
 
-    fn refit_weighted(
-        &self,
-        reference: &[Point],
-        target: &[Point],
-        weights: &[f64],
-        found: Alignment,
-    ) -> Result<Alignment> {
-        match &self.members[0] {
-            AnyKernel::Periodic(m) => m.refit_weighted(reference, target, weights, found),
-            _ => refine::refit_weighted(reference, target, weights, self.groups(), found),
-        }
-    }
-
     fn periodic_cell(&self) -> Option<&Cell> {
         self.members[0].cell()
     }
@@ -387,20 +407,35 @@ impl GroupAligner for BestOfKernel {
         self.members.iter().map(AnyKernel::workspace).collect()
     }
 
+    /// Refits every member's result under the weights before comparing, so the winner is the best weighted distance, the earlier member on exact ties, and each result is refit with its own member's settings.
+    fn align_prepared_weighted(
+        &self,
+        reference: &Vec<AnyPrepared>,
+        target: &Vec<AnyPrepared>,
+        reference_points: &[Point],
+        target_points: &[Point],
+        weights: &[f64],
+        ws: &mut Vec<AnyWorkspace>,
+    ) -> Result<Alignment> {
+        self.check_prepared(reference, target, ws)?;
+        let mut best: Option<Alignment> = None;
+        for (i, m) in self.members.iter().enumerate() {
+            let found = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
+            let a = m.refit_weighted(reference_points, target_points, weights, found)?;
+            if best.as_ref().is_none_or(|b| a.distance < b.distance) {
+                best = Some(a);
+            }
+        }
+        best.ok_or_else(|| Error::InvalidParameter("best-of needs at least one member".into()))
+    }
+
     fn align_prepared(
         &self,
         reference: &Vec<AnyPrepared>,
         target: &Vec<AnyPrepared>,
         ws: &mut Vec<AnyWorkspace>,
     ) -> Result<Alignment> {
-        if reference.len() != self.members.len()
-            || target.len() != self.members.len()
-            || ws.len() != self.members.len()
-        {
-            return Err(Error::InvalidParameter(
-                "prepared structure or workspace does not belong to this combinator".into(),
-            ));
-        }
+        self.check_prepared(reference, target, ws)?;
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
         let mirrored = self.members.iter().any(AnyKernel::inverts);
         let rotated = self

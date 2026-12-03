@@ -6,8 +6,8 @@ use congrust::methods::{
     PeriodicKernel, SphericalKernel,
 };
 use congrust::{
-    Aligner, Alignment, BranchBoundAlign, Error, FrameAlign, IterativeAlign, Label, PeriodicAlign,
-    Point, SphericalAlign, Structure,
+    Aligner, Alignment, AnyAligner, BranchBoundAlign, Error, FrameAlign, IterativeAlign, Label,
+    PeriodicAlign, Point, SphericalAlign, Structure,
 };
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -787,8 +787,23 @@ fn periodic_weights_follow_the_minimum_image_objective() {
         &weights,
         Some(&cell),
     );
-    assert!(weighted.distance() <= under_weights + 1e-10);
+    assert!(
+        weighted.distance() < under_weights - 1e-6,
+        "{} {under_weights}",
+        weighted.distance()
+    );
+    let moved = weighted.apply(&target).unwrap();
     let mass: f64 = weights.iter().sum();
+    for k in 0..3 {
+        let residual: f64 = reference
+            .iter()
+            .zip(&moved)
+            .zip(&weights)
+            .map(|((r, m), w)| w * cell.min_image(std::array::from_fn(|c| m[c] - r[c])).0[k])
+            .sum::<f64>()
+            / mass;
+        assert!(residual.abs() < 1e-8, "axis {k}: {residual}");
+    }
     assert!((weighted.rmsd() - direct / mass.sqrt()).abs() < 1e-10);
 }
 
@@ -899,4 +914,58 @@ fn weighted_batches_match_single_aligns() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("structure 3"), "{error}");
+}
+
+#[test]
+fn best_of_compares_members_under_the_weights() {
+    let names = ["a", "b"];
+    let weights_by_label = [30.0, 1.0];
+    let spherical = SphericalAlign::new(1.0, 6).unwrap();
+    let members: [(&str, AnyAligner); 3] = [
+        ("iterative", IterativeAlign::new().into()),
+        ("spherical", spherical.clone().into()),
+        ("frame", FrameAlign::new().into()),
+    ];
+    let best = BestOf::new(members.iter().map(|(_, m)| m.clone()).collect()).unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(404);
+    let mut differing = 0;
+    for case in 0..60 {
+        let n = 10;
+        let mut cloud = || -> Vec<Point> {
+            (0..n)
+                .map(|_| std::array::from_fn(|k| rng.gen_range(-2.0..2.0) * (k as f64 + 1.0)))
+                .collect()
+        };
+        let (reference, target) = (cloud(), cloud());
+        let labels = two_labels(5, n);
+        let weights = atom_weights(&labels, weights_by_label);
+        let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+        let a = labelled(&reference, &labels)
+            .with_weights(&weights)
+            .unwrap();
+        let b = labelled(&target, &labels);
+        let single: Vec<f64> = [
+            IterativeAlign::new().align(&a, &b).unwrap().distance(),
+            spherical.align(&a, &b).unwrap().distance(),
+            FrameAlign::new().align(&a, &b).unwrap().distance(),
+        ]
+        .to_vec();
+        let lowest = single.iter().copied().fold(f64::INFINITY, f64::min);
+        let highest = single.iter().copied().fold(0.0, f64::max);
+        differing += usize::from(highest - lowest > 1e-6);
+        let found = best.align(&a, &b).unwrap();
+        assert!(
+            found.distance() <= lowest,
+            "case {case}: {} vs {single:?}",
+            found.distance()
+        );
+        let batch = best
+            .align_many(&a, std::slice::from_ref(&b), &Default::default())
+            .unwrap();
+        assert_eq!(
+            batch.get(0).unwrap().distance().to_bits(),
+            found.distance().to_bits()
+        );
+    }
+    assert!(differing > 0, "no fixture separates the members");
 }
