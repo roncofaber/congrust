@@ -40,6 +40,20 @@ pub fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     (nodes, weights)
 }
 
+/// A Gauss-Legendre rule on [-1, 1] with `points` nodes, to build once and share between projections.
+#[derive(Debug, Clone)]
+pub struct Rule {
+    nodes: Vec<f64>,
+    weights: Vec<f64>,
+}
+
+impl Rule {
+    pub fn new(points: usize) -> Rule {
+        let (nodes, weights) = gauss_legendre(points.max(1));
+        Rule { nodes, weights }
+    }
+}
+
 /// Radial projection of a centred structure's Gaussian density: per group and radial node, the coefficients `f_lm(r)` of `sum_i exp(-|x - a_i|^2 / (2 sigma^2))` in spherical harmonics.
 ///
 /// Nodes are the Gauss-Legendre points of consecutive panels of width sigma starting at 0, so the nodes of a shorter structure are a prefix of a longer one's.
@@ -62,18 +76,29 @@ impl Projection {
         lmax: usize,
         points_per_sigma: usize,
     ) -> Projection {
-        let p = points_per_sigma.max(1);
+        Self::with_rule(centred, groups, scale, lmax, &Rule::new(points_per_sigma))
+    }
+
+    /// As `new`, reusing a quadrature rule built once for many structures.
+    pub fn with_rule(
+        centred: &[Point],
+        groups: &Groups,
+        scale: f64,
+        lmax: usize,
+        rule: &Rule,
+    ) -> Projection {
+        let p = rule.nodes.len();
+        let (xs, ws) = (&rule.nodes, &rule.weights);
         let harmonics = Harmonics::new(centred, lmax);
         let radius = harmonics.radii.iter().fold(0.0_f64, |m, &r| m.max(r));
         let panels = (((radius + TAIL_SIGMAS * scale) / scale).ceil() as usize).max(1);
-        let (xs, ws) = gauss_legendre(p);
         let nodes = panels * p;
         let width = (lmax + 1) * (lmax + 1);
         let n_groups = groups.iter().count();
         let mut radial = Vec::with_capacity(nodes);
         let mut weights = Vec::with_capacity(nodes);
         for panel in 0..panels {
-            for (x, w) in xs.iter().zip(&ws) {
+            for (x, w) in xs.iter().zip(ws) {
                 let r = (panel as f64 + 0.5 * (x + 1.0)) * scale;
                 radial.push(r);
                 weights.push(0.5 * scale * w * r * r);
@@ -236,7 +261,7 @@ mod tests {
     #[test]
     fn coefficients_match_pair_coefficients() {
         let mut rng = ChaCha8Rng::seed_from_u64(11);
-        let lmax = 8;
+        let lmax = 10;
         for (n, k) in [(12, 1), (40, 2), (120, 3)] {
             for scale in [0.5, 0.8, 1.5] {
                 let a = cloud(&mut rng, n, 1.2);
@@ -255,10 +280,45 @@ mod tests {
         let a = cloud(&mut rng, 30, 0.6);
         let b = cloud(&mut rng, 30, 2.0);
         for scale in [0.5, 0.8, 1.5] {
+            let nodes = |c: &[Point]| Projection::new(c, &groups, scale, 2, 4).n_nodes();
+            assert_ne!(nodes(&a), nodes(&b));
             for (x, y) in [(&a, &b), (&b, &a)] {
-                let err = worst_error(x, y, &groups, scale, 8, DEFAULT_POINTS_PER_SIGMA);
+                let err = worst_error(x, y, &groups, scale, 10, DEFAULT_POINTS_PER_SIGMA);
                 assert!(err <= 1e-8, "scale={scale}: {err:e}");
             }
         }
+    }
+
+    fn icosahedron(radius: f64) -> Vec<Point> {
+        let phi = (1.0 + 5.0_f64.sqrt()) / 2.0;
+        let norm = radius / (1.0 + phi * phi).sqrt();
+        let mut out = Vec::new();
+        for (a, b) in [(1.0, phi), (1.0, -phi), (-1.0, phi), (-1.0, -phi)] {
+            out.push([0.0, a * norm, b * norm]);
+            out.push([a * norm, b * norm, 0.0]);
+            out.push([b * norm, 0.0, a * norm]);
+        }
+        out
+    }
+
+    fn symmetric_worst(p: usize) -> f64 {
+        let mut shell = icosahedron(2.0);
+        shell.push([0.0; 3]);
+        let mut worst = 0.0_f64;
+        for scale in [0.5, 0.8, 1.5] {
+            for cloud in [vec![[0.0; 3]], shell.clone()] {
+                let groups = partition(cloud.len(), 1);
+                worst = worst.max(worst_error(&cloud, &cloud, &groups, scale, 10, p));
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn centre_atom_and_symmetric_shell() {
+        let ok = symmetric_worst(DEFAULT_POINTS_PER_SIGMA);
+        assert!(ok <= 1e-8, "{ok:e}");
+        let coarse = symmetric_worst(5);
+        assert!(coarse > 1e-8, "p=5 should violate the bound: {coarse:e}");
     }
 }
