@@ -17,6 +17,30 @@ const PEAK_REFINE_ITER: usize = 50;
 const PEAK_REFINE_TOL: f64 = 1e-6;
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
+pub(super) fn check_scale(scale: f64) -> Result<()> {
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(Error::InvalidParameter(format!(
+            "scale must be finite and positive, got {scale}"
+        )));
+    }
+    let width = 4.0 * scale * scale;
+    if !width.is_normal() || !(1.0 / width).is_normal() {
+        return Err(Error::InvalidParameter(format!(
+            "scale {scale} is too small or too large, use a value between 7.5e-155 and 3.3e153"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_lmax(lmax: usize) -> Result<()> {
+    if lmax > MAX_LMAX {
+        return Err(Error::InvalidParameter(format!(
+            "lmax must be at most {MAX_LMAX}, got {lmax}"
+        )));
+    }
+    Ok(())
+}
+
 /// Global alignment by the Gaussian overlap of the two structures, summed within permutation groups only, over a rotation-group FFT grid; the best `n_refine_peaks` grid peaks first get a local refinement (gradient ascent of the overlap off the grid), and every peak is then refined by alternating assignment and Kabsch fits.
 #[derive(Debug, Clone)]
 pub struct SphericalAlign {
@@ -36,22 +60,8 @@ pub struct SphericalAlign {
 impl SphericalAlign {
     /// `scale` is the absolute Gaussian width sigma in the coordinates' length units, so the overlap kernel is `exp(-|a-b|^2 / (4 scale^2))`; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid, which costs memory growing as `lmax^4`.
     pub fn new(groups: Groups, scale: f64, lmax: usize) -> Result<SphericalAlign> {
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(Error::InvalidParameter(format!(
-                "scale must be finite and positive, got {scale}"
-            )));
-        }
-        let width = 4.0 * scale * scale;
-        if !width.is_normal() || !(1.0 / width).is_normal() {
-            return Err(Error::InvalidParameter(format!(
-                "scale {scale} is too small or too large, use a value between 7.5e-155 and 3.3e153"
-            )));
-        }
-        if lmax > MAX_LMAX {
-            return Err(Error::InvalidParameter(format!(
-                "lmax must be at most {MAX_LMAX}, got {lmax}"
-            )));
-        }
+        check_scale(scale)?;
+        check_lmax(lmax)?;
         Ok(SphericalAlign {
             groups,
             scale,
@@ -86,13 +96,21 @@ impl SphericalAlign {
 
     /// Checks the settings that relate to each other; the builder methods accept them in any order, and alignment calls this first.
     pub fn validate(&self) -> Result<()> {
-        if self.n_refine_peaks > self.n_peaks {
-            return Err(Error::InvalidParameter(format!(
-                "n_refine_peaks must be at most n_peaks, got n_refine_peaks {} and n_peaks {}",
-                self.n_refine_peaks, self.n_peaks
-            )));
+        self.search_settings().validate()
+    }
+
+    fn search_settings(&self) -> SearchSettings {
+        SearchSettings {
+            scale: self.scale,
+            lmax: self.lmax,
+            invert: self.invert,
+            n_peaks: self.n_peaks,
+            n_refine_peaks: self.n_refine_peaks,
+            max_iter: self.max_iter,
+            strict: self.strict,
+            #[cfg(test)]
+            no_peaks: self.no_peaks,
         }
-        Ok(())
     }
 
     /// With `strict`, a grid with no peaks is an `Error::Degenerate` instead of an identity start tagged `Source::Fallback`.
@@ -248,7 +266,39 @@ pub struct SphericalWorkspace {
     grid_size: usize,
     lmax: usize,
     scratch: OverlapScratch,
-    coefficients: Coefficients,
+    search: SearchWorkspace,
+}
+
+/// The settings of the rotation search shared by the methods that differ only in how they compute the overlap coefficients.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SearchSettings {
+    pub scale: f64,
+    pub lmax: usize,
+    pub invert: bool,
+    pub n_peaks: usize,
+    pub n_refine_peaks: usize,
+    pub max_iter: usize,
+    pub strict: bool,
+    #[cfg(test)]
+    pub no_peaks: bool,
+}
+
+impl SearchSettings {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.n_refine_peaks > self.n_peaks {
+            return Err(Error::InvalidParameter(format!(
+                "n_refine_peaks must be at most n_peaks, got n_refine_peaks {} and n_peaks {}",
+                self.n_refine_peaks, self.n_peaks
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Buffers of one search; the caller fills `coefficients` before calling `search`.
+#[derive(Debug)]
+pub(super) struct SearchWorkspace {
+    pub coefficients: Coefficients,
     grid: GridWorkspace,
     values: Vec<f64>,
     mirrored: Vec<f64>,
@@ -257,6 +307,116 @@ pub struct SphericalWorkspace {
     rotated: Vec<Point>,
     refine: refine::Workspace,
     starts: Vec<Start>,
+}
+
+impl SearchWorkspace {
+    pub(super) fn new(grid: &Grid, lmax: usize) -> SearchWorkspace {
+        SearchWorkspace {
+            coefficients: Coefficients::new(lmax),
+            grid: grid.workspace(),
+            values: Vec::new(),
+            mirrored: Vec::new(),
+            peaks: Vec::new(),
+            peak_scratch: PeakWorkspace::new(grid.size()),
+            rotated: Vec::new(),
+            refine: refine::Workspace::default(),
+            starts: Vec::new(),
+        }
+    }
+}
+
+/// Finds the best alignment from the overlap coefficients in `ws.coefficients`: grid peaks, local peak refinement, then refinement of every start. The translation is left for the caller.
+pub(super) fn search(
+    settings: &SearchSettings,
+    grid: &Grid,
+    groups: &Groups,
+    reference: &[Point],
+    target: &[Point],
+    ws: &mut SearchWorkspace,
+) -> Result<Alignment> {
+    let orientations: &[bool] = if settings.invert {
+        &[false, true]
+    } else {
+        &[false]
+    };
+    let n = grid.size();
+    ws.starts.clear();
+    if settings.invert {
+        grid.evaluate_pair(
+            &ws.coefficients,
+            &mut ws.grid,
+            &mut ws.values,
+            &mut ws.mirrored,
+        );
+    } else {
+        grid.evaluate(&ws.coefficients, false, &mut ws.grid, &mut ws.values);
+    }
+    for &inverted in orientations {
+        peaks_with(
+            if inverted { &ws.mirrored } else { &ws.values },
+            n,
+            settings.n_peaks,
+            &mut ws.peak_scratch,
+            &mut ws.peaks,
+        );
+        #[cfg(test)]
+        if settings.no_peaks {
+            ws.peaks.clear();
+        }
+        let s = if inverted { -1.0 } else { 1.0 };
+        if ws.peaks.is_empty() {
+            if settings.strict {
+                return Err(Error::Degenerate(
+                    "the rotation grid has no overlap peak".into(),
+                ));
+            }
+            ws.starts.push(Start {
+                rotation: IDENTITY,
+                inverted,
+                source: Source::Fallback,
+            });
+        }
+        for (k, &peak) in ws.peaks.iter().enumerate() {
+            let rank = k as u32;
+            let raw = grid.rotation(peak);
+            ws.starts.push(Start {
+                rotation: raw,
+                inverted,
+                source: Source::GridPeak {
+                    rank,
+                    refined: false,
+                },
+            });
+            if k < settings.n_refine_peaks {
+                let refined = refine_peak(
+                    reference,
+                    target,
+                    groups,
+                    settings.scale,
+                    s,
+                    raw,
+                    PI / (settings.lmax + 1) as f64,
+                    &mut ws.rotated,
+                );
+                ws.starts.push(Start {
+                    rotation: refined,
+                    inverted,
+                    source: Source::GridPeak {
+                        rank,
+                        refined: true,
+                    },
+                });
+            }
+        }
+    }
+    best_of_starts(
+        reference,
+        target,
+        groups,
+        &ws.starts,
+        settings.max_iter,
+        &mut ws.refine,
+    )
 }
 
 impl Aligner for SphericalAlign {
@@ -294,15 +454,7 @@ impl Aligner for SphericalAlign {
             grid_size: self.grid.size(),
             lmax: self.lmax,
             scratch: OverlapScratch::default(),
-            coefficients: Coefficients::new(self.lmax),
-            grid: self.grid.workspace(),
-            values: Vec::new(),
-            mirrored: Vec::new(),
-            peaks: Vec::new(),
-            peak_scratch: PeakWorkspace::new(self.grid.size()),
-            rotated: Vec::new(),
-            refine: refine::Workspace::default(),
-            starts: Vec::new(),
+            search: SearchWorkspace::new(&self.grid, self.lmax),
         }
     }
 
@@ -339,93 +491,16 @@ impl Aligner for SphericalAlign {
             &target.harmonics,
             &self.groups,
             self.scale,
-            &mut ws.coefficients,
+            &mut ws.search.coefficients,
             &mut ws.scratch,
         );
-
-        let orientations: &[bool] = if self.invert {
-            &[false, true]
-        } else {
-            &[false]
-        };
-        let n = self.grid.size();
-        ws.starts.clear();
-        if self.invert {
-            self.grid.evaluate_pair(
-                &ws.coefficients,
-                &mut ws.grid,
-                &mut ws.values,
-                &mut ws.mirrored,
-            );
-        } else {
-            self.grid
-                .evaluate(&ws.coefficients, false, &mut ws.grid, &mut ws.values);
-        }
-        for &inverted in orientations {
-            peaks_with(
-                if inverted { &ws.mirrored } else { &ws.values },
-                n,
-                self.n_peaks,
-                &mut ws.peak_scratch,
-                &mut ws.peaks,
-            );
-            #[cfg(test)]
-            if self.no_peaks {
-                ws.peaks.clear();
-            }
-            let s = if inverted { -1.0 } else { 1.0 };
-            if ws.peaks.is_empty() {
-                if self.strict {
-                    return Err(Error::Degenerate(
-                        "the rotation grid has no overlap peak".into(),
-                    ));
-                }
-                ws.starts.push(Start {
-                    rotation: IDENTITY,
-                    inverted,
-                    source: Source::Fallback,
-                });
-            }
-            for (k, &peak) in ws.peaks.iter().enumerate() {
-                let rank = k as u32;
-                let raw = self.grid.rotation(peak);
-                ws.starts.push(Start {
-                    rotation: raw,
-                    inverted,
-                    source: Source::GridPeak {
-                        rank,
-                        refined: false,
-                    },
-                });
-                if k < self.n_refine_peaks {
-                    let refined = refine_peak(
-                        &reference.centred,
-                        &target.centred,
-                        &self.groups,
-                        self.scale,
-                        s,
-                        raw,
-                        PI / (self.lmax + 1) as f64,
-                        &mut ws.rotated,
-                    );
-                    ws.starts.push(Start {
-                        rotation: refined,
-                        inverted,
-                        source: Source::GridPeak {
-                            rank,
-                            refined: true,
-                        },
-                    });
-                }
-            }
-        }
-        let mut best = best_of_starts(
+        let mut best = search(
+            &self.search_settings(),
+            &self.grid,
+            &self.groups,
             &reference.centred,
             &target.centred,
-            &self.groups,
-            &ws.starts,
-            self.max_iter,
-            &mut ws.refine,
+            &mut ws.search,
         )?;
         best.translation = reference.centroid;
         Ok(best)

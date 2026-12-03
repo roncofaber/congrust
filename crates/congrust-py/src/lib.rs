@@ -6,7 +6,8 @@ use congrust::methods::{AnyAligner, Seed};
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
     Aligner, Alignment, BestOf, BranchBoundAlign, CommonAlignment, Error, FrameAlign,
-    IterativeAlign, MotifSearch, MotifWorkspace, Point, Side, SphericalAlign, SubAlignment,
+    HarmonicAlign, IterativeAlign, MotifSearch, MotifWorkspace, Point, Side, SphericalAlign,
+    SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -492,6 +493,121 @@ method_api!(Spherical, {
     }
 });
 
+#[pyclass(frozen, module = "congrust._core")]
+struct Harmonic {
+    #[pyo3(get)]
+    scale: f64,
+    #[pyo3(get)]
+    lmax: usize,
+    #[pyo3(get)]
+    points_per_sigma: usize,
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    n_peaks: usize,
+    #[pyo3(get)]
+    n_refine_peaks: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    strict: bool,
+    #[pyo3(get)]
+    groups: Option<Vec<Vec<u32>>>,
+    base: Arc<HarmonicAlign>,
+    cache: Mutex<HashMap<usize, Arc<HarmonicAlign>>>,
+}
+
+type HarmonicSettings = (
+    f64,
+    usize,
+    Option<Vec<Vec<u32>>>,
+    bool,
+    usize,
+    usize,
+    usize,
+    bool,
+    Option<usize>,
+);
+
+fn build_harmonic(settings: HarmonicSettings) -> Result<HarmonicAlign, Error> {
+    let (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict, points) = settings;
+    let groups = match groups {
+        None => Groups::single(1),
+        Some(members) => {
+            let n_atoms = members.iter().map(Vec::len).sum();
+            Groups::new(members, n_atoms)?
+        }
+    };
+    let mut method = HarmonicAlign::new(groups, scale, lmax)?
+        .with_n_peaks(n_peaks)?
+        .with_n_refine_peaks(n_refine_peaks)
+        .with_max_iter(max_iter)?
+        .with_invert(invert)
+        .with_strict(strict);
+    if let Some(points) = points {
+        method = method.with_points_per_sigma(points)?;
+    }
+    method.validate()?;
+    Ok(method)
+}
+
+impl Harmonic {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<HarmonicAlign>> {
+        if self.groups.is_some() {
+            return Ok(Arc::clone(&self.base));
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let found = cache
+            .entry(n_atoms)
+            .or_insert_with(|| Arc::new(self.base.with_groups(Groups::single(n_atoms))));
+        Ok(Arc::clone(found))
+    }
+}
+
+method_api!(Harmonic, {
+    #[new]
+    #[pyo3(signature = (scale, lmax, groups, invert, n_peaks, n_refine_peaks, max_iter, strict, points_per_sigma))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        scale: f64,
+        lmax: usize,
+        groups: Option<Vec<Vec<u32>>>,
+        invert: bool,
+        n_peaks: usize,
+        n_refine_peaks: usize,
+        max_iter: usize,
+        strict: bool,
+        points_per_sigma: Option<usize>,
+    ) -> PyResult<Self> {
+        let settings = (
+            scale,
+            lmax,
+            groups.clone(),
+            invert,
+            n_peaks,
+            n_refine_peaks,
+            max_iter,
+            strict,
+            points_per_sigma,
+        );
+        let base = py.detach(|| build_harmonic(settings)).map_err(core_error)?;
+        Ok(Harmonic {
+            scale,
+            lmax,
+            points_per_sigma: base.points_per_sigma(),
+            invert,
+            n_peaks,
+            n_refine_peaks,
+            max_iter,
+            strict,
+            groups,
+            base: Arc::new(base),
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+});
+
 #[derive(Clone)]
 struct FrameSettings {
     groups: Option<Vec<Vec<u32>>>,
@@ -724,6 +840,7 @@ enum Member {
         max_iter: usize,
     },
     Spherical(Arc<SphericalAlign>, bool),
+    Harmonic(Arc<HarmonicAlign>, bool),
     Frame(FrameSettings),
     BranchBound(BranchBoundSettings),
 }
@@ -736,6 +853,10 @@ impl Member {
                 Some(base.groups().iter().map(<[u32]>::to_vec).collect())
             }
             Member::Spherical(..) => None,
+            Member::Harmonic(base, true) => {
+                Some(base.groups().iter().map(<[u32]>::to_vec).collect())
+            }
+            Member::Harmonic(..) => None,
             Member::Frame(s) => s.groups.clone(),
             Member::BranchBound(s) => s.groups.clone(),
         }
@@ -762,6 +883,13 @@ impl Member {
                     None => Groups::single(n_atoms),
                 }))
             }
+            Member::Harmonic(base, true) => AnyAligner::Harmonic((**base).clone()),
+            Member::Harmonic(base, false) => {
+                AnyAligner::Harmonic(base.with_groups(match partition {
+                    Some(p) => Groups::new(p.to_vec(), n_atoms).map_err(core_error)?,
+                    None => Groups::single(n_atoms),
+                }))
+            }
             Member::Frame(s) => {
                 let mut s = s.clone();
                 s.groups = s.groups.or_else(adopted);
@@ -780,6 +908,10 @@ fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
     if let Ok(s) = obj.cast::<Spherical>() {
         let s = s.get();
         return Ok(Member::Spherical(Arc::clone(&s.base), s.groups.is_some()));
+    }
+    if let Ok(h) = obj.cast::<Harmonic>() {
+        let h = h.get();
+        return Ok(Member::Harmonic(Arc::clone(&h.base), h.groups.is_some()));
     }
     if let Ok(f) = obj.cast::<Frame>() {
         return Ok(Member::Frame(f.get().settings.clone()));
@@ -1286,6 +1418,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(many_to_many, m)?)?;
     m.add_function(wrap_pyfunction!(all_pairs, m)?)?;
     m.add_class::<Spherical>()?;
+    m.add_class::<Harmonic>()?;
     m.add_class::<Frame>()?;
     m.add_class::<BranchBound>()?;
     m.add_class::<Best>()?;

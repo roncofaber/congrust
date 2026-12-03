@@ -3,8 +3,8 @@ use crate::blocks::groups::Groups;
 use crate::blocks::refine;
 use crate::methods::{
     BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, FrameAlign, FramePrepared,
-    FrameWorkspace, IterativeAlign, IterativePrepared, SphericalAlign, SphericalPrepared,
-    SphericalWorkspace,
+    FrameWorkspace, HarmonicAlign, HarmonicPrepared, HarmonicWorkspace, IterativeAlign,
+    IterativePrepared, SphericalAlign, SphericalPrepared, SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
@@ -15,6 +15,13 @@ pub enum AnyAligner {
     Spherical(SphericalAlign),
     Frame(FrameAlign),
     BranchBound(BranchBoundAlign),
+    Harmonic(HarmonicAlign),
+}
+
+impl From<HarmonicAlign> for AnyAligner {
+    fn from(m: HarmonicAlign) -> Self {
+        AnyAligner::Harmonic(m)
+    }
 }
 
 impl From<BranchBoundAlign> for AnyAligner {
@@ -48,6 +55,7 @@ pub enum AnyPrepared {
     Spherical(SphericalPrepared),
     Frame(FramePrepared),
     BranchBound(BranchBoundPrepared),
+    Harmonic(HarmonicPrepared),
 }
 
 #[derive(Debug)]
@@ -57,6 +65,7 @@ pub enum AnyWorkspace {
     Spherical(Box<SphericalWorkspace>),
     Frame(Box<FrameWorkspace>),
     BranchBound(Box<BranchBoundWorkspace>),
+    Harmonic(Box<HarmonicWorkspace>),
 }
 
 impl AnyAligner {
@@ -66,6 +75,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => m.groups(),
             AnyAligner::Frame(m) => m.groups(),
             AnyAligner::BranchBound(m) => m.groups(),
+            AnyAligner::Harmonic(m) => m.groups(),
         }
     }
 
@@ -75,6 +85,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => m.symmetric(),
             AnyAligner::Frame(m) => m.symmetric(),
             AnyAligner::BranchBound(m) => m.symmetric(),
+            AnyAligner::Harmonic(m) => m.symmetric(),
         }
     }
 
@@ -84,6 +95,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => AnyPrepared::Spherical(m.prepare(structure)?),
             AnyAligner::Frame(m) => AnyPrepared::Frame(m.prepare(structure)?),
             AnyAligner::BranchBound(m) => AnyPrepared::BranchBound(m.prepare(structure)?),
+            AnyAligner::Harmonic(m) => AnyPrepared::Harmonic(m.prepare(structure)?),
         })
     }
 
@@ -93,6 +105,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => AnyWorkspace::Spherical(Box::new(m.workspace())),
             AnyAligner::Frame(m) => AnyWorkspace::Frame(Box::new(m.workspace())),
             AnyAligner::BranchBound(m) => AnyWorkspace::BranchBound(Box::new(m.workspace())),
+            AnyAligner::Harmonic(m) => AnyWorkspace::Harmonic(Box::new(m.workspace())),
         }
     }
 
@@ -127,6 +140,12 @@ impl AnyAligner {
                 AnyPrepared::BranchBound(t),
                 AnyWorkspace::BranchBound(w),
             ) => m.align_prepared(r, t, w),
+            (
+                AnyAligner::Harmonic(m),
+                AnyPrepared::Harmonic(r),
+                AnyPrepared::Harmonic(t),
+                AnyWorkspace::Harmonic(w),
+            ) => m.align_prepared(r, t, w),
             _ => Err(Error::InvalidParameter(
                 "prepared structure or workspace does not belong to this combinator".into(),
             )),
@@ -139,6 +158,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => m.align(reference, target),
             AnyAligner::Frame(m) => m.align(reference, target),
             AnyAligner::BranchBound(m) => m.align(reference, target),
+            AnyAligner::Harmonic(m) => m.align(reference, target),
         }
     }
 
@@ -148,6 +168,7 @@ impl AnyAligner {
             AnyAligner::Spherical(m) => m.invert(),
             AnyAligner::Frame(m) => m.invert(),
             AnyAligner::BranchBound(m) => m.invert(),
+            AnyAligner::Harmonic(m) => m.invert(),
         }
     }
 

@@ -11,6 +11,11 @@ pub const DEFAULT_POINTS_PER_SIGMA: usize = 6;
 const TAIL_SIGMAS: f64 = 7.0;
 const EXPONENT_CUTOFF: f64 = 42.0;
 
+/// Number of panels of width `scale` that cover a structure of radius `radius`, saturating for absurd ratios.
+pub fn panel_count(radius: f64, scale: f64) -> usize {
+    (((radius + TAIL_SIGMAS * scale) / scale).ceil() as usize).max(1)
+}
+
 /// Nodes and weights of the n-point Gauss-Legendre rule on [-1, 1], ascending.
 pub fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut nodes = vec![0.0; n];
@@ -91,7 +96,7 @@ impl Projection {
         let (xs, ws) = (&rule.nodes, &rule.weights);
         let harmonics = Harmonics::new(centred, lmax);
         let radius = harmonics.radii.iter().fold(0.0_f64, |m, &r| m.max(r));
-        let panels = (((radius + TAIL_SIGMAS * scale) / scale).ceil() as usize).max(1);
+        let panels = panel_count(radius, scale);
         let nodes = panels * p;
         let width = (lmax + 1) * (lmax + 1);
         let n_groups = groups.iter().count();
@@ -142,6 +147,14 @@ impl Projection {
 
     pub fn lmax(&self) -> usize {
         self.lmax
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    pub fn n_groups(&self) -> usize {
+        self.n_groups
     }
 
     pub fn points_per_sigma(&self) -> usize {
