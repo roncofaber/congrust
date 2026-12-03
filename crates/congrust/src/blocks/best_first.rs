@@ -38,6 +38,26 @@ pub struct Outcome {
     pub completed: bool,
 }
 
+/// The proven lower bound on the distance and whether it is within `tolerance` of `distance`; with `strict` an uncertified search is `Error::Incomplete`.
+pub fn certify(
+    outcome: &Outcome,
+    distance: f64,
+    tolerance: f64,
+    strict: bool,
+) -> Result<(f64, bool)> {
+    let open = outcome.open_bound.map_or(distance, |lb| lb.max(0.0).sqrt());
+    let lower = open.min(distance);
+    let gap = distance - lower;
+    let certified = gap <= tolerance;
+    if !certified && strict {
+        return Err(crate::Error::Incomplete(format!(
+            "branch and bound stopped after {} cube bounds with distance {distance:.6e} and lower bound {lower:.6e}; the gap {gap:.3e} exceeds the tolerance {tolerance:.3e}, raise max_cubes or relax abs_tol and rel_tol",
+            outcome.computed
+        )));
+    }
+    Ok((lower, certified))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Open<C> {
     lb: f64,

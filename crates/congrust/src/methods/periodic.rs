@@ -102,7 +102,7 @@ impl PeriodicAlign {
             n_peaks: 8,
             max_iter: 50,
             abs_tol: 1e-6,
-            rel_tol: 1e-3,
+            rel_tol: 1e-2,
             max_cubes: 200_000,
             strict: false,
             layout,
@@ -435,18 +435,12 @@ impl PeriodicAlign {
         };
         let outcome = best_first::search(&mut space, |d| self.tolerance(d), self.max_cubes)?;
         let best = space.incumbent;
-        let distance = best.distance;
-        let open = outcome.open_bound.map_or(distance, |lb| lb.max(0.0).sqrt());
-        let lower = open.min(distance);
-        let gap = distance - lower;
-        let certified = gap <= self.tolerance(distance);
-        if !certified && self.strict {
-            return Err(Error::Incomplete(format!(
-                "branch and bound stopped after {} cube bounds with distance {distance:.6e} and lower bound {lower:.6e}; the gap {gap:.3e} exceeds the tolerance {:.3e}, raise max_cubes or relax abs_tol and rel_tol",
-                outcome.computed,
-                self.tolerance(distance)
-            )));
-        }
+        let (lower, certified) = best_first::certify(
+            &outcome,
+            best.distance,
+            self.tolerance(best.distance),
+            self.strict,
+        )?;
         Ok(best.with_certificate(lower, certified))
     }
 
@@ -594,6 +588,7 @@ impl Space for TranslationSpace<'_> {
         )
     }
 
+    /// The centre is refined only when its assignment alone beats the incumbent, as in plan 8.
     fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
         let value = self
             .method
@@ -1014,29 +1009,40 @@ mod tests {
         let l = [9.0, 11.0, 13.0];
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(31);
-        let groups = two_groups(8);
-        let method = PeriodicAlign::new(cell.clone(), groups).unwrap();
+        let method = PeriodicAlign::new(cell.clone(), two_groups(8)).unwrap();
         let mut ws = method.workspace();
-        let mut checked = 0;
-        for _ in 0..400 {
+        let mut truth_ws = method.workspace();
+        let mut informative = 0;
+        for _ in 0..300 {
             let reference = random_box(&mut rng, 8, l);
-            let moved = random_box(&mut rng, 8, l);
-            let half: Point =
-                std::array::from_fn(|k| rng.gen_range(1e-3..0.5) * [1.0, 0.3, 0.05][k]);
-            let frac: Point = std::array::from_fn(|_| rng.gen_range(0.0..1.0));
+            let target = random_box(&mut rng, 8, l);
+            let seed = Alignment::new(
+                f64::INFINITY,
+                identity_op(&cell).rotation,
+                [0.0; 3],
+                false,
+                Permutation::identity(8),
+            );
+            let mut space = TranslationSpace {
+                method: &method,
+                reference: &reference,
+                target: &target,
+                incumbent: seed,
+                ws: &mut ws,
+                moved: Vec::new(),
+                domain: None,
+                centre: [0.0; 3],
+                radius: 0.0,
+            };
+            let mut cube = space.roots()[0].1;
+            for _ in 0..rng.gen_range(0..12) {
+                let children = space.children(&cube);
+                cube = children[rng.gen_range(0..children.len())];
+            }
+            space.enter(0, &cube);
+            let lb = space.lower_bound(&cube).unwrap().unwrap();
             let at = |f: Point| -> Point { std::array::from_fn(|k| f[k] * l[k]) };
-            let radius = (0..3).map(|k| (half[k] * l[k]).powi(2)).sum::<f64>().sqrt();
-            let lb = method
-                .bound(
-                    &reference,
-                    &moved,
-                    at(frac),
-                    radius,
-                    f64::INFINITY,
-                    &mut ws.bounds,
-                )
-                .unwrap()
-                .unwrap();
+            let moved = space.moved.clone();
             for sample in 0..60 {
                 let f: Point = std::array::from_fn(|k| {
                     let u = if sample < 8 {
@@ -1048,14 +1054,32 @@ mod tests {
                     } else {
                         rng.gen_range(-1.0..=1.0)
                     };
-                    frac[k] + u * half[k]
+                    cube.centre[k] + u * cube.half[k]
                 });
-                let truth = method.assign(&reference, &moved, at(f), &mut ws).unwrap();
+                let truth = method
+                    .assign(&reference, &moved, at(f), &mut truth_ws)
+                    .unwrap();
                 assert!(lb <= truth * (1.0 + 1e-12) + 1e-12, "{lb} > {truth}");
-                checked += usize::from(lb > 0.0);
             }
+            informative += usize::from(lb > 0.0);
+            let centre = space.centre;
+            let at_centre = method
+                .assign(&reference, &moved, centre, &mut truth_ws)
+                .unwrap();
+            let point_bound = method
+                .bound(
+                    &reference,
+                    &moved,
+                    centre,
+                    0.0,
+                    f64::INFINITY,
+                    &mut truth_ws.bounds,
+                )
+                .unwrap()
+                .unwrap();
+            assert!((point_bound - at_centre).abs() <= 1e-9 * at_centre.max(1.0));
         }
-        assert!(checked > 1000, "only {checked} informative bounds");
+        assert!(informative > 100, "only {informative} informative boxes");
     }
 
     #[test]

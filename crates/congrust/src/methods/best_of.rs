@@ -202,6 +202,14 @@ impl AnyAligner {
         }
     }
 
+    /// Whether the member searches lattice symmetry operations; members without that notion count as searching them.
+    fn symmetries(&self) -> bool {
+        match self {
+            AnyAligner::Periodic(m) => m.symmetries(),
+            _ => true,
+        }
+    }
+
     /// The certificate tolerance `abs_tol + rel_tol * distance` of a member that proves lower bounds.
     fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
         match self {
@@ -302,17 +310,24 @@ impl Aligner for BestOf {
         }
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
         let mirrored = self.members.iter().any(AnyAligner::inverts);
+        let rotated = self
+            .members
+            .iter()
+            .any(|m| m.cell().is_some() && m.symmetries());
+        let covers = |m: &AnyAligner| {
+            (m.inverts() || !mirrored) && (m.cell().is_none() || m.symmetries() || !rotated)
+        };
         let mut bounds = Vec::new();
         for (i, m) in self.members.iter().enumerate() {
             if i > 0 {
                 let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
-                if let Some(lb) = a.lower_bound.filter(|_| m.inverts() || !mirrored) {
+                if let Some(lb) = a.lower_bound.filter(|_| covers(m)) {
                     bounds.push((i, lb));
                 }
                 if a.distance < best.distance {
                     best = a;
                 }
-            } else if let Some(lb) = best.lower_bound.filter(|_| m.inverts() || !mirrored) {
+            } else if let Some(lb) = best.lower_bound.filter(|_| covers(m)) {
                 bounds.push((0, lb));
             }
         }
@@ -347,6 +362,34 @@ mod tests {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
         ]
+    }
+
+    #[test]
+    fn periodic_bound_without_symmetries_is_ignored_next_to_a_symmetric_member() {
+        use crate::methods::{PeriodicAlign, PeriodicMethod};
+        let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+        let groups = Groups::single(4);
+        let a = PeriodicAlign::new(cell, groups).unwrap();
+        let plain = a.clone().with_method(PeriodicMethod::BranchBound);
+        let sym = a.with_symmetries(true).with_invert(false);
+        let reference = vec![
+            [1.0, 1.0, 1.0],
+            [3.0, 1.5, 2.0],
+            [5.0, 4.0, 1.0],
+            [2.0, 6.0, 7.0],
+        ];
+        let target: Vec<Point> = reference
+            .iter()
+            .map(|p| [p[1], -p[0] + 9.0, p[2]])
+            .collect();
+        let alone = BestOf::new(vec![plain.clone().into()]).unwrap();
+        assert!(alone
+            .align(&reference, &target)
+            .unwrap()
+            .lower_bound
+            .is_some());
+        let both = BestOf::new(vec![plain.into(), sym.into()]).unwrap();
+        assert_eq!(both.align(&reference, &target).unwrap().lower_bound, None);
     }
 
     #[test]

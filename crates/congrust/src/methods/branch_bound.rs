@@ -385,23 +385,17 @@ impl Aligner for BranchBoundAlign {
             |distance| self.tolerance(distance),
             self.max_cubes,
         )?;
-        let computed = outcome.computed;
         let incumbent = space.incumbent;
 
         let mut best =
             incumbent.ok_or_else(|| Error::Degenerate("the search found no alignment".into()))?;
         best.translation = reference.centroid;
-        let distance = best.distance;
-        let open = outcome.open_bound.map_or(distance, |lb| lb.max(0.0).sqrt());
-        let lower = open.min(distance);
-        let gap = distance - lower;
-        let certified = gap <= self.tolerance(distance);
-        if !certified && self.strict {
-            return Err(Error::Incomplete(format!(
-                "branch and bound stopped after {computed} cube bounds with distance {distance:.6e} and lower bound {lower:.6e}; the gap {gap:.3e} exceeds the tolerance {:.3e}, raise max_cubes or relax abs_tol and rel_tol",
-                self.tolerance(distance)
-            )));
-        }
+        let (lower, certified) = best_first::certify(
+            &outcome,
+            best.distance,
+            self.tolerance(best.distance),
+            self.strict,
+        )?;
         Ok(best.with_certificate(lower, certified))
     }
 }
