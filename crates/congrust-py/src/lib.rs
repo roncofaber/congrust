@@ -6,8 +6,8 @@ use congrust::methods::{AnyAligner, Seed};
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
     Aligner, Alignment, BestOf, BranchBoundAlign, CommonAlignment, Error, FrameAlign,
-    HarmonicAlign, IterativeAlign, MotifSearch, MotifWorkspace, Point, Side, SphericalAlign,
-    SubAlignment,
+    HarmonicAlign, IterativeAlign, MotifSearch, MotifWorkspace, PeriodicAlign, PeriodicMethod,
+    Permutation, Point, Side, SphericalAlign, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -860,6 +860,190 @@ method_api!(BranchBound, {
     }
 });
 
+#[derive(Clone)]
+struct PeriodicSettings {
+    lattice: Lattice,
+    groups: Option<Vec<Vec<u32>>>,
+    method: PeriodicMethod,
+    scale: Option<f64>,
+    symmetries: bool,
+    invert: bool,
+    n_peaks: usize,
+    max_iter: usize,
+    abs_tol: f64,
+    rel_tol: f64,
+    max_cubes: usize,
+    strict: bool,
+}
+
+fn parse_periodic_method(method: &str) -> PyResult<PeriodicMethod> {
+    match method {
+        "fourier" => Ok(PeriodicMethod::Fourier),
+        "branch_bound" => Ok(PeriodicMethod::BranchBound),
+        other => Err(value_error(format!(
+            "method must be 'fourier' or 'branch_bound', got {other:?}"
+        ))),
+    }
+}
+
+fn build_periodic(s: &PeriodicSettings, n_atoms: usize) -> Result<PeriodicAlign, Error> {
+    let groups = match &s.groups {
+        None => Groups::single(n_atoms),
+        Some(members) => Groups::new(members.clone(), members.iter().map(Vec::len).sum())?,
+    };
+    Ok(PeriodicAlign::new(Cell::new(s.lattice)?, groups)?
+        .with_method(s.method)
+        .with_scale(s.scale)?
+        .with_symmetries(s.symmetries)
+        .with_invert(s.invert)
+        .with_n_peaks(s.n_peaks)?
+        .with_max_iter(s.max_iter)?
+        .with_abs_tol(s.abs_tol)?
+        .with_rel_tol(s.rel_tol)?
+        .with_max_cubes(s.max_cubes)?
+        .with_strict(s.strict))
+}
+
+#[pyclass(frozen, module = "congrust._core")]
+struct Periodic {
+    #[pyo3(get)]
+    lattice: Lattice,
+    #[pyo3(get)]
+    groups: Option<Vec<Vec<u32>>>,
+    #[pyo3(get)]
+    scale: Option<f64>,
+    #[pyo3(get)]
+    symmetries: bool,
+    #[pyo3(get)]
+    invert: bool,
+    #[pyo3(get)]
+    n_peaks: usize,
+    #[pyo3(get)]
+    max_iter: usize,
+    #[pyo3(get)]
+    abs_tol: f64,
+    #[pyo3(get)]
+    rel_tol: f64,
+    #[pyo3(get)]
+    max_cubes: usize,
+    #[pyo3(get)]
+    strict: bool,
+    settings: PeriodicSettings,
+    cache: Mutex<HashMap<usize, Arc<PeriodicAlign>>>,
+}
+
+impl Periodic {
+    fn method(&self, n_atoms: usize) -> PyResult<Arc<PeriodicAlign>> {
+        let n_atoms = if self.groups.is_some() { 0 } else { n_atoms };
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache.get(&n_atoms) {
+            return Ok(Arc::clone(found));
+        }
+        let built = Arc::new(build_periodic(&self.settings, n_atoms).map_err(core_error)?);
+        cache.insert(n_atoms, Arc::clone(&built));
+        Ok(built)
+    }
+}
+
+method_api!(Periodic, {
+    #[getter]
+    fn method_name(&self) -> &'static str {
+        match self.settings.method {
+            PeriodicMethod::Fourier => "fourier",
+            PeriodicMethod::BranchBound => "branch_bound",
+        }
+    }
+
+    #[new]
+    #[pyo3(signature = (lattice, groups, method, scale, symmetries, invert, n_peaks, max_iter, abs_tol, rel_tol, max_cubes, strict))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        lattice: Lattice,
+        groups: Option<Vec<Vec<u32>>>,
+        method: &str,
+        scale: Option<f64>,
+        symmetries: bool,
+        invert: bool,
+        n_peaks: usize,
+        max_iter: usize,
+        abs_tol: f64,
+        rel_tol: f64,
+        max_cubes: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
+        let settings = PeriodicSettings {
+            lattice,
+            groups: groups.clone(),
+            method: parse_periodic_method(method)?,
+            scale,
+            symmetries,
+            invert,
+            n_peaks,
+            max_iter,
+            abs_tol,
+            rel_tol,
+            max_cubes,
+            strict,
+        };
+        py.detach(|| build_periodic(&settings, 1))
+            .map_err(core_error)?;
+        Ok(Periodic {
+            lattice,
+            groups,
+            scale,
+            symmetries,
+            invert,
+            n_peaks,
+            max_iter,
+            abs_tol,
+            rel_tol,
+            max_cubes,
+            strict,
+            settings,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The target moved by a periodic alignment, wrapped into the cell.
+    fn apply<'py>(
+        &self,
+        py: Python<'py>,
+        rotation: PyReadonlyArray2<'py, f64>,
+        translation: [f64; 3],
+        inverted: bool,
+        permutation: Vec<u32>,
+        target: PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let rotation = rotation_matrix(&rotation)?;
+        let target = points(&target)?;
+        let method = self.method(permutation.len())?;
+        let alignment = Alignment::new(
+            0.0,
+            rotation,
+            translation,
+            inverted,
+            Permutation(permutation),
+        )
+        .with_periodic(true);
+        let moved = py
+            .detach(|| method.apply(&alignment, target))
+            .map_err(core_error)?;
+        let rows: Vec<Vec<f64>> = moved.iter().map(|p| p.to_vec()).collect();
+        PyArray2::from_vec2(py, &rows).map_err(value_error)
+    }
+});
+
+fn rotation_matrix(array: &PyReadonlyArray2<'_, f64>) -> PyResult<[[f64; 3]; 3]> {
+    let flat = array.as_slice().map_err(value_error)?;
+    if array.shape() != [3, 3] {
+        return Err(value_error("rotation must have shape (3, 3)"));
+    }
+    Ok(std::array::from_fn(|i| {
+        std::array::from_fn(|j| flat[3 * i + j])
+    }))
+}
+
 enum Member {
     Iterative {
         groups: Option<Vec<Vec<u32>>>,
@@ -870,6 +1054,7 @@ enum Member {
     Harmonic(Arc<HarmonicAlign>, bool),
     Frame(FrameSettings),
     BranchBound(BranchBoundSettings),
+    Periodic(PeriodicSettings),
 }
 
 impl Member {
@@ -881,6 +1066,7 @@ impl Member {
             Member::Spherical(..) | Member::Harmonic(..) => None,
             Member::Frame(s) => s.groups.clone(),
             Member::BranchBound(s) => s.groups.clone(),
+            Member::Periodic(s) => s.groups.clone(),
         }
     }
 
@@ -916,6 +1102,11 @@ impl Member {
                 s.groups = s.groups.or_else(adopted);
                 AnyAligner::BranchBound(build_branch_bound(&s, n_atoms).map_err(core_error)?)
             }
+            Member::Periodic(s) => {
+                let mut s = s.clone();
+                s.groups = s.groups.or_else(adopted);
+                AnyAligner::Periodic(build_periodic(&s, n_atoms).map_err(core_error)?)
+            }
         })
     }
 }
@@ -934,6 +1125,9 @@ fn member(obj: &Bound<'_, PyAny>) -> PyResult<Member> {
     }
     if let Ok(b) = obj.cast::<BranchBound>() {
         return Ok(Member::BranchBound(b.get().settings.clone()));
+    }
+    if let Ok(p) = obj.cast::<Periodic>() {
+        return Ok(Member::Periodic(p.get().settings.clone()));
     }
     let (groups, invert, max_iter) = obj
         .extract::<(Option<Vec<Vec<u32>>>, bool, usize)>()
@@ -1437,6 +1631,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Harmonic>()?;
     m.add_class::<Frame>()?;
     m.add_class::<BranchBound>()?;
+    m.add_class::<Periodic>()?;
     m.add_class::<Best>()?;
     m.add_class::<Motif>()?;
     m.add_class::<Common>()?;

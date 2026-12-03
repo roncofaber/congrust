@@ -221,7 +221,7 @@ impl AnyAligner {
     }
 }
 
-/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
+/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts, and a periodic member that does not search lattice symmetry operations is ignored when another periodic member does. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
 #[derive(Debug, Clone)]
 pub struct BestOf {
     members: Vec<AnyAligner>,
@@ -389,6 +389,38 @@ mod tests {
             .lower_bound
             .is_some());
         let both = BestOf::new(vec![plain.into(), sym.into()]).unwrap();
+        assert_eq!(both.align(&reference, &target).unwrap().lower_bound, None);
+    }
+
+    #[test]
+    fn periodic_bound_without_mirror_images_is_ignored_next_to_an_inverting_member() {
+        use crate::methods::{PeriodicAlign, PeriodicMethod};
+        let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+        let a = PeriodicAlign::new(cell, Groups::single(4))
+            .unwrap()
+            .with_symmetries(true);
+        let proper = a
+            .clone()
+            .with_method(PeriodicMethod::BranchBound)
+            .with_invert(false);
+        let mirrored = a.with_invert(true);
+        let reference = vec![
+            [1.0, 1.0, 1.0],
+            [3.0, 1.5, 2.0],
+            [5.0, 4.0, 1.0],
+            [2.0, 6.0, 7.0],
+        ];
+        let target: Vec<Point> = reference
+            .iter()
+            .map(|p| [p[1], -p[0] + 9.0, p[2]])
+            .collect();
+        let alone = BestOf::new(vec![proper.clone().into()]).unwrap();
+        assert!(alone
+            .align(&reference, &target)
+            .unwrap()
+            .lower_bound
+            .is_some());
+        let both = BestOf::new(vec![proper.into(), mirrored.into()]).unwrap();
         assert_eq!(both.align(&reference, &target).unwrap().lower_bound, None);
     }
 

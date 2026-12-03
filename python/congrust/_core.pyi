@@ -127,6 +127,42 @@ class BranchBound:
         threads: int | None, distances_only: bool,
     ) -> _Batch: ...
 
+class Periodic:
+    lattice: list[list[float]]
+    groups: _Groups
+    method_name: str
+    scale: float | None
+    symmetries: bool
+    invert: bool
+    n_peaks: int
+    max_iter: int
+    abs_tol: float
+    rel_tol: float
+    max_cubes: int
+    strict: bool
+    def __init__(
+        self, lattice: list[list[float]], groups: _Groups, method: str, scale: float | None,
+        symmetries: bool, invert: bool, n_peaks: int, max_iter: int, abs_tol: float,
+        rel_tol: float, max_cubes: int, strict: bool,
+    ) -> None: ...
+    def apply(
+        self, rotation: NDArray[np.float64], translation: list[float], inverted: bool,
+        permutation: list[int], target: NDArray[np.float64],
+    ) -> NDArray[np.float64]: ...
+    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
+    def one_to_many(
+        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def many_to_many(
+        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+    def all_pairs(
+        self, structures: NDArray[np.float64], n_atoms: int,
+        threads: int | None, distances_only: bool,
+    ) -> _Batch: ...
+
 _Sub = tuple[
     float, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool,
     NDArray[np.uint32], NDArray[np.uint32], NDArray[np.int32] | None, bool, int, int,

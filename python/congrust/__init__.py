@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import operator
 import sys
 from collections.abc import Sequence
@@ -21,6 +22,7 @@ __all__ = [
     "HarmonicAlign",
     "IterativeAlign",
     "MotifSearch",
+    "PeriodicAlign",
     "SOURCES",
     "SphericalAlign",
     "SubAlignment",
@@ -35,7 +37,7 @@ _MAX_COST = 1e150
 
 SOURCES = (
     "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
-    "direct", "clique", "branch_bound",
+    "direct", "clique", "branch_bound", "translation_peak",
 )
 _FALLBACK = SOURCES.index("fallback")
 
@@ -102,6 +104,13 @@ def _groups(groups):
     return out
 
 
+def _apply_periodic(core, rotation, translation, inverted, permutation, target):
+    return core.apply(
+        np.ascontiguousarray(rotation, dtype=np.float64), np.asarray(translation).tolist(),
+        bool(inverted), np.asarray(permutation, dtype=np.int64).tolist(), target,
+    )
+
+
 def _apply(rotation, translation, inverted, permutation, target):
     centred = target - target.mean(axis=-2, keepdims=True)
     picked = np.take_along_axis(centred, permutation[..., None], axis=-2)
@@ -120,18 +129,23 @@ class Alignment:
 
     ``lower_bound`` is a proven lower bound on the best distance (the Euclidean norm, like
     ``distance``) and ``certified`` says it is within the method's tolerance of ``distance``, so
-    ``distance`` is the global minimum up to that tolerance. Only `BranchBoundAlign` (and
-    `BestOf` containing it) proves bounds; for every other method ``lower_bound`` is ``None``
-    and ``certified`` is ``False``.
+    ``distance`` is the global minimum up to that tolerance. Only `BranchBoundAlign`,
+    `PeriodicAlign` with `method="branch_bound"` (and `BestOf` containing them) prove bounds; for
+    every other method ``lower_bound`` is ``None`` and ``certified`` is ``False``.
+
+    Results of `PeriodicAlign` are periodic: ``aligned = wrap(s * rotation @ target + translation)[permutation]``
+    (no centring, wrapped into the cell) and are compared with the reference by minimum image.
+    Their `apply` uses that convention and the cell of the method that made them.
     """
 
     __slots__ = (
         "distance", "rotation", "translation", "inverted", "permutation", "source", "source_rank",
-        "lower_bound", "certified",
+        "lower_bound", "certified", "_periodic",
     )
 
     def __init__(self, distance, rotation, translation, inverted, permutation,
-                 source="identity", source_rank=-1, lower_bound=None, certified=False):
+                 source="identity", source_rank=-1, lower_bound=None, certified=False,
+                 _periodic=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -141,6 +155,16 @@ class Alignment:
         self.source_rank = source_rank
         self.lower_bound = lower_bound
         self.certified = certified
+        self._periodic = _periodic
+
+    @property
+    def periodic(self) -> bool:
+        return self._periodic is not None
+
+    @property
+    def cell(self):
+        """The cell of a periodic result (a (3, 3) array), otherwise ``None``."""
+        return None if self._periodic is None else np.array(self._periodic.lattice)
 
     @property
     def rmsd(self) -> float:
@@ -151,6 +175,11 @@ class Alignment:
         if len(target) != len(self.permutation):
             raise ValueError(
                 f"target has {len(target)} atoms, expected {len(self.permutation)}"
+            )
+        if self._periodic is not None:
+            return _apply_periodic(
+                self._periodic, self.rotation, self.translation, self.inverted,
+                self.permutation, target,
             )
         return _apply(self.rotation, self.translation, self.inverted, self.permutation, target)
 
@@ -177,11 +206,11 @@ class BatchAlignment:
 
     __slots__ = (
         "distance", "rotation", "translation", "inverted", "permutation", "source",
-        "lower_bound", "certified",
+        "lower_bound", "certified", "_periodic",
     )
 
     def __init__(self, distance, rotation, translation, inverted, permutation, source,
-                 lower_bound=None, certified=None):
+                 lower_bound=None, certified=None, _periodic=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -190,6 +219,16 @@ class BatchAlignment:
         self.source = source
         self.lower_bound = lower_bound
         self.certified = certified
+        self._periodic = _periodic
+
+    @property
+    def periodic(self) -> bool:
+        return self._periodic is not None
+
+    @property
+    def cell(self):
+        """The cell of periodic results (a (3, 3) array), otherwise ``None``."""
+        return None if self._periodic is None else np.array(self._periodic.lattice)
 
     @property
     def fallbacks(self) -> int:
@@ -207,6 +246,17 @@ class BatchAlignment:
                 f"got {targets.shape}"
             )
         squeezed = self.distance.ndim == 1
+        if self._periodic is not None:
+            n_atoms = self.permutation.shape[-1]
+            flat = [
+                _apply_periodic(
+                    self._periodic, self.rotation.reshape(-1, 3, 3)[k],
+                    self.translation.reshape(-1, 3)[k], self.inverted.reshape(-1)[k],
+                    self.permutation.reshape(-1, n_atoms)[k], targets[k % n_targets],
+                )
+                for k in range(self.distance.size)
+            ]
+            return np.array(flat).reshape(*self.distance.shape, n_atoms, 3)
         parts = (self.rotation, self.translation, self.inverted, self.permutation)
         if squeezed:
             parts = tuple(p[None] for p in parts)
@@ -217,23 +267,24 @@ class BatchAlignment:
         return f"BatchAlignment(shape={self.distance.shape})"
 
 
-def _alignment(raw) -> Alignment:
+def _alignment(raw, periodic=None) -> Alignment:
     distance, rotation, translation, inverted, permutation, source, source_rank = raw[:7]
     lower_bound, certified = raw[7:]
     return Alignment(
         distance, rotation, translation, inverted, permutation.view(np.int32),
-        SOURCES[source], source_rank, lower_bound, certified,
+        SOURCES[source], source_rank, lower_bound, certified, periodic,
     )
 
 
-def _batch(raw, shape, n_atoms) -> BatchAlignment:
+def _batch(raw, shape, n_atoms, periodic=None) -> BatchAlignment:
     distance, rotation, translation, inverted, permutation, source, lower_bound, certified = raw
     source = source.reshape(shape)
     certified = certified.reshape(shape)
     lower_bound = lower_bound.reshape(shape)
     if rotation is None:
         return BatchAlignment(
-            distance.reshape(shape), None, None, None, None, source, lower_bound, certified
+            distance.reshape(shape), None, None, None, None, source, lower_bound, certified,
+            periodic,
         )
     return BatchAlignment(
         distance.reshape(shape),
@@ -244,11 +295,14 @@ def _batch(raw, shape, n_atoms) -> BatchAlignment:
         source,
         lower_bound,
         certified,
+        periodic,
     )
 
 
 class _Method:
     """Input checking and result wrapping shared by the alignment methods."""
+
+    _periodic = None
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)
@@ -266,7 +320,9 @@ class _Method:
             raise ValueError(
                 f"reference has shape {reference.shape} but target has shape {target.shape}"
             )
-        return _alignment(self._call("align", (reference, target), None, None, None))
+        return _alignment(
+            self._call("align", (reference, target), None, None, None), self._periodic
+        )
 
     def one_to_many(self, reference, targets, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``targets`` (shape ``(B, n, 3)``) onto ``reference``.
@@ -283,7 +339,7 @@ class _Method:
             "one_to_many", (reference, targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(targets),), n_atoms)
+        return _batch(raw, (len(targets),), n_atoms, self._periodic)
 
     def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``targets`` onto every structure in ``references``.
@@ -300,7 +356,7 @@ class _Method:
             "many_to_many", (references.reshape(-1, 3), targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(references), len(targets)), n_atoms)
+        return _batch(raw, (len(references), len(targets)), n_atoms, self._periodic)
 
     def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
@@ -320,7 +376,7 @@ class _Method:
             "all_pairs", (structures.reshape(-1, 3),), structures.shape[1],
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (n, n), structures.shape[1])
+        return _batch(raw, (n, n), structures.shape[1], self._periodic)
 
 
 def _count(value, name, minimum):
@@ -580,16 +636,94 @@ class BranchBoundAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
+class PeriodicAlign(_Method):
+    """Alignment of two configurations of one orthorhombic periodic system.
+
+    `cell` is the (3, 3) cell or its three lengths; only orthorhombic cells are supported. Both
+    structures are wrapped into it. The alignment is a translation, with `symmetries=True` also one
+    of the lattice symmetry operations (48 for a cubic cell, 8 for an orthorhombic one, mirror images
+    only when `invert`), and a permutation within `groups` (as in `IterativeAlign`; without groups
+    all atoms form one group). It minimises the minimum-image distance, and the result satisfies
+    ``aligned = wrap(s * rotation @ target + translation)[permutation]`` with ``s = -1`` if
+    ``inverted``, compared with the reference by minimum image. Use `apply` of the result or of this
+    method to move a target; a generic cluster `apply` is not defined for this convention.
+
+    `method="fourier"` (default) finds translation peaks of a Gaussian-smoothed density overlap on
+    an FFT grid (`n_peaks` candidates over all operations, `scale` the Gaussian width, default a third
+    of the mean atomic spacing) and refines each by alternating assignment and translation updates
+    (`max_iter` rounds); winners report source `translation_peak`. `method="branch_bound"` then
+    searches fractional translations with proven bounds: the result carries `lower_bound` and is
+    `certified` when that bound is within `abs_tol + rel_tol * distance` of the distance found; when
+    `max_cubes` bound evaluations are used up first it returns the best alignment so far
+    uncertified, or raises `ValueError` with `strict=True`. Without `symmetries` the bound covers
+    translations only. Results do not depend on the number of threads; settings are fixed at
+    construction.
+    """
+
+    def __init__(self, cell, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
+                 method: str = "fourier", scale: float | None = None, symmetries: bool = False,
+                 invert: bool = True, n_peaks: int = 8, max_iter: int = 50,
+                 abs_tol: float = 1e-6, rel_tol: float = 1e-2, max_cubes: int = 200_000,
+                 strict: bool = False):
+        lattice = _cell(cell)
+        if lattice is None:
+            raise ValueError("cell is required")
+        if not isinstance(method, str):
+            raise ValueError(f"method must be a string, got {method!r}")
+        self._core = _core.Periodic(
+            lattice, _groups(groups), method, None if scale is None else _real(scale, "scale"),
+            bool(symmetries), bool(invert), _count(n_peaks, "n_peaks", 1),
+            _count(max_iter, "max_iter", 1), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
+            _count(max_cubes, "max_cubes", 1), bool(strict),
+        )
+        self._periodic = self._core
+
+    def __reduce__(self):
+        return (PeriodicAlign, (
+            self.cell.tolist(), self.groups, self.method, self.scale, self.symmetries,
+            self.invert, self.n_peaks, self.max_iter, self.abs_tol, self.rel_tol,
+            self.max_cubes, self.strict,
+        ))
+
+    def apply(self, alignment, target) -> np.ndarray:
+        """Moves `target` (or `targets` for a batch) by a periodic result, wrapped into this cell."""
+        if not isinstance(alignment, (Alignment, BatchAlignment)) or not alignment.periodic:
+            raise ValueError(
+                "not a periodic alignment; PeriodicAlign.apply needs a result of a periodic method"
+            )
+        rebound = copy.copy(alignment)
+        rebound._periodic = self._core
+        return rebound.apply(target)
+
+    cell = property(lambda self: np.array(self._core.lattice))
+    groups = property(lambda self: self._core.groups)
+    method = property(lambda self: self._core.method_name)
+    scale = property(lambda self: self._core.scale)
+    symmetries = property(lambda self: self._core.symmetries)
+    invert = property(lambda self: self._core.invert)
+    n_peaks = property(lambda self: self._core.n_peaks)
+    max_iter = property(lambda self: self._core.max_iter)
+    abs_tol = property(lambda self: self._core.abs_tol)
+    rel_tol = property(lambda self: self._core.rel_tol)
+    max_cubes = property(lambda self: self._core.max_cubes)
+    strict = property(lambda self: self._core.strict)
+
+
 class BestOf(_Method):
     """Runs several methods and keeps the lowest distance for each pair.
 
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`,
-    `HarmonicAlign`, `FrameAlign` or `BranchBoundAlign` objects. Exact ties go to the earlier method. `source` is that of the
+    `HarmonicAlign`, `FrameAlign`, `BranchBoundAlign` or `PeriodicAlign` objects. Periodic members
+    must all share one cell and cannot be mixed with the others; results are then periodic and
+    their `apply` uses that cell. Exact ties go to the earlier method. `source` is that of the
     winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
     (the largest among such members) whichever member wins, and is `certified` when that
     bound is within the tolerance of any bounding member at the winning distance. A
     `BranchBoundAlign` with `invert=False` does not search mirror images, so its bound is
-    ignored (no bound, not certified) when any member of the `BestOf` has `invert=True`.
+    ignored (no bound, not certified) when any member of the `BestOf` has `invert=True`. The same
+    holds for lattice operations: a `PeriodicAlign` bound is ignored when its member does not search
+    mirror images (`invert=False` or `symmetries=False`) while another member does, or when it
+    does not search lattice symmetry operations (`symmetries=False`) while another member does.
     All members must partition the atoms the same way, otherwise a match of one member could
     cross the groups of another. Members with explicit groups must all have the same
     partition (the order of groups and of atoms within them does not matter), or
@@ -602,6 +736,7 @@ class BestOf(_Method):
         self,
         methods: Sequence[
             IterativeAlign | SphericalAlign | HarmonicAlign | FrameAlign | BranchBoundAlign
+            | PeriodicAlign
         ],
     ):
         if isinstance(methods, (str, bytes)):
@@ -614,17 +749,22 @@ class BestOf(_Method):
         for m in methods:
             if isinstance(m, IterativeAlign):
                 specs.append((m.groups, m.invert, m.max_iter))
-            elif isinstance(m, (SphericalAlign, HarmonicAlign, FrameAlign, BranchBoundAlign)):
+            elif isinstance(
+                m, (SphericalAlign, HarmonicAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
+            ):
                 specs.append(m._core)
             else:
                 raise ValueError(
-                    "methods must be IterativeAlign, SphericalAlign, HarmonicAlign, FrameAlign "
-                    f"or BranchBoundAlign objects, got {type(m).__name__}"
+                    "methods must be IterativeAlign, SphericalAlign, HarmonicAlign, FrameAlign, "
+                    f"BranchBoundAlign or PeriodicAlign objects, got {type(m).__name__}"
                 )
         if not specs:
             raise ValueError("methods must not be empty")
         self._methods = methods
         self._core = _core.Best(specs)
+        self._periodic = next(
+            (m._core for m in methods if isinstance(m, PeriodicAlign)), None
+        )
 
     def __reduce__(self):
         return (BestOf, (list(self._methods),))
