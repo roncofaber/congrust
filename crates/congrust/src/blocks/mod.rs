@@ -1,4 +1,5 @@
 pub mod assignment;
+pub mod bnb_bounds;
 pub mod cell;
 pub mod clique;
 pub mod cshda;
@@ -14,6 +15,7 @@ pub mod refine;
 pub mod refine_common;
 pub mod refine_sub;
 pub mod rotation;
+pub mod rotation_cube;
 pub mod so3;
 pub mod starts;
 pub mod wigner;

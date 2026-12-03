@@ -1,0 +1,329 @@
+use crate::blocks::assignment::{solve_with, Workspace as AssignmentWorkspace};
+use crate::blocks::geometry::{dot, norm};
+use crate::blocks::groups::{assign_into, Groups};
+use crate::blocks::rotation::Rotation;
+use crate::{Error, Permutation, Point, Result};
+
+#[derive(Debug, Default, Clone)]
+pub struct Workspace {
+    assignment: AssignmentWorkspace,
+    rotated: Vec<Point>,
+    norm_a: Vec<f64>,
+    norm_b: Vec<f64>,
+    cost: Vec<f64>,
+    column_min: Vec<f64>,
+    perm: Vec<u32>,
+}
+
+fn check_shapes(a: &[Point], b: &[Point], groups: &Groups) -> Result<()> {
+    for len in [a.len(), b.len()] {
+        if len != groups.n_atoms() {
+            return Err(Error::ShapeMismatch {
+                expected: groups.n_atoms(),
+                found: len,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
+    std::array::from_fn(|i| s * (0..3).map(|k| rotation[i][k] * p[k]).sum::<f64>())
+}
+
+/// Lower bound on `|a - s R b|^2` over every rotation `R` whose angle to `rotation` is at most `delta`, minimised over the within-group assignments. The angle between `a_i` and `s R b_j` shrinks by at most `delta`, and the distance of two vectors of fixed lengths grows with their angle; a zero-length atom has no angle, so its distance is exact.
+///
+/// With `exact` false the bound per group is the larger of the row-minimum sum and the column-minimum sum, which is cheaper and weaker; with `exact` true it is the optimal assignment of the pairwise bounds.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_bound(
+    a: &[Point],
+    b: &[Point],
+    groups: &Groups,
+    rotation: &Rotation,
+    s: f64,
+    delta: f64,
+    exact: bool,
+    ws: &mut Workspace,
+) -> Result<f64> {
+    check_shapes(a, b, groups)?;
+    ws.rotated.clear();
+    ws.rotated.extend(b.iter().map(|&p| apply(rotation, s, p)));
+    ws.norm_a.clear();
+    ws.norm_a.extend(a.iter().map(|&p| norm(p)));
+    ws.norm_b.clear();
+    ws.norm_b.extend(b.iter().map(|&p| norm(p)));
+    let mut total = 0.0;
+    for group in groups.iter() {
+        let m = group.len();
+        ws.cost.clear();
+        for &i in group {
+            let i = i as usize;
+            for &j in group {
+                let j = j as usize;
+                ws.cost.push(pair_bound(
+                    a[i],
+                    ws.rotated[j],
+                    ws.norm_a[i],
+                    ws.norm_b[j],
+                    delta,
+                ));
+            }
+        }
+        total += if exact {
+            solve_with(&mut ws.assignment, &ws.cost, m, m)?.1
+        } else {
+            let mut rows = 0.0;
+            ws.column_min.clear();
+            ws.column_min.resize(m, f64::INFINITY);
+            for row in ws.cost.chunks_exact(m) {
+                rows += row.iter().copied().fold(f64::INFINITY, f64::min);
+                for (c, &v) in ws.column_min.iter_mut().zip(row) {
+                    *c = c.min(v);
+                }
+            }
+            rows.max(ws.column_min.iter().sum())
+        };
+    }
+    Ok(total)
+}
+
+/// Squared-distance lower bound of one pair, `b` already rotated and signed.
+fn pair_bound(a: Point, b: Point, na: f64, nb: f64, delta: f64) -> f64 {
+    if na == 0.0 || nb == 0.0 {
+        return na * na + nb * nb;
+    }
+    let phi = (dot(a, b) / (na * nb)).clamp(-1.0, 1.0).acos();
+    let cos = (phi - delta).max(0.0).cos();
+    (na * na + nb * nb - 2.0 * na * nb * cos).max(0.0)
+}
+
+/// Optimal within-group assignment of the squared distances after rotating `b` by `s R`: the cost of a feasible alignment, hence an upper bound on the minimum. `perm[i]` is the atom of `b` assigned to atom `i` of `a`.
+pub fn upper_bound(
+    a: &[Point],
+    b: &[Point],
+    groups: &Groups,
+    rotation: &Rotation,
+    s: f64,
+    ws: &mut Workspace,
+) -> Result<(f64, Permutation)> {
+    check_shapes(a, b, groups)?;
+    ws.rotated.clear();
+    ws.rotated.extend(b.iter().map(|&p| apply(rotation, s, p)));
+    let total = assign_into(
+        a,
+        &ws.rotated,
+        groups,
+        &mut ws.assignment,
+        &mut ws.perm,
+        false,
+    )?;
+    Ok((total, Permutation(ws.perm.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blocks::rotation_cube::{from_angle_axis, Cube};
+    use rand::{Rng, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+    use std::f64::consts::PI;
+
+    fn random_cube(rng: &mut ChaCha8Rng) -> Cube {
+        let half = match rng.gen_range(0..3) {
+            0 => rng.gen_range(1e-3..0.05),
+            1 => rng.gen_range(0.05..1.0),
+            _ => rng.gen_range(1.0..PI),
+        };
+        Cube {
+            centre: std::array::from_fn(|_| rng.gen_range(-PI..PI)),
+            half,
+        }
+    }
+
+    fn point_in(cube: &Cube, rng: &mut ChaCha8Rng) -> [f64; 3] {
+        std::array::from_fn(|a| cube.centre[a] + rng.gen_range(-cube.half..=cube.half))
+    }
+
+    fn random_point(rng: &mut ChaCha8Rng) -> Point {
+        if rng.gen_range(0..20) == 0 {
+            [0.0; 3]
+        } else {
+            let scale = rng.gen_range(0.1..5.0);
+            std::array::from_fn(|_| rng.gen_range(-1.0..1.0) * scale)
+        }
+    }
+
+    fn sq_dist(a: Point, b: Point) -> f64 {
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum()
+    }
+
+    #[test]
+    fn pairwise_bound_is_valid() {
+        let mut rng = ChaCha8Rng::seed_from_u64(21);
+        let groups = Groups::single(1);
+        let mut ws = Workspace::default();
+        for trial in 0..300_000 {
+            let cube = random_cube(&mut rng);
+            let r = from_angle_axis(point_in(&cube, &mut rng));
+            let (a, b) = ([random_point(&mut rng)], [random_point(&mut rng)]);
+            let s = if trial % 2 == 0 { 1.0 } else { -1.0 };
+            let truth = sq_dist(a[0], apply(&r, s, b[0]));
+            for exact in [false, true] {
+                let lb = lower_bound(
+                    &a,
+                    &b,
+                    &groups,
+                    &cube.rotation(),
+                    s,
+                    cube.delta(),
+                    exact,
+                    &mut ws,
+                )
+                .unwrap();
+                assert!(lb <= truth + 1e-9, "trial {trial}: {lb} > {truth}");
+            }
+        }
+    }
+
+    fn permutations(items: &mut Vec<u32>, k: usize, out: &mut Vec<Vec<u32>>) {
+        if k == items.len() {
+            out.push(items.clone());
+            return;
+        }
+        for i in k..items.len() {
+            items.swap(k, i);
+            permutations(items, k + 1, out);
+            items.swap(k, i);
+        }
+    }
+
+    fn brute_force(a: &[Point], b: &[Point], groups: &Groups, r: &Rotation, s: f64) -> f64 {
+        let rotated: Vec<Point> = b.iter().map(|&p| apply(r, s, p)).collect();
+        groups
+            .iter()
+            .map(|g| {
+                let mut all = Vec::new();
+                permutations(&mut g.to_vec(), 0, &mut all);
+                all.iter()
+                    .map(|p| {
+                        g.iter()
+                            .zip(p)
+                            .map(|(&i, &j)| sq_dist(a[i as usize], rotated[j as usize]))
+                            .sum::<f64>()
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .sum()
+    }
+
+    fn small_pair(rng: &mut ChaCha8Rng) -> (Vec<Point>, Vec<Point>, Groups) {
+        let n = rng.gen_range(2..=6);
+        let split = rng.gen_range(1..n);
+        let a: Vec<Point> = (0..n).map(|_| random_point(rng)).collect();
+        let b: Vec<Point> = (0..n).map(|_| random_point(rng)).collect();
+        let groups = Groups::new(
+            vec![
+                (0..split as u32).collect(),
+                (split as u32..n as u32).collect(),
+            ],
+            n,
+        )
+        .unwrap();
+        (a, b, groups)
+    }
+
+    #[test]
+    fn upper_bound_is_the_brute_force_optimum() {
+        let mut rng = ChaCha8Rng::seed_from_u64(33);
+        let mut ws = Workspace::default();
+        for _ in 0..300 {
+            let (a, b, groups) = small_pair(&mut rng);
+            let r = from_angle_axis(std::array::from_fn(|_| rng.gen_range(-PI..PI)));
+            let s = if rng.gen_range(0..2) == 0 { 1.0 } else { -1.0 };
+            let (value, perm) = upper_bound(&a, &b, &groups, &r, s, &mut ws).unwrap();
+            assert!((value - brute_force(&a, &b, &groups, &r, s)).abs() < 1e-9);
+            let again: f64 = (0..a.len())
+                .map(|i| sq_dist(a[i], apply(&r, s, b[perm.0[i] as usize])))
+                .sum();
+            assert!((again - value).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn lower_bound_below_true_optimum() {
+        let mut rng = ChaCha8Rng::seed_from_u64(44);
+        let mut ws = Workspace::default();
+        for trial in 0..2000 {
+            let (a, b, groups) = small_pair(&mut rng);
+            let cube = random_cube(&mut rng);
+            let s = if trial % 2 == 0 { 1.0 } else { -1.0 };
+            let mut best = f64::INFINITY;
+            for _ in 0..2000 {
+                let r = from_angle_axis(point_in(&cube, &mut rng));
+                best = best.min(upper_bound(&a, &b, &groups, &r, s, &mut ws).unwrap().0);
+            }
+            let rotation = cube.rotation();
+            let cheap =
+                lower_bound(&a, &b, &groups, &rotation, s, cube.delta(), false, &mut ws).unwrap();
+            let tight =
+                lower_bound(&a, &b, &groups, &rotation, s, cube.delta(), true, &mut ws).unwrap();
+            assert!(cheap <= tight + 1e-9, "trial {trial}");
+            assert!(tight <= best + 1e-9, "trial {trial}: {tight} > {best}");
+        }
+    }
+
+    #[test]
+    fn zero_delta_bound_is_the_centre_cost() {
+        let mut rng = ChaCha8Rng::seed_from_u64(55);
+        let mut ws = Workspace::default();
+        for _ in 0..100 {
+            let (a, b, groups) = small_pair(&mut rng);
+            let r = from_angle_axis(std::array::from_fn(|_| rng.gen_range(-PI..PI)));
+            let exact = lower_bound(&a, &b, &groups, &r, 1.0, 0.0, true, &mut ws).unwrap();
+            let truth = upper_bound(&a, &b, &groups, &r, 1.0, &mut ws).unwrap().0;
+            assert!((exact - truth).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn original_counterexample_rejected() {
+        let v = [-0.25 * PI, 0.25 * PI, 0.25 * PI];
+        let r = [-0.48 * PI, 0.02 * PI, 0.0];
+        let x = [0.12 * PI, -0.14 * PI, 0.0];
+        let cube = Cube {
+            centre: v,
+            half: 0.25 * PI,
+        };
+        assert!((0..3).all(|k| (r[k] - v[k]).abs() <= cube.half));
+        let (rv, rr) = (from_angle_axis(v), from_angle_axis(r));
+        let (vx, rx) = (apply(&rv, 1.0, x), apply(&rr, 1.0, x));
+        let true_cos = dot(vx, rx) / (norm(vx) * norm(rx));
+
+        let (theta_b, theta_1) = (0.5 * PI, norm(v));
+        let cos2 = theta_1 / (theta_1 * theta_1 + 0.75 * theta_b * theta_b).sqrt();
+        let (cb, sb) = ((theta_b / 2.0).cos(), (theta_b / 2.0).sin());
+        let original = cb.min(
+            (theta_1.cos().powi(2) + cos2 * theta_1.sin().powi(2)) * cb
+                - (1.0 - cos2) * (theta_1.sin() * theta_1.cos()).abs() * sb,
+        );
+        assert!(
+            original > true_cos,
+            "the printed bound should be invalid here"
+        );
+
+        let groups = Groups::single(1);
+        let mut ws = Workspace::default();
+        let lb = lower_bound(
+            &[rx],
+            &[x],
+            &groups,
+            &cube.rotation(),
+            1.0,
+            cube.delta(),
+            true,
+            &mut ws,
+        )
+        .unwrap();
+        assert!(lb <= 1e-12, "{lb}");
+    }
+}
