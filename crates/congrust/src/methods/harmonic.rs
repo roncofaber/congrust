@@ -12,7 +12,7 @@ const MAX_PROJECTION_BYTES: f64 = 1073741824.0;
 
 /// Global alignment as in `SphericalAlign`, with the overlap coefficients computed from a radial projection of each structure instead of from every atom pair.
 ///
-/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms, so the saving is largest for large clusters and batches, at the price of a projection per structure that is kept for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
+/// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. Measured on random 28 to 1000 atom clusters with 1 to 3 groups, it is 1.3 to 2.5 times slower than `SphericalAlign` at 28 atoms, about equal from 60 atoms up (within roughly 15 percent either way, single pair or many-to-many, one thread or 24), and not faster by a reproducible margin at any size up to 1000, so it offers no speed advantage over `SphericalAlign`. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
 #[derive(Debug, Clone)]
 pub struct HarmonicAlign {
     groups: Groups,
