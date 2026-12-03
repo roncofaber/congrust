@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
@@ -315,11 +316,61 @@ pub(crate) fn in_pool<T: Send>(threads: Option<usize>, f: impl FnOnce() -> T + S
         None => Ok(f()),
         Some(0) => Err(Error::InvalidParameter("threads must be at least 1".into())),
         Some(n) => {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(n)
-                .build()
-                .map_err(|e| Error::ThreadPool(e.to_string()))?;
-            Ok(pool.install(f))
+            let held = PooledThreads::checkout(n)?;
+            Ok(held
+                .pool
+                .as_ref()
+                .expect("pool is held until drop")
+                .install(f))
+        }
+    }
+}
+
+type Pools = Mutex<HashMap<usize, Vec<Arc<rayon::ThreadPool>>>>;
+
+fn pools() -> &'static Pools {
+    static POOLS: OnceLock<Pools> = OnceLock::new();
+    POOLS.get_or_init(Default::default)
+}
+
+/// A pool checked out for one batch call and returned on drop, so concurrent callers never share (and serialize on) one pool while sequential calls reuse it.
+struct PooledThreads {
+    n: usize,
+    pool: Option<Arc<rayon::ThreadPool>>,
+}
+
+impl PooledThreads {
+    fn checkout(n: usize) -> Result<Self> {
+        let idle = pools()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(&n)
+            .and_then(Vec::pop);
+        let pool = match idle {
+            Some(pool) => pool,
+            None => Arc::new(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .build()
+                    .map_err(|e| Error::ThreadPool(e.to_string()))?,
+            ),
+        };
+        Ok(Self {
+            n,
+            pool: Some(pool),
+        })
+    }
+}
+
+impl Drop for PooledThreads {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            pools()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(self.n)
+                .or_default()
+                .push(pool);
         }
     }
 }
@@ -502,6 +553,31 @@ mod tests {
                 assert!(principal.contains(&full.sources[i * 5 + j]));
                 assert_eq!(full.sources[i * 5 + j], full.sources[j * 5 + i]);
             }
+        }
+    }
+
+    #[test]
+    fn pools_are_reused_per_thread_count_and_results_do_not_depend_on_them() {
+        let first = {
+            let held = PooledThreads::checkout(3).unwrap();
+            Arc::clone(held.pool.as_ref().unwrap())
+        };
+        let again = PooledThreads::checkout(3).unwrap();
+        assert!(Arc::ptr_eq(&first, again.pool.as_ref().unwrap()));
+        let concurrent = PooledThreads::checkout(3).unwrap();
+        assert!(!Arc::ptr_eq(&first, concurrent.pool.as_ref().unwrap()));
+        drop((again, concurrent));
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(5);
+        let coords: Vec<Point> = (0..6 * 8)
+            .map(|_| std::array::from_fn(|_| rng.gen_range(-2.0..2.0)))
+            .collect();
+        let set = StructureSet::new(&coords, 8).unwrap();
+        let m = IterativeAlign::new(Groups::single(8));
+        let one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
+        for threads in [Some(3), Some(2), Some(3), None] {
+            let r = all_pairs(&m, &set, Output::Full, threads).unwrap();
+            assert_eq!(r.distance, one.distance);
+            assert_eq!(r.sources, one.sources);
         }
     }
 
