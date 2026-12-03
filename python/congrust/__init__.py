@@ -304,6 +304,16 @@ def _count(value, name, minimum):
     return n
 
 
+def _work(value):
+    if value is None:
+        return None
+    if isinstance(value, (float, np.floating)):
+        if not (np.isfinite(value) and float(value).is_integer()):
+            raise ValueError(f"max_work must be an integer, got {value!r}")
+        value = int(value)
+    return _count(value, "max_work", 1)
+
+
 class IterativeAlign(_Method):
     """Alignment by principal-axis starts refined with alternating assignment and rotation fits.
 
@@ -791,17 +801,20 @@ class CommonAlignment:
     bound on the size of the common part, and `exact_completed`; `certified` is true when the
     match reaches the bound. A result of the exact method that is not certified may come from the
     frames search that follows it (`source` `'frame'`, `exact_completed` true, `upper_bound` set).
+    `search_complete` is false when the frames search stopped at `max_work`: the result then
+    comes from the best candidates found by that point and may be smaller than the best common part.
     """
 
     __slots__ = (
         "distance", "rotation", "translation", "matched_centroid", "inverted", "pairs_a",
         "pairs_b", "unmatched_a", "unmatched_b", "images", "tolerance", "source", "source_rank",
-        "upper_bound", "exact_completed", "periodic",
+        "upper_bound", "exact_completed", "periodic", "search_complete",
     )
 
     def __init__(self, distance, rotation, translation, matched_centroid, inverted, pairs_a,
                  pairs_b, unmatched_a, unmatched_b, images, tolerance, source="direct",
-                 source_rank=-1, upper_bound=None, exact_completed=False, periodic=None):
+                 source_rank=-1, upper_bound=None, exact_completed=False, periodic=None,
+                 search_complete=True):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -818,6 +831,7 @@ class CommonAlignment:
         self.upper_bound = upper_bound
         self.exact_completed = exact_completed
         self.periodic = periodic
+        self.search_complete = search_complete
 
     @property
     def n_matched(self) -> int:
@@ -843,6 +857,7 @@ class CommonAlignment:
         return tuple(getattr(self, name) for name in self.__slots__)
 
     def __setstate__(self, state):
+        self.search_complete = True
         for name, value in zip(self.__slots__, state):
             setattr(self, name, value)
 
@@ -856,12 +871,12 @@ def _common_alignment(raw) -> CommonAlignment | None:
         return None
     ((distance, rotation, translation, centroid, inverted, tolerance),
      (pairs_a, pairs_b, unmatched_a, unmatched_b, images, periodic),
-     (source, source_rank, upper_bound, completed)) = raw
+     (source, source_rank, upper_bound, completed, search_complete)) = raw
     return CommonAlignment(
         distance, rotation, translation, centroid, inverted,
         pairs_a.astype(np.int64), pairs_b.astype(np.int64),
         unmatched_a.astype(np.int64), unmatched_b.astype(np.int64), images, tolerance,
-        SOURCES[source], source_rank, upper_bound, completed, periodic,
+        SOURCES[source], source_rank, upper_bound, completed, periodic, search_complete,
     )
 
 
@@ -904,13 +919,19 @@ class CommonSearch:
     `invert` also tries mirror images.
 
     `max_work` limits the frames search (also the frames result used when the exact search
-    reaches a guard) and `None` removes the limit. It counts, over all candidate frames
-    scored, the atom pairs compared (atoms of the reference times atoms of the centre's
-    environment) plus 16 for each pair within the tolerance. The work grows with the number
-    of centre pairs, `k_ref**2 * max_pairs` and the square of the atom count, and a tolerance
-    far above the structure size makes every pair count; the default of 6e9 is a few
-    seconds to about ten seconds. A search that exceeds it raises `ValueError` naming
-    `max_work`; it is applied to each role separately when equal sizes are searched twice.
+    reaches a guard); the default `None` is unbounded. Integral floats such as `1e10` are
+    accepted. It counts, over all candidate frames scored, the atom pairs compared (atoms of the
+    reference times atoms of the centre's environment) plus 16 for each pair within the
+    tolerance. The work grows roughly as n**4 for structures with a single label (centre pairs
+    times candidates times the cost of scoring one), and a tolerance large against a
+    single-element structure makes every pair count and can run very long; a 100-atom
+    single-label case takes about 20 s. About 1e9 units take a second or so, so `max_work=1e10`
+    bounds a search to tens of seconds. Once the limit is exceeded the search stops collecting
+    candidates, refines the best found so far and returns the result with `search_complete`
+    false; with `strict=True` `ValueError` naming `max_work` is raised instead. The limit is
+    applied to each role separately when equal sizes are searched twice. A search stopped by the
+    limit that finds no common part of `min_matched` atoms raises `ValueError` too, since
+    there is no result to flag.
 
     The smaller structure is the reference; equal sizes without a cell are searched with both roles,
     each with its own `max_expansions` budget so the cost can double, and the better result kept,
@@ -929,7 +950,7 @@ class CommonSearch:
     def __init__(self, tolerance, method: str = "frames", invert: bool = True, k_ref: int = 4,
                  n_frames: int = 16, max_pairs: int = 64, min_matched: int = 3,
                  max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 1_000_000,
-                 max_work: int | None = 6_000_000_000, strict: bool = False):
+                 strict: bool = False, max_work: int | float | None = None):
         tolerance = _real(tolerance, "tolerance")
         if not (np.isfinite(tolerance) and tolerance > 0.0):
             raise ValueError(f"tolerance must be finite and positive, got {tolerance!r}")
@@ -940,14 +961,14 @@ class CommonSearch:
             _count(n_frames, "n_frames", 1), _count(max_pairs, "max_pairs", 1),
             _count(min_matched, "min_matched", 1), _count(max_iter, "max_iter", 1),
             _count(max_nodes, "max_nodes", 1), _count(max_expansions, "max_expansions", 1),
-            None if max_work is None else _count(max_work, "max_work", 1), bool(strict),
+            bool(strict), _work(max_work),
         )
 
     def __reduce__(self):
         return (CommonSearch, (
             self.tolerance, self.method, self.invert, self.k_ref, self.n_frames, self.max_pairs,
             self.min_matched, self.max_iter, self.max_nodes, self.max_expansions,
-            self.max_work, self.strict,
+            self.strict, self.max_work,
         ))
 
     tolerance = property(lambda self: self._core.tolerance)

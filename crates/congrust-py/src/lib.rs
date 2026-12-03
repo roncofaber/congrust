@@ -922,7 +922,7 @@ type CommonPairs<'py> = (
 type CommonArrays<'py> = (
     CommonMotion<'py>,
     CommonPairs<'py>,
-    (u8, i64, Option<usize>, bool),
+    (u8, i64, Option<usize>, bool, bool),
 );
 
 fn common_arrays<'py>(
@@ -965,6 +965,7 @@ fn common_arrays<'py>(
             a.source.rank().map_or(-1, i64::from),
             a.upper_bound,
             a.exact_completed,
+            a.search_complete,
         ),
     )))
 }
@@ -992,16 +993,16 @@ struct Common {
     #[pyo3(get)]
     max_expansions: usize,
     #[pyo3(get)]
-    max_work: Option<u64>,
-    #[pyo3(get)]
     strict: bool,
+    #[pyo3(get)]
+    max_work: Option<u64>,
     method: CommonSearch,
 }
 
 #[pymethods]
 impl Common {
     #[new]
-    #[pyo3(signature = (tolerance, method, invert, k_ref, n_frames, max_pairs, min_matched, max_iter, max_nodes, max_expansions, max_work, strict))]
+    #[pyo3(signature = (tolerance, method, invert, k_ref, n_frames, max_pairs, min_matched, max_iter, max_nodes, max_expansions, strict, max_work))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         tolerance: f64,
@@ -1014,8 +1015,8 @@ impl Common {
         max_iter: usize,
         max_nodes: usize,
         max_expansions: usize,
-        max_work: Option<u64>,
         strict: bool,
+        max_work: Option<u64>,
     ) -> PyResult<Self> {
         let kind = match method {
             "frames" => CommonMethod::Frames,
@@ -1048,8 +1049,8 @@ impl Common {
             max_iter,
             max_nodes,
             max_expansions,
-            max_work,
             strict,
+            max_work,
             method: built,
         })
     }

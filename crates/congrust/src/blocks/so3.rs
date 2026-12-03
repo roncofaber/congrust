@@ -191,13 +191,13 @@ impl Grid {
 
 /// Scratch buffers for `peaks_with`.
 #[derive(Debug, Default, Clone)]
-pub struct PeakWorkspace {
+pub(crate) struct PeakWorkspace {
     first: Vec<f64>,
     second: Vec<f64>,
 }
 
 impl PeakWorkspace {
-    pub fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self {
             first: vec![0.0; n * n * n],
             second: vec![0.0; n * n * n],

@@ -23,7 +23,6 @@ use crate::{CommonAlignment, Error, Point, Result, Side};
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// Each atom pair within the tolerance costs this many pair evaluations in `CommonSearch::max_work`, for the sort of the hits.
 const HIT_COST: usize = 16;
-const DEFAULT_MAX_WORK: u64 = 6_000_000_000;
 const UNBOUNDED_RADIUS: f64 = 1e150;
 /// Frame candidates from pairs of basis atoms are enough when one of them matches this many atoms; otherwise single-vector candidates are added.
 const ENOUGH_MATCHED: usize = 3;
@@ -42,9 +41,9 @@ pub enum CommonMethod {
 
 /// Largest set of same-label atom pairs of two structures that one rigid motion (rotation, optional inversion, translation) brings within a tolerance.
 ///
-/// The frames search stops with `Error::InvalidParameter` once its work exceeds `max_work` (see `with_max_work`).
+/// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i, compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it suits clusters and environments of tens to a few hundred atoms.
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i, compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -89,7 +88,7 @@ impl CommonSearch {
             max_iter: 50,
             max_nodes: 4000,
             max_expansions: 1_000_000,
-            max_work: Some(DEFAULT_MAX_WORK),
+            max_work: None,
             strict: false,
         })
     }
@@ -148,13 +147,13 @@ impl CommonSearch {
         Ok(self)
     }
 
-    /// With `strict`, a search with no frame candidates anywhere is an `Error::Degenerate` instead of translation-only starts tagged `Source::Fallback`, and the exact method returns `Error::InvalidParameter` when `max_nodes` or `max_expansions` is reached instead of the frames result.
+    /// With `strict`, a search with no frame candidates anywhere is an `Error::Degenerate` instead of translation-only starts tagged `Source::Fallback`, the exact method returns `Error::InvalidParameter` when `max_nodes` or `max_expansions` is reached instead of the frames result, and a frames search that exceeds `max_work` is an `Error::Incomplete`.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
     }
 
-    /// Limit on the work of one frames search; `None` removes it. Work counts every candidate frame scored: the atom pairs compared (reference size times environment size) plus `HIT_COST` for each pair within the tolerance, so it grows with the number of centre pairs, `k_ref^2 * max_pairs` and the square of the atom count, and a tolerance far above the structure size makes every pair a hit. The default of 6e9 is a few seconds to ten seconds; the search then returns `Error::InvalidParameter` naming `max_work`.
+    /// Limit on the work of one frames search (also the frames result used by the exact method); `None`, the default, leaves it unbounded. Work counts every candidate frame scored: the atom pairs compared (reference size times environment size) plus `HIT_COST` for each pair within the tolerance, so it grows roughly as `n^4` for single-label structures, and a tolerance far above the structure size makes every pair a hit. Roughly 1e9 units take a second or so, so set about 1e10 to bound a search to tens of seconds. Once the work exceeds the limit the search refines the best candidates found so far and the result has `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work`. Equal sizes searched twice apply the limit to each role.
     pub fn with_max_work(mut self, max_work: Option<u64>) -> Result<Self> {
         if max_work == Some(0) {
             return Err(Error::InvalidParameter(
@@ -365,12 +364,12 @@ impl CommonSearch {
             check_labelled(points, labels.len())?;
         }
         let swapped = b.len() < a.len();
-        let first = self.solve(a, a_labels, b, b_labels, cell, swapped, ws)?;
+        let (first, first_complete) = self.solve(a, a_labels, b, b_labels, cell, swapped, ws)?;
         if a.len() != b.len() || cell.is_some() {
-            return Ok(first);
+            return self.flagged(first, first_complete);
         }
-        let second = self.solve(a, a_labels, b, b_labels, None, true, ws)?;
-        Ok(match (first, second) {
+        let (second, second_complete) = self.solve(a, a_labels, b, b_labels, None, true, ws)?;
+        let chosen = match (first, second) {
             (Some(f), Some(s)) => {
                 let slack = 1e-9 * f.distance.max(1.0);
                 let second_wins = s.n_matched() > f.n_matched()
@@ -378,7 +377,27 @@ impl CommonSearch {
                 Some(if second_wins { s } else { f })
             }
             (f, s) => f.or(s),
-        })
+        };
+        self.flagged(chosen, first_complete && second_complete)
+    }
+
+    /// Records whether the search ran to the end; a search stopped at `max_work` that found nothing cannot be flagged, so it is an error.
+    fn flagged(
+        &self,
+        result: Option<CommonAlignment>,
+        complete: bool,
+    ) -> Result<Option<CommonAlignment>> {
+        match result {
+            Some(mut r) => {
+                r.search_complete = complete;
+                Ok(Some(r))
+            }
+            None if !complete => Err(Error::Incomplete(format!(
+                "the frames search exceeded max_work ({}) before finding a common part of at least min_matched atoms; raise max_work (None removes the limit)",
+                self.max_work.unwrap_or(0)
+            ))),
+            None => Ok(None),
+        }
     }
 
     /// One role assignment: the reference is `b` when `swapped`, else `a`.
@@ -392,23 +411,31 @@ impl CommonSearch {
         cell: Option<&Cell>,
         swapped: bool,
         ws: &mut CommonSearchWorkspace,
-    ) -> Result<Option<CommonAlignment>> {
+    ) -> Result<(Option<CommonAlignment>, bool)> {
         let ((rp, rl), (tp, tl)) = if swapped {
             ((b, b_labels), (a, a_labels))
         } else {
             ((a, a_labels), (b, b_labels))
         };
         let Some(run) = Run::new(self, rp, rl, tp, tl, cell) else {
-            return Ok(None);
+            return Ok((None, true));
         };
+        let mut complete = true;
         let (found, upper_bound) = match self.method {
-            CommonMethod::Frames => (run.search(ws)?, None),
+            CommonMethod::Frames => {
+                let (found, done) = run.search(ws)?;
+                complete = done;
+                (found, None)
+            }
             CommonMethod::Exact => match run.exact(ws)? {
                 Exact::Done { found, upper_bound } => {
                     let mut found = found.map(|f| *f);
                     if found.as_ref().map_or(0, |f| f.fit.pairs.len()) < upper_bound {
                         let frames = match run.search(ws) {
-                            Ok(frames) => frames,
+                            Ok((frames, done)) => {
+                                complete = done;
+                                frames
+                            }
                             Err(Error::Degenerate(_)) => None,
                             Err(e) => return Err(e),
                         };
@@ -430,7 +457,11 @@ impl CommonSearch {
                         "the exact search reached {name}; raise it or set strict to false for the frames result"
                     )));
                 }
-                Exact::Limit(_) => (run.search(ws)?, None),
+                Exact::Limit(_) => {
+                    let (found, done) = run.search(ws)?;
+                    complete = done;
+                    (found, None)
+                }
             },
         };
         let result = found
@@ -441,7 +472,7 @@ impl CommonSearch {
                 result.upper_bound = upper_bound;
                 result
             });
-        Ok(result)
+        Ok((result, complete))
     }
 }
 
@@ -573,13 +604,14 @@ impl<'a> Run<'a> {
         self.environment(0, smallest, &mut ws.env)
     }
 
-    fn search(&self, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
+    /// The best frames result, and whether the search ran to the end without exceeding `max_work`.
+    fn search(&self, ws: &mut CommonSearchWorkspace) -> Result<(Option<Found>, bool)> {
         self.check_cell(ws)?;
         let mut top: Vec<Candidate> = Vec::new();
         ws.work = 0;
-        self.collect(false, &mut top, ws)?;
-        if top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
-            self.collect(true, &mut top, ws)?;
+        let mut complete = self.collect(false, &mut top, ws)?;
+        if complete && top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
+            complete = self.collect(true, &mut top, ws)?;
         }
         let fallback = top.is_empty();
         if fallback {
@@ -589,7 +621,7 @@ impl<'a> Run<'a> {
                         .into(),
                 ));
             }
-            self.collect_fallback(&mut top, ws)?;
+            complete = self.collect_fallback(&mut top, ws)? && complete;
         }
         let mut best: Option<Found> = None;
         for (rank, c) in top.iter().enumerate() {
@@ -612,7 +644,20 @@ impl<'a> Run<'a> {
                 best = found;
             }
         }
-        Ok(best)
+        Ok((best, complete))
+    }
+
+    /// Whether the work has passed `max_work`: `Ok(false)` to stop, an error with `strict`.
+    fn within_limit(&self, ws: &CommonSearchWorkspace) -> Result<bool> {
+        let Some(limit) = self.cfg.max_work.filter(|&limit| ws.work > limit) else {
+            return Ok(true);
+        };
+        if self.cfg.strict {
+            return Err(Error::Incomplete(format!(
+                "the frames search exceeded max_work ({limit}); raise max_work (None removes the limit), or reduce tolerance, max_pairs or k_ref, or use smaller structures"
+            )));
+        }
+        Ok(false)
     }
 
     /// Search over the consistency graph: nodes are same-label atom pairs, edges join pairs whose distances agree within twice the tolerance. Cliques are fitted, trimmed and polished into rigid sets; the largest clique bounds the common part from above.
@@ -747,13 +792,13 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`). With `one_vector`, each basis atom alone defines a rotation mapping it onto the candidate target atoms.
+    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`); `Ok(false)` when stopped at `max_work`. With `one_vector`, each basis atom alone defines a rotation mapping it onto the candidate target atoms.
     fn collect(
         &self,
         one_vector: bool,
         top: &mut Vec<Candidate>,
         ws: &mut CommonSearchWorkspace,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let limits = PairLimits {
             max_pairs: self.cfg.max_pairs,
             slack: 2.0 * self.cfg.tolerance,
@@ -819,25 +864,23 @@ impl<'a> Run<'a> {
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
                     self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
-                    if self.cfg.max_work.is_some_and(|limit| ws.work > limit) {
-                        return Err(Error::InvalidParameter(format!(
-                            "the frames search exceeded max_work ({}); raise max_work (None removes the limit), or reduce tolerance, max_pairs or k_ref, or use smaller structures",
-                            self.cfg.max_work.unwrap_or(0)
-                        )));
+                    if !self.within_limit(ws)? {
+                        ws.rotations = rotations;
+                        return Ok(false);
                     }
                 }
                 ws.rotations = rotations;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// Translation-only starts of every centre pair, for when no frame exists anywhere.
+    /// Translation-only starts of every centre pair, for when no frame exists anywhere; `Ok(false)` when stopped at `max_work`.
     fn collect_fallback(
         &self,
         top: &mut Vec<Candidate>,
         ws: &mut CommonSearchWorkspace,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let orientations: &[bool] = if self.cfg.invert {
             &[false, true]
         } else {
@@ -855,10 +898,13 @@ impl<'a> Run<'a> {
                 self.prepare_environment(j, &centre, ws)?;
                 for &inverted in orientations {
                     self.score((i as u32, j as u32), &centre, IDENTITY, inverted, top, ws);
+                    if !self.within_limit(ws)? {
+                        return Ok(false);
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Extracts the environment of target atom `j` and fills the workspace with its relative positions, label ids and the atoms near enough to take part in a frame.
@@ -1035,6 +1081,7 @@ impl<'a> Run<'a> {
             source,
             upper_bound: None,
             exact_completed: false,
+            search_complete: true,
         }
     }
 }
@@ -2030,6 +2077,47 @@ mod tests {
     }
 
     #[test]
+    fn work_limit_flags_or_names_max_work() {
+        let named = |r: Result<Option<CommonAlignment>>| match r.unwrap_err() {
+            Error::Incomplete(msg) => assert!(msg.contains("max_work"), "{msg}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let run = |m: &CommonSearch, case: &Case| {
+            m.align(
+                &case.a,
+                &case.la,
+                &case.b,
+                &case.lb,
+                None,
+                &mut CommonSearchWorkspace::default(),
+            )
+        };
+        let case = planted(3, 4, 4, false);
+        assert!(
+            align(&search(), &case.a, &case.la, &case.b, &case.lb)
+                .unwrap()
+                .search_complete
+        );
+        let limited = search().with_max_work(Some(1)).unwrap();
+        let r = run(&limited, &case).unwrap().unwrap();
+        assert!(!r.search_complete);
+        let moved = r.apply(&case.b).unwrap();
+        for (&i, &j) in r.pairs_a.iter().zip(&r.pairs_b) {
+            assert!(dist(moved[j as usize], case.a[i as usize]) <= TOL);
+        }
+        named(run(&limited.clone().with_strict(true), &case));
+
+        let uncertified = (0..10u64)
+            .map(|seed| planted(seed, 2, 2, seed % 2 == 0))
+            .find(|case| !run(&exact(), case).unwrap().unwrap().certified())
+            .expect("a case the exact search cannot certify");
+        let limited = exact().with_max_work(Some(1)).unwrap();
+        let r = run(&limited, &uncertified).unwrap().unwrap();
+        assert!(r.exact_completed && !r.search_complete);
+        named(run(&limited.with_strict(true), &uncertified));
+    }
+
+    #[test]
     fn exact_rejects_cell() {
         let case = planted(4, 2, 2, false);
         let cell = cubic(30.0);
@@ -2066,7 +2154,11 @@ mod tests {
         assert!(c.clone().with_max_nodes(0).is_err());
         assert!(c.clone().with_max_expansions(0).is_err());
         assert!(c.clone().with_max_work(Some(0)).is_err());
-        assert_eq!(c.clone().with_max_work(None).unwrap().max_work(), None);
+        assert_eq!(c.max_work(), None);
+        assert_eq!(
+            c.clone().with_max_work(Some(5)).unwrap().max_work(),
+            Some(5)
+        );
         let p = [[0.0; 3], [1.0, 0.0, 0.0]];
         let mut ws = CommonSearchWorkspace::default();
         assert!(matches!(

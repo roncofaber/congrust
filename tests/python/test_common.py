@@ -177,7 +177,7 @@ def test_cells_rules(rng):
 def test_settings_pickle_and_read_only(rng):
     search = congrust.CommonSearch(
         0.25, method="exact", invert=False, k_ref=3, n_frames=5, max_pairs=7, min_matched=4,
-        max_iter=9, max_nodes=11, max_expansions=13, max_work=17, strict=True,
+        max_iter=9, max_nodes=11, max_expansions=13, strict=True, max_work=17,
     )
     clone = pickle.loads(pickle.dumps(search))
     for s in (search, clone):
@@ -195,14 +195,18 @@ def test_settings_pickle_and_read_only(rng):
     )
     assert (defaults.max_pairs, defaults.min_matched, defaults.max_iter) == (64, 3, 50)
     assert (defaults.max_nodes, defaults.max_expansions, defaults.strict) == (4000, 1_000_000, False)
-    assert defaults.max_work == 6_000_000_000
-    unbounded = pickle.loads(pickle.dumps(congrust.CommonSearch(1.0, max_work=None)))
-    assert unbounded.max_work is None
+    assert defaults.max_work is None
+    assert congrust.CommonSearch(1.0, max_work=1e11).max_work == 100_000_000_000
 
     a, b, sa, sb, _ = pair(rng)
     result = congrust.CommonSearch(TOL).align(a, b, sa, sb)
+    assert result.search_complete
     again = pickle.loads(pickle.dumps(result))
     assert again.distance == result.distance and again.source == result.source
+    assert again.search_complete
+    old = congrust.CommonAlignment.__new__(congrust.CommonAlignment)
+    old.__setstate__(result.__getstate__()[:-1])
+    assert old.search_complete
     np.testing.assert_array_equal(again.pairs_b, result.pairs_b)
 
 
@@ -214,7 +218,8 @@ def test_validation_errors(rng):
             congrust.CommonSearch(bad)
     for bad in ({"method": "bogus"}, {"min_matched": 0}, {"k_ref": 1}, {"n_frames": 0},
                 {"max_pairs": 0}, {"max_iter": 0}, {"max_nodes": 0}, {"max_expansions": 0},
-                {"max_work": 0}, {"max_work": 1.5}):
+                {"max_work": 0}, {"max_work": 1.5}, {"max_work": float("nan")},
+                {"max_work": float("inf")}):
         with pytest.raises(ValueError):
             congrust.CommonSearch(1.0, **bad)
     a, b, sa, sb, _ = pair(rng)
@@ -231,11 +236,15 @@ def test_validation_errors(rng):
         search.align(np.full((3, 3), np.nan), b[:3], ["A"] * 3, ["A"] * 3)
 
 
-def test_work_limit_raises_naming_max_work(rng):
+def test_work_limit_flags_result_or_raises_in_strict(rng):
     a, b, sa, sb, _ = pair(rng)
+    result = congrust.CommonSearch(TOL, max_work=1).align(a, b, sa, sb)
+    assert result is not None and not result.search_complete
+    moved = result.apply(b)
+    assert np.all(np.linalg.norm(moved[result.pairs_b] - a[result.pairs_a], axis=1) <= TOL)
     with pytest.raises(ValueError, match="max_work"):
-        congrust.CommonSearch(TOL, max_work=1).align(a, b, sa, sb)
-    assert congrust.CommonSearch(TOL, max_work=None).align(a, b, sa, sb) is not None
+        congrust.CommonSearch(TOL, max_work=1, strict=True).align(a, b, sa, sb)
+    assert congrust.CommonSearch(TOL).align(a, b, sa, sb).search_complete
 
 
 def test_clique_source_is_listed():

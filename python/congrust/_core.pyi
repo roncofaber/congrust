@@ -108,7 +108,7 @@ _CommonResult = tuple[
         NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32],
         NDArray[np.int32] | None, str | None,
     ],
-    tuple[int, int, int | None, bool],
+    tuple[int, int, int | None, bool, bool],
 ]
 
 class Common:
@@ -123,10 +123,11 @@ class Common:
     max_nodes: int
     max_expansions: int
     strict: bool
+    max_work: int | None
     def __init__(
         self, tolerance: float, method: str, invert: bool, k_ref: int, n_frames: int,
         max_pairs: int, min_matched: int, max_iter: int, max_nodes: int, max_expansions: int,
-        strict: bool,
+        strict: bool, max_work: int | None,
     ) -> None: ...
     def align(
         self, a: NDArray[np.float64], a_labels: list[str],

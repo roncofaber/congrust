@@ -29,6 +29,8 @@ pub struct CommonAlignment {
     pub source: Source,
     pub upper_bound: Option<usize>,
     pub exact_completed: bool,
+    /// False when the frames search stopped at `max_work` and refined the best candidates found so far; the result may then be smaller than the best common part.
+    pub search_complete: bool,
 }
 
 impl CommonAlignment {
@@ -121,6 +123,7 @@ mod tests {
                 source: Source::Direct,
                 upper_bound: Some(3),
                 exact_completed: true,
+                search_complete: true,
             };
             let moved = common.apply(&b).unwrap();
             assert_eq!(moved.len(), b.len());

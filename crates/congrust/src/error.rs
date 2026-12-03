@@ -19,6 +19,8 @@ pub enum Error {
     InvalidParameter(String),
     #[error("degenerate input: {0}")]
     Degenerate(String),
+    #[error("incomplete search: {0}")]
+    Incomplete(String),
     #[error("could not build thread pool: {0}")]
     ThreadPool(String),
     #[error("structure {index}: {error}")]
