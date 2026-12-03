@@ -44,19 +44,17 @@ pub fn distance_below(
     threshold: f64,
 ) -> Result<Option<f64>> {
     validate(reference, target, reference_groups, target_groups)?;
-    if !threshold.is_finite() {
-        return Ok(Some(distance(
-            reference,
-            target,
-            reference_groups,
-            target_groups,
-            ws,
-        )?)
-        .filter(|&h| h < threshold));
+    let mut limit = f64::INFINITY;
+    if threshold.is_finite() {
+        limit = threshold * threshold * (1.0 + 1e-12);
     }
     // Every reference atom ends at least as far as its nearest same-group target atom.
     let mut bound = 0.0_f64;
-    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
+    for (rm, tm) in reference_groups
+        .iter()
+        .zip(target_groups.iter())
+        .take_while(|_| threshold.is_finite())
+    {
         for &i in rm {
             let r = reference[i as usize];
             let near = tm
@@ -72,7 +70,6 @@ pub fn distance_below(
             return Ok(None);
         }
     }
-    let limit = threshold * threshold * (1.0 + 1e-12);
     let h = run_limited(
         reference,
         target,
@@ -142,6 +139,7 @@ fn run(
     ws: &mut Workspace,
     perm: Option<&mut [u32]>,
 ) -> Result<f64> {
+    validate(reference, target, reference_groups, target_groups)?;
     Ok(run_limited(
         reference,
         target,
@@ -154,7 +152,7 @@ fn run(
     .expect("an unlimited run matches every atom"))
 }
 
-/// Pairs with squared distance above `limit` are dropped before sorting; None when a reference atom is then left unmatched, which means the distance exceeds the limit.
+/// Inputs must be validated. Pairs with squared distance above `limit` are dropped before sorting; None when a reference atom is then left unmatched, which means the distance exceeds the limit.
 fn run_limited(
     reference: &[Point],
     target: &[Point],
@@ -164,8 +162,6 @@ fn run_limited(
     mut perm: Option<&mut [u32]>,
     limit: f64,
 ) -> Result<Option<f64>> {
-    validate(reference, target, reference_groups, target_groups)?;
-
     ws.taken_reference.clear();
     ws.taken_reference.resize(reference.len(), false);
     ws.taken_target.clear();
@@ -178,7 +174,7 @@ fn run_limited(
             for &j in tm {
                 let t = target[j as usize];
                 let d2 = (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>();
-                if d2 <= limit {
+                if d2.is_nan() || d2 <= limit {
                     ws.pairs.push((d2, i, j));
                 }
             }
@@ -317,6 +313,18 @@ mod tests {
                 assert_eq!(got, want, "case {case} threshold {t}");
             }
         }
+    }
+
+    #[test]
+    fn nan_coordinates_do_not_panic() {
+        let g = Groups::single(2);
+        let reference = [[0.0; 3], [1.0, 0.0, 0.0]];
+        let target = [[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let mut ws = Workspace::default();
+        let h = distance(&reference, &target, &g, &g, &mut ws).unwrap();
+        let (_, a) = assign(&reference, &target, &g, &g, &mut ws).unwrap();
+        assert_eq!(h.is_nan(), a.is_nan());
+        assert_eq!(h, a);
     }
 
     #[test]

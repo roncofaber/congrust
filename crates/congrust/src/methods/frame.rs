@@ -145,6 +145,9 @@ struct Scratch {
     rotated: Vec<Point>,
     pairs: Vec<(f64, u32, u32)>,
     top: Vec<Candidate>,
+    /// Test reference: score every candidate in full.
+    #[cfg(test)]
+    unpruned: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -464,25 +467,18 @@ impl FrameAlign {
         near: &[u32],
         scratch: &mut Scratch,
     ) -> Result<()> {
-        self.score_candidates_with(reference, target, basis, near, scratch, true)
-    }
-
-    /// With `prune` a candidate whose score cannot enter the kept set is dropped early; the kept set is identical either way.
-    fn score_candidates_with(
-        &self,
-        reference: &FramePrepared,
-        target: &FramePrepared,
-        basis: &[u32],
-        near: &[u32],
-        scratch: &mut Scratch,
-        prune: bool,
-    ) -> Result<()> {
         let Scratch {
             cshda: cshda_ws,
             rotated,
             pairs,
             top,
+            #[cfg(test)]
+            unpruned,
         } = scratch;
+        #[cfg(test)]
+        let prune = !*unpruned;
+        #[cfg(not(test))]
+        let prune = true;
         let orientations: &[bool] = if self.invert {
             &[false, true]
         } else {
@@ -699,12 +695,15 @@ mod tests {
             let basis = &reference.by_radius[..reference.by_radius.len().min(aligner.k_ref)];
             let near: Vec<u32> = (0..24).collect();
             let mut pruned = Scratch::default();
-            let mut full = Scratch::default();
+            let mut full = Scratch {
+                unpruned: true,
+                ..Scratch::default()
+            };
             aligner
-                .score_candidates_with(&reference, &target, basis, &near, &mut pruned, true)
+                .score_candidates(&reference, &target, basis, &near, &mut pruned)
                 .unwrap();
             aligner
-                .score_candidates_with(&reference, &target, basis, &near, &mut full, false)
+                .score_candidates(&reference, &target, basis, &near, &mut full)
                 .unwrap();
             assert_eq!(pruned.top.len(), full.top.len(), "case {case}");
             for (p, q) in pruned.top.iter().zip(&full.top) {
