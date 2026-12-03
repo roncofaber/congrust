@@ -1,5 +1,6 @@
 use crate::blocks::geometry::centroid;
 use crate::blocks::groups::Groups;
+use crate::methods::periodic_transposed;
 use crate::{Alignment, Point, Result};
 
 pub trait Aligner: Sync {
@@ -11,6 +12,11 @@ pub trait Aligner: Sync {
     /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `all_pairs` aligns each pair once only for symmetric methods and takes the better direction otherwise.
     fn symmetric(&self) -> bool {
         true
+    }
+
+    /// Whether the alignments follow the periodic convention, where the translation is not a centroid and the diagonal of `all_pairs` has translation zero.
+    fn periodic(&self) -> bool {
+        false
     }
     fn prepare(&self, structure: &[Point]) -> Result<Self::Prepared>;
     fn workspace(&self) -> Self::Workspace;
@@ -31,6 +37,9 @@ pub trait Aligner: Sync {
     /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`;
     /// `reference` is the raw coordinates of `B`, the reference of the returned alignment.
     fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Result<Alignment> {
+        if self.periodic() {
+            return periodic_transposed(forward);
+        }
         let r = &forward.rotation;
         let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
         let mut transposed = Alignment::new(

@@ -60,6 +60,8 @@ pub struct BatchResult {
     pub lower_bound: Vec<f64>,
     /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
     pub certified: Vec<bool>,
+    /// Whether the alignments follow the periodic convention.
+    pub periodic: bool,
 }
 
 fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -72,7 +74,7 @@ fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
 }
 
 impl BatchResult {
-    fn new(shape: (usize, usize), n_atoms: usize, out: Output) -> Result<Self> {
+    fn new(shape: (usize, usize), n_atoms: usize, out: Output, periodic: bool) -> Result<Self> {
         let too_large = Error::OutOfMemory { bytes: usize::MAX };
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
@@ -91,6 +93,7 @@ impl BatchResult {
                 sources,
                 lower_bound,
                 certified,
+                periodic,
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
@@ -105,6 +108,7 @@ impl BatchResult {
             sources,
             lower_bound,
             certified,
+            periodic,
         })
     }
 
@@ -118,6 +122,7 @@ impl BatchResult {
             Permutation(self.permutation[k * n..(k + 1) * n].to_vec()),
         );
         a.certified = self.certified[k];
+        a.periodic = self.periodic;
         if !self.lower_bound[k].is_nan() {
             a.lower_bound = Some(self.lower_bound[k]);
         }
@@ -134,6 +139,7 @@ impl PartialEq for BatchResult {
             && self.translation == other.translation
             && self.inverted == other.inverted
             && self.permutation == other.permutation
+            && self.periodic == other.periodic
             && self.sources == other.sources
             && self.certified == other.certified
             && self.lower_bound.len() == other.lower_bound.len()
@@ -344,7 +350,12 @@ fn run_grid<A: Aligner>(
     out: Output,
 ) -> Result<BatchResult> {
     let n_cols = targets.len();
-    let mut result = BatchResult::new((references.len(), n_cols), m.groups().n_atoms(), out)?;
+    let mut result = BatchResult::new(
+        (references.len(), n_cols),
+        m.groups().n_atoms(),
+        out,
+        m.periodic(),
+    )?;
     fill(
         &mut result,
         || m.workspace(),
@@ -402,7 +413,7 @@ pub fn all_pairs<A: Aligner>(
         let symmetric = m.symmetric();
         let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
         let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
-        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out)?;
+        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out, m.periodic())?;
         fill(
             &mut triangle,
             || m.workspace(),
@@ -435,14 +446,18 @@ pub fn all_pairs<A: Aligner>(
                 Ok(())
             },
         )?;
-        let mut result = BatchResult::new((n, n), n_atoms, out)?;
+        let mut result = BatchResult::new((n, n), n_atoms, out, m.periodic())?;
         fill(
             &mut result,
             || (),
             |cell, _, slot| {
                 let (i, j) = (cell / n, cell % n);
                 match i.cmp(&j) {
-                    std::cmp::Ordering::Equal => slot.write_identity(centroid(set.get(i))),
+                    std::cmp::Ordering::Equal => slot.write_identity(if m.periodic() {
+                        [0.0; 3]
+                    } else {
+                        centroid(set.get(i))
+                    }),
                     std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
                     std::cmp::Ordering::Greater => {
                         let k = tri_index(j, i);
@@ -493,15 +508,15 @@ mod tests {
     #[test]
     fn oversized_results_report_out_of_memory() {
         assert!(matches!(
-            BatchResult::new((usize::MAX, 2), 1, Output::Full),
+            BatchResult::new((usize::MAX, 2), 1, Output::Full, false),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly),
+            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly, false),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full),
+            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full, false),
             Err(Error::OutOfMemory { .. })
         ));
     }

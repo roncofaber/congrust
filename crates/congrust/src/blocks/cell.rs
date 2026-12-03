@@ -72,6 +72,20 @@ impl Cell {
         0.5 * self.widths.iter().copied().fold(f64::INFINITY, f64::min)
     }
 
+    /// The point moved by lattice vectors into the cell spanned by the lattice vectors from the origin.
+    pub fn wrap(&self, p: Point) -> Point {
+        let mut out = [0.0; 3];
+        for a in 0..3 {
+            let f =
+                p[0] * self.inverse[0][a] + p[1] * self.inverse[1][a] + p[2] * self.inverse[2][a];
+            let f = f - f.floor();
+            for (k, o) in out.iter_mut().enumerate() {
+                *o += f * self.lattice[a][k];
+            }
+        }
+        out
+    }
+
     /// Minimum-image displacement and the integer image `n` with `result = d + n @ lattice`.
     pub fn min_image(&self, d: Point) -> (Point, [i32; 3]) {
         let mut image = [0i32; 3];

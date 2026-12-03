@@ -40,10 +40,11 @@ pub enum Source {
     Direct,
     Clique { rank: u32 },
     BranchBound,
+    TranslationPeak { rank: u32 },
 }
 
 impl Source {
-    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order, 7 clique of the exact common part search, 8 branch and bound search.
+    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order, 7 clique of the exact common part search, 8 branch and bound search, 9 translation peak of a periodic Fourier search.
     pub fn code(&self) -> u8 {
         match self {
             Source::PrincipalAxes => 0,
@@ -55,14 +56,16 @@ impl Source {
             Source::Direct => 6,
             Source::Clique { .. } => 7,
             Source::BranchBound => 8,
+            Source::TranslationPeak { .. } => 9,
         }
     }
 
     pub fn rank(&self) -> Option<u32> {
         match self {
-            Source::GridPeak { rank, .. } | Source::Frame { rank } | Source::Clique { rank } => {
-                Some(*rank)
-            }
+            Source::GridPeak { rank, .. }
+            | Source::Frame { rank }
+            | Source::Clique { rank }
+            | Source::TranslationPeak { rank } => Some(*rank),
             _ => None,
         }
     }
@@ -81,6 +84,8 @@ pub struct Alignment {
     pub lower_bound: Option<f64>,
     /// Whether `lower_bound` is within the method's tolerance of `distance`, so `distance` is the global minimum up to that tolerance.
     pub certified: bool,
+    /// Whether the alignment follows the periodic convention `wrap(s R target + t)[perm]` compared by minimum image, applied with `PeriodicAlign::apply` because it needs the cell.
+    pub periodic: bool,
 }
 
 impl Alignment {
@@ -100,7 +105,13 @@ impl Alignment {
             source: Source::Identity,
             lower_bound: None,
             certified: false,
+            periodic: false,
         }
+    }
+
+    pub fn with_periodic(mut self, periodic: bool) -> Self {
+        self.periodic = periodic;
+        self
     }
 
     pub fn with_certificate(mut self, lower_bound: f64, certified: bool) -> Self {
@@ -115,6 +126,11 @@ impl Alignment {
     }
 
     pub fn apply(&self, target: &[Point]) -> Result<Vec<Point>> {
+        if self.periodic {
+            return Err(Error::InvalidParameter(
+                "a periodic alignment needs the cell; use PeriodicAlign::apply".into(),
+            ));
+        }
         if target.len() != self.permutation.0.len() {
             return Err(Error::ShapeMismatch {
                 expected: self.permutation.0.len(),
@@ -188,6 +204,7 @@ mod tests {
             source: Source::Identity,
             lower_bound: None,
             certified: false,
+            periodic: false,
         };
         let aligned = alignment.apply(&target).unwrap();
         for (a, r) in aligned.iter().zip(REFERENCE.iter()) {
@@ -233,6 +250,7 @@ mod tests {
             (Source::Direct, 6, None),
             (Source::Clique { rank: 3 }, 7, Some(3)),
             (Source::BranchBound, 8, None),
+            (Source::TranslationPeak { rank: 5 }, 9, Some(5)),
         ];
         for (source, code, rank) in sources {
             assert_eq!(source.code(), code);
@@ -257,6 +275,16 @@ mod tests {
         ));
         assert!(matches!(
             Permutation(vec![0, 1, 1, 3]).inverse(),
+            Err(Error::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
+    fn apply_rejects_periodic_alignments() {
+        let periodic =
+            Alignment::new(0.0, RZ, [0.0; 3], false, Permutation::identity(4)).with_periodic(true);
+        assert!(matches!(
+            periodic.apply(&REFERENCE),
             Err(Error::InvalidParameter(_))
         ));
     }

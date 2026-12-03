@@ -1,10 +1,12 @@
 use crate::aligner::Aligner;
+use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
 use crate::methods::{
     BranchBoundAlign, BranchBoundPrepared, BranchBoundWorkspace, FrameAlign, FramePrepared,
     FrameWorkspace, HarmonicAlign, HarmonicPrepared, HarmonicWorkspace, IterativeAlign,
-    IterativePrepared, SphericalAlign, SphericalPrepared, SphericalWorkspace,
+    IterativePrepared, PeriodicAlign, PeriodicPrepared, PeriodicWorkspace, SphericalAlign,
+    SphericalPrepared, SphericalWorkspace,
 };
 use crate::{Alignment, Error, Point, Result};
 
@@ -16,6 +18,13 @@ pub enum AnyAligner {
     Frame(FrameAlign),
     BranchBound(BranchBoundAlign),
     Harmonic(HarmonicAlign),
+    Periodic(PeriodicAlign),
+}
+
+impl From<PeriodicAlign> for AnyAligner {
+    fn from(m: PeriodicAlign) -> Self {
+        AnyAligner::Periodic(m)
+    }
 }
 
 impl From<HarmonicAlign> for AnyAligner {
@@ -56,6 +65,7 @@ pub enum AnyPrepared {
     Frame(FramePrepared),
     BranchBound(BranchBoundPrepared),
     Harmonic(HarmonicPrepared),
+    Periodic(PeriodicPrepared),
 }
 
 #[derive(Debug)]
@@ -66,6 +76,7 @@ pub enum AnyWorkspace {
     Frame(Box<FrameWorkspace>),
     BranchBound(Box<BranchBoundWorkspace>),
     Harmonic(Box<HarmonicWorkspace>),
+    Periodic(Box<PeriodicWorkspace>),
 }
 
 impl AnyAligner {
@@ -76,6 +87,14 @@ impl AnyAligner {
             AnyAligner::Frame(m) => m.groups(),
             AnyAligner::BranchBound(m) => m.groups(),
             AnyAligner::Harmonic(m) => m.groups(),
+            AnyAligner::Periodic(m) => m.groups(),
+        }
+    }
+
+    fn cell(&self) -> Option<&Cell> {
+        match self {
+            AnyAligner::Periodic(m) => Some(m.cell()),
+            _ => None,
         }
     }
 
@@ -86,6 +105,7 @@ impl AnyAligner {
             AnyAligner::Frame(m) => m.symmetric(),
             AnyAligner::BranchBound(m) => m.symmetric(),
             AnyAligner::Harmonic(m) => m.symmetric(),
+            AnyAligner::Periodic(m) => m.symmetric(),
         }
     }
 
@@ -96,6 +116,7 @@ impl AnyAligner {
             AnyAligner::Frame(m) => AnyPrepared::Frame(m.prepare(structure)?),
             AnyAligner::BranchBound(m) => AnyPrepared::BranchBound(m.prepare(structure)?),
             AnyAligner::Harmonic(m) => AnyPrepared::Harmonic(m.prepare(structure)?),
+            AnyAligner::Periodic(m) => AnyPrepared::Periodic(m.prepare(structure)?),
         })
     }
 
@@ -106,6 +127,7 @@ impl AnyAligner {
             AnyAligner::Frame(m) => AnyWorkspace::Frame(Box::new(m.workspace())),
             AnyAligner::BranchBound(m) => AnyWorkspace::BranchBound(Box::new(m.workspace())),
             AnyAligner::Harmonic(m) => AnyWorkspace::Harmonic(Box::new(m.workspace())),
+            AnyAligner::Periodic(m) => AnyWorkspace::Periodic(Box::new(m.workspace())),
         }
     }
 
@@ -146,6 +168,12 @@ impl AnyAligner {
                 AnyPrepared::Harmonic(t),
                 AnyWorkspace::Harmonic(w),
             ) => m.align_prepared(r, t, w),
+            (
+                AnyAligner::Periodic(m),
+                AnyPrepared::Periodic(r),
+                AnyPrepared::Periodic(t),
+                AnyWorkspace::Periodic(w),
+            ) => m.align_prepared(r, t, w),
             _ => Err(Error::InvalidParameter(
                 "prepared structure or workspace does not belong to this combinator".into(),
             )),
@@ -159,6 +187,7 @@ impl AnyAligner {
             AnyAligner::Frame(m) => m.align(reference, target),
             AnyAligner::BranchBound(m) => m.align(reference, target),
             AnyAligner::Harmonic(m) => m.align(reference, target),
+            AnyAligner::Periodic(m) => m.align(reference, target),
         }
     }
 
@@ -169,6 +198,7 @@ impl AnyAligner {
             AnyAligner::Frame(m) => m.invert(),
             AnyAligner::BranchBound(m) => m.invert(),
             AnyAligner::Harmonic(m) => m.invert(),
+            AnyAligner::Periodic(m) => m.inverts(),
         }
     }
 
@@ -193,7 +223,22 @@ impl BestOf {
             .first()
             .ok_or_else(|| Error::InvalidParameter("best-of needs at least one member".into()))?;
         let expected = first.groups();
+        let cell = first.cell();
         for m in &members {
+            match (cell, m.cell()) {
+                (None, None) => {}
+                (Some(a), Some(b)) if a == b => {}
+                (Some(_), Some(_)) => {
+                    return Err(Error::InvalidParameter(
+                        "periodic best-of members must share one cell".into(),
+                    ))
+                }
+                _ => {
+                    return Err(Error::InvalidParameter(
+                        "best-of cannot mix periodic and non-periodic members".into(),
+                    ))
+                }
+            }
             let found = m.groups();
             if found.n_atoms() != expected.n_atoms() {
                 return Err(Error::ShapeMismatch {
@@ -225,6 +270,10 @@ impl Aligner for BestOf {
 
     fn symmetric(&self) -> bool {
         self.members.iter().all(AnyAligner::symmetric)
+    }
+
+    fn periodic(&self) -> bool {
+        self.members[0].cell().is_some()
     }
 
     fn prepare(&self, structure: &[Point]) -> Result<Vec<AnyPrepared>> {
