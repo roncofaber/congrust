@@ -33,13 +33,16 @@ pub trait Aligner: Sync {
     fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Result<Alignment> {
         let r = &forward.rotation;
         let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
-        Ok(Alignment::new(
+        let mut transposed = Alignment::new(
             forward.distance,
             rotation,
             centroid(reference),
             forward.inverted,
             forward.permutation.inverse()?,
         )
-        .with_source(forward.source))
+        .with_source(forward.source);
+        transposed.lower_bound = forward.lower_bound;
+        transposed.certified = forward.certified;
+        Ok(transposed)
     }
 }

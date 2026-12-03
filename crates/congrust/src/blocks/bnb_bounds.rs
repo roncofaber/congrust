@@ -1,57 +1,86 @@
 use crate::blocks::assignment::{solve_with, Workspace as AssignmentWorkspace};
-use crate::blocks::geometry::{dot, norm};
+use crate::blocks::geometry::{cross, dot, norm};
 use crate::blocks::groups::{assign_into, Groups};
+use crate::blocks::refine::rotate_into;
 use crate::blocks::rotation::Rotation;
-use crate::{Error, Permutation, Point, Result};
+use crate::{Error, Point, Result};
 
 #[derive(Debug, Default, Clone)]
 pub struct Workspace {
     assignment: AssignmentWorkspace,
     rotated: Vec<Point>,
-    norm_a: Vec<f64>,
-    norm_b: Vec<f64>,
     cost: Vec<f64>,
     column_min: Vec<f64>,
     perm: Vec<u32>,
 }
 
-fn check_shapes(a: &[Point], b: &[Point], groups: &Groups) -> Result<()> {
-    for len in [a.len(), b.len()] {
-        if len != groups.n_atoms() {
-            return Err(Error::ShapeMismatch {
-                expected: groups.n_atoms(),
-                found: len,
-            });
-        }
+impl Workspace {
+    /// The assignment found by the last `upper_bound` call: `permutation()[i]` is the atom of `b` matched to atom `i` of `a`.
+    pub fn permutation(&self) -> &[u32] {
+        &self.perm
     }
-    Ok(())
 }
 
-fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
-    std::array::from_fn(|i| s * (0..3).map(|k| rotation[i][k] * p[k]).sum::<f64>())
+pub fn norms(points: &[Point]) -> Vec<f64> {
+    points.iter().map(|&p| norm(p)).collect()
+}
+
+/// Two structures of the same size with their atom norms, which do not change from cube to cube.
+#[derive(Debug, Clone, Copy)]
+pub struct Problem<'a> {
+    pub a: &'a [Point],
+    pub b: &'a [Point],
+    norm_a: &'a [f64],
+    norm_b: &'a [f64],
+    groups: &'a Groups,
+}
+
+impl<'a> Problem<'a> {
+    /// `norm_a` and `norm_b` are `norms(a)` and `norms(b)`.
+    pub fn new(
+        a: &'a [Point],
+        norm_a: &'a [f64],
+        b: &'a [Point],
+        norm_b: &'a [f64],
+        groups: &'a Groups,
+    ) -> Result<Self> {
+        for len in [a.len(), b.len(), norm_a.len(), norm_b.len()] {
+            if len != groups.n_atoms() {
+                return Err(Error::ShapeMismatch {
+                    expected: groups.n_atoms(),
+                    found: len,
+                });
+            }
+        }
+        Ok(Problem {
+            a,
+            b,
+            norm_a,
+            norm_b,
+            groups,
+        })
+    }
 }
 
 /// Lower bound on `|a - s R b|^2` over every rotation `R` whose angle to `rotation` is at most `delta`, minimised over the within-group assignments. The angle between `a_i` and `s R b_j` shrinks by at most `delta`, and the distance of two vectors of fixed lengths grows with their angle; a zero-length atom has no angle, so its distance is exact.
 ///
 /// With `exact` false the bound per group is the larger of the row-minimum sum and the column-minimum sum, which is cheaper and weaker; with `exact` true it is the optimal assignment of the pairwise bounds.
-#[allow(clippy::too_many_arguments)]
 pub fn lower_bound(
-    a: &[Point],
-    b: &[Point],
-    groups: &Groups,
+    problem: &Problem,
     rotation: &Rotation,
     s: f64,
     delta: f64,
     exact: bool,
     ws: &mut Workspace,
 ) -> Result<f64> {
-    check_shapes(a, b, groups)?;
-    ws.rotated.clear();
-    ws.rotated.extend(b.iter().map(|&p| apply(rotation, s, p)));
-    ws.norm_a.clear();
-    ws.norm_a.extend(a.iter().map(|&p| norm(p)));
-    ws.norm_b.clear();
-    ws.norm_b.extend(b.iter().map(|&p| norm(p)));
+    let Problem {
+        a,
+        b,
+        norm_a,
+        norm_b,
+        groups,
+    } = *problem;
+    rotate_into(&mut ws.rotated, rotation, s, b);
     let mut total = 0.0;
     for group in groups.iter() {
         let m = group.len();
@@ -60,13 +89,8 @@ pub fn lower_bound(
             let i = i as usize;
             for &j in group {
                 let j = j as usize;
-                ws.cost.push(pair_bound(
-                    a[i],
-                    ws.rotated[j],
-                    ws.norm_a[i],
-                    ws.norm_b[j],
-                    delta,
-                ));
+                ws.cost
+                    .push(pair_bound(a[i], ws.rotated[j], norm_a[i], norm_b[j], delta));
             }
         }
         total += if exact {
@@ -87,46 +111,83 @@ pub fn lower_bound(
     Ok(total)
 }
 
-/// Squared-distance lower bound of one pair, `b` already rotated and signed.
+/// Squared-distance lower bound of one pair, `b` already rotated and signed. The angle comes from `atan2` of the cross and dot products, which stays accurate for nearly parallel and nearly antiparallel pairs where `acos` loses about 1e-9.
 fn pair_bound(a: Point, b: Point, na: f64, nb: f64, delta: f64) -> f64 {
     if na == 0.0 || nb == 0.0 {
         return na * na + nb * nb;
     }
-    let phi = (dot(a, b) / (na * nb)).clamp(-1.0, 1.0).acos();
+    let phi = norm(cross(a, b)).atan2(dot(a, b));
     let cos = (phi - delta).max(0.0).cos();
     (na * na + nb * nb - 2.0 * na * nb * cos).max(0.0)
 }
 
-/// Optimal within-group assignment of the squared distances after rotating `b` by `s R`: the cost of a feasible alignment, hence an upper bound on the minimum. `perm[i]` is the atom of `b` assigned to atom `i` of `a`.
+/// Optimal within-group assignment of the squared distances after rotating `b` by `s R`: the cost of a feasible alignment, hence an upper bound on the minimum. The assignment itself is left in `ws.permutation()`.
 pub fn upper_bound(
-    a: &[Point],
-    b: &[Point],
-    groups: &Groups,
+    problem: &Problem,
     rotation: &Rotation,
     s: f64,
     ws: &mut Workspace,
-) -> Result<(f64, Permutation)> {
-    check_shapes(a, b, groups)?;
-    ws.rotated.clear();
-    ws.rotated.extend(b.iter().map(|&p| apply(rotation, s, p)));
-    let total = assign_into(
-        a,
+) -> Result<f64> {
+    rotate_into(&mut ws.rotated, rotation, s, problem.b);
+    assign_into(
+        problem.a,
         &ws.rotated,
-        groups,
+        problem.groups,
         &mut ws.assignment,
         &mut ws.perm,
         false,
-    )?;
-    Ok((total, Permutation(ws.perm.clone())))
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::blocks::rotation_cube::{from_angle_axis, Cube};
+    use crate::Permutation;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
     use std::f64::consts::PI;
+
+    fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
+        let mut out = Vec::new();
+        rotate_into(&mut out, rotation, s, &[p]);
+        out[0]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower(
+        a: &[Point],
+        b: &[Point],
+        groups: &Groups,
+        rotation: &Rotation,
+        s: f64,
+        delta: f64,
+        exact: bool,
+        ws: &mut Workspace,
+    ) -> Result<f64> {
+        let (na, nb) = (norms(a), norms(b));
+        lower_bound(
+            &Problem::new(a, &na, b, &nb, groups)?,
+            rotation,
+            s,
+            delta,
+            exact,
+            ws,
+        )
+    }
+
+    fn upper(
+        a: &[Point],
+        b: &[Point],
+        groups: &Groups,
+        rotation: &Rotation,
+        s: f64,
+        ws: &mut Workspace,
+    ) -> Result<(f64, Permutation)> {
+        let (na, nb) = (norms(a), norms(b));
+        let cost = upper_bound(&Problem::new(a, &na, b, &nb, groups)?, rotation, s, ws)?;
+        Ok((cost, Permutation(ws.permutation().to_vec())))
+    }
 
     fn random_cube(rng: &mut ChaCha8Rng) -> Cube {
         let half = match rng.gen_range(0..3) {
@@ -169,7 +230,7 @@ mod tests {
             let s = if trial % 2 == 0 { 1.0 } else { -1.0 };
             let truth = sq_dist(a[0], apply(&r, s, b[0]));
             for exact in [false, true] {
-                let lb = lower_bound(
+                let lb = lower(
                     &a,
                     &b,
                     &groups,
@@ -240,7 +301,7 @@ mod tests {
             let (a, b, groups) = small_pair(&mut rng);
             let r = from_angle_axis(std::array::from_fn(|_| rng.gen_range(-PI..PI)));
             let s = if rng.gen_range(0..2) == 0 { 1.0 } else { -1.0 };
-            let (value, perm) = upper_bound(&a, &b, &groups, &r, s, &mut ws).unwrap();
+            let (value, perm) = upper(&a, &b, &groups, &r, s, &mut ws).unwrap();
             assert!((value - brute_force(&a, &b, &groups, &r, s)).abs() < 1e-9);
             let again: f64 = (0..a.len())
                 .map(|i| sq_dist(a[i], apply(&r, s, b[perm.0[i] as usize])))
@@ -260,13 +321,11 @@ mod tests {
             let mut best = f64::INFINITY;
             for _ in 0..2000 {
                 let r = from_angle_axis(point_in(&cube, &mut rng));
-                best = best.min(upper_bound(&a, &b, &groups, &r, s, &mut ws).unwrap().0);
+                best = best.min(upper(&a, &b, &groups, &r, s, &mut ws).unwrap().0);
             }
             let rotation = cube.rotation();
-            let cheap =
-                lower_bound(&a, &b, &groups, &rotation, s, cube.delta(), false, &mut ws).unwrap();
-            let tight =
-                lower_bound(&a, &b, &groups, &rotation, s, cube.delta(), true, &mut ws).unwrap();
+            let cheap = lower(&a, &b, &groups, &rotation, s, cube.delta(), false, &mut ws).unwrap();
+            let tight = lower(&a, &b, &groups, &rotation, s, cube.delta(), true, &mut ws).unwrap();
             assert!(cheap <= tight + 1e-9, "trial {trial}");
             assert!(tight <= best + 1e-9, "trial {trial}: {tight} > {best}");
         }
@@ -279,8 +338,8 @@ mod tests {
         for _ in 0..100 {
             let (a, b, groups) = small_pair(&mut rng);
             let r = from_angle_axis(std::array::from_fn(|_| rng.gen_range(-PI..PI)));
-            let exact = lower_bound(&a, &b, &groups, &r, 1.0, 0.0, true, &mut ws).unwrap();
-            let truth = upper_bound(&a, &b, &groups, &r, 1.0, &mut ws).unwrap().0;
+            let exact = lower(&a, &b, &groups, &r, 1.0, 0.0, true, &mut ws).unwrap();
+            let truth = upper(&a, &b, &groups, &r, 1.0, &mut ws).unwrap().0;
             assert!((exact - truth).abs() < 1e-9);
         }
     }
@@ -313,7 +372,7 @@ mod tests {
 
         let groups = Groups::single(1);
         let mut ws = Workspace::default();
-        let lb = lower_bound(
+        let lb = lower(
             &[rx],
             &[x],
             &groups,

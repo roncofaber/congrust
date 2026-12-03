@@ -39,10 +39,11 @@ pub enum Source {
     Fallback,
     Direct,
     Clique { rank: u32 },
+    BranchBound,
 }
 
 impl Source {
-    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order, 7 clique of the exact common part search.
+    /// Stable code used in batch results: 0 principal axes, 1 identity, 2 grid peak, 3 refined grid peak, 4 frame, 5 fallback, 6 direct fit of atoms already in matching order, 7 clique of the exact common part search, 8 branch and bound search.
     pub fn code(&self) -> u8 {
         match self {
             Source::PrincipalAxes => 0,
@@ -53,6 +54,7 @@ impl Source {
             Source::Fallback => 5,
             Source::Direct => 6,
             Source::Clique { .. } => 7,
+            Source::BranchBound => 8,
         }
     }
 
@@ -75,6 +77,10 @@ pub struct Alignment {
     pub inverted: bool,
     pub permutation: Permutation,
     pub source: Source,
+    /// A proven lower bound on the distance of the best alignment, when the method computes one.
+    pub lower_bound: Option<f64>,
+    /// Whether `lower_bound` is within the method's tolerance of `distance`, so `distance` is the global minimum up to that tolerance.
+    pub certified: bool,
 }
 
 impl Alignment {
@@ -92,7 +98,15 @@ impl Alignment {
             inverted,
             permutation,
             source: Source::Identity,
+            lower_bound: None,
+            certified: false,
         }
+    }
+
+    pub fn with_certificate(mut self, lower_bound: f64, certified: bool) -> Self {
+        self.lower_bound = Some(lower_bound);
+        self.certified = certified;
+        self
     }
 
     pub fn with_source(mut self, source: Source) -> Self {
@@ -172,6 +186,8 @@ mod tests {
             inverted,
             permutation: perm,
             source: Source::Identity,
+            lower_bound: None,
+            certified: false,
         };
         let aligned = alignment.apply(&target).unwrap();
         for (a, r) in aligned.iter().zip(REFERENCE.iter()) {
@@ -216,6 +232,7 @@ mod tests {
             (Source::Fallback, 5, None),
             (Source::Direct, 6, None),
             (Source::Clique { rank: 3 }, 7, Some(3)),
+            (Source::BranchBound, 8, None),
         ];
         for (source, code, rank) in sources {
             assert_eq!(source.code(), code);

@@ -1,6 +1,6 @@
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
 use congrust::blocks::groups::Groups;
-use congrust::methods::BestOf;
+use congrust::methods::{BestOf, BranchBoundAlign};
 use congrust::{
     Aligner, Alignment, Error, FrameAlign, IterativeAlign, Permutation, Point, SphericalAlign,
 };
@@ -104,6 +104,79 @@ fn results_do_not_depend_on_thread_count_for_tied_optima() {
     let pairs_one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
     let pairs_four = all_pairs(&m, &set, Output::Full, Some(4)).unwrap();
     assert_eq!(pairs_one, pairs_four);
+}
+
+#[test]
+fn symmetric_clusters_are_deterministic() {
+    let octahedron: Vec<Point> = vec![
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let mut cube_centre: Vec<Point> = (0..8)
+        .map(|k| std::array::from_fn(|a| if k >> a & 1 == 1 { 1.0 } else { -1.0 }))
+        .collect();
+    cube_centre.push([0.0; 3]);
+    let mut rng = ChaCha8Rng::seed_from_u64(17);
+    for shape in [octahedron, cube_centre] {
+        let n = shape.len();
+        let mut coords = Vec::new();
+        for _ in 0..4 {
+            let mut shuffled = shape.clone();
+            shuffled.shuffle(&mut rng);
+            coords.extend(shuffled.iter().map(|p| [p[1], -p[0], p[2] + 2.0]));
+        }
+        let m = BranchBoundAlign::new(Groups::single(n));
+        let set = StructureSet::new(&coords, n).unwrap();
+        let one = many_to_many(&m, &set, &set, Output::Full, Some(1)).unwrap();
+        let four = many_to_many(&m, &set, &set, Output::Full, Some(4)).unwrap();
+        assert_eq!(one, four);
+        assert!(one.distance.iter().all(|&d| d < 1e-9));
+        assert!(one.certified.iter().all(|&c| c));
+        let pairs_one = all_pairs(&m, &set, Output::Full, Some(1)).unwrap();
+        let pairs_four = all_pairs(&m, &set, Output::Full, Some(4)).unwrap();
+        assert_eq!(pairs_one, pairs_four);
+    }
+}
+
+#[test]
+fn batch_reports_bounds() {
+    let coords = clusters(4, 21);
+    let set = StructureSet::new(&coords, N_ATOMS).unwrap();
+    let bound = BranchBoundAlign::new(Groups::single(N_ATOMS))
+        .with_max_cubes(30)
+        .unwrap();
+    let full = all_pairs(&bound, &set, Output::Full, Some(2)).unwrap();
+    let only = all_pairs(&bound, &set, Output::DistancesOnly, Some(2)).unwrap();
+    assert_eq!(full.lower_bound, only.lower_bound);
+    assert_eq!(full.certified, only.certified);
+    for i in 0..4 {
+        for j in 0..4 {
+            let k = i * 4 + j;
+            assert_eq!(full.lower_bound[k], full.lower_bound[j * 4 + i]);
+            assert_eq!(full.certified[k], full.certified[j * 4 + i]);
+            assert!(full.lower_bound[k] <= full.distance[k]);
+            if i == j {
+                assert!(full.certified[k]);
+            } else {
+                let single = bound.align(set.get(i), set.get(j)).unwrap();
+                let single = if i < j {
+                    single
+                } else {
+                    bound.align(set.get(j), set.get(i)).unwrap()
+                };
+                assert_eq!(full.lower_bound[k], single.lower_bound.unwrap());
+                assert_eq!(full.certified[k], single.certified);
+                assert!(!single.certified);
+            }
+        }
+    }
+    let plain = all_pairs(&method(), &set, Output::DistancesOnly, Some(2)).unwrap();
+    assert!(plain.lower_bound.iter().all(|&b| b == 0.0));
+    assert_eq!(plain.certified.iter().filter(|&&c| c).count(), 4);
 }
 
 struct FailsOnSomeTargets {

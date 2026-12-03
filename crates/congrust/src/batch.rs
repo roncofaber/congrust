@@ -56,6 +56,10 @@ pub struct BatchResult {
     pub permutation: Vec<u32>,
     /// One `Source::code` per cell, filled in every output mode.
     pub sources: Vec<u8>,
+    /// The proven lower bound on each cell's distance; 0, the trivial bound, where the method computes none. Filled in every output mode.
+    pub lower_bound: Vec<f64>,
+    /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
+    pub certified: Vec<bool>,
 }
 
 fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -73,6 +77,8 @@ impl BatchResult {
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
         let sources = zeroed(cells, 0u8)?;
+        let lower_bound = zeroed(cells, 0.0)?;
+        let certified = zeroed(cells, false)?;
         if out == Output::DistancesOnly {
             return Ok(BatchResult {
                 shape,
@@ -83,6 +89,8 @@ impl BatchResult {
                 inverted: Vec::new(),
                 permutation: Vec::new(),
                 sources,
+                lower_bound,
+                certified,
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
@@ -95,6 +103,8 @@ impl BatchResult {
             inverted: zeroed(cells, false)?,
             permutation: zeroed(permutation_len, 0)?,
             sources,
+            lower_bound,
+            certified,
         })
     }
 
@@ -107,6 +117,7 @@ impl BatchResult {
             self.inverted[k],
             Permutation(self.permutation[k * n..(k + 1) * n].to_vec()),
         )
+        .with_certificate(self.lower_bound[k], self.certified[k])
     }
 }
 
@@ -120,6 +131,8 @@ type FullSlot<'a> = (
 struct Slot<'a> {
     distance: &'a mut f64,
     source: &'a mut u8,
+    lower_bound: &'a mut f64,
+    certified: &'a mut bool,
     full: Option<FullSlot<'a>>,
 }
 
@@ -135,6 +148,8 @@ impl Slot<'_> {
     fn write_with_code(self, a: &Alignment, code: u8) {
         *self.distance = a.distance;
         *self.source = code;
+        *self.lower_bound = a.lower_bound.unwrap_or(0.0);
+        *self.certified = a.certified;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = a.rotation;
             *translation = a.translation;
@@ -143,14 +158,18 @@ impl Slot<'_> {
         }
     }
 
-    fn write_summary(self, distance: f64, code: u8) {
-        *self.distance = distance;
-        *self.source = code;
+    fn write_summary(self, a: &Alignment) {
+        *self.distance = a.distance;
+        *self.source = a.source.code();
+        *self.lower_bound = a.lower_bound.unwrap_or(0.0);
+        *self.certified = a.certified;
     }
 
     fn write_identity(self, centre: Point) {
         *self.distance = 0.0;
         *self.source = Source::Identity.code();
+        *self.lower_bound = 0.0;
+        *self.certified = true;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             *translation = centre;
@@ -164,6 +183,8 @@ impl Slot<'_> {
     fn write_copy(self, source: &BatchResult, k: usize) {
         *self.distance = source.distance[k];
         *self.source = source.sources[k];
+        *self.lower_bound = source.lower_bound[k];
+        *self.certified = source.certified[k];
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = source.rotation[k];
             *translation = source.translation[k];
@@ -187,6 +208,8 @@ fn fill<W: Send>(
         inverted,
         permutation,
         sources,
+        lower_bound,
+        certified,
         ..
     } = result;
     let lowest = AtomicUsize::new(usize::MAX);
@@ -207,14 +230,18 @@ fn fill<W: Send>(
         distance
             .par_iter_mut()
             .zip(sources.par_iter_mut())
+            .zip(lower_bound.par_iter_mut())
+            .zip(certified.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, (d, src))| {
+            .for_each_init(init, |w, (cell, (((d, src), lb), cert))| {
                 run(
                     cell,
                     w,
                     Slot {
                         distance: d,
                         source: src,
+                        lower_bound: lb,
+                        certified: cert,
                         full: None,
                     },
                 )
@@ -227,18 +254,25 @@ fn fill<W: Send>(
             .zip(inverted.par_iter_mut())
             .zip(permutation.par_chunks_mut(n))
             .zip(sources.par_iter_mut())
+            .zip(lower_bound.par_iter_mut())
+            .zip(certified.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, (((((d, r), t), i), p), src))| {
-                run(
-                    cell,
-                    w,
-                    Slot {
-                        distance: d,
-                        source: src,
-                        full: Some((r, t, i, p)),
-                    },
-                )
-            });
+            .for_each_init(
+                init,
+                |w, (cell, (((((((d, r), t), i), p), src), lb), cert))| {
+                    run(
+                        cell,
+                        w,
+                        Slot {
+                            distance: d,
+                            source: src,
+                            lower_bound: lb,
+                            certified: cert,
+                            full: Some((r, t, i, p)),
+                        },
+                    )
+                },
+            );
     }
     match first_error.into_inner().unwrap_or_else(|p| p.into_inner()) {
         Some((_, e)) => Err(e),
@@ -358,7 +392,7 @@ pub fn all_pairs<A: Aligner>(
                         if slot.is_full() {
                             slot.write(&m.transposed(&reverse, set.get(i))?);
                         } else {
-                            slot.write_summary(reverse.distance, reverse.source.code());
+                            slot.write_summary(&reverse);
                         }
                         return Ok(());
                     }
