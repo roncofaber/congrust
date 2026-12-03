@@ -249,10 +249,10 @@ impl Aligner for BestOf {
         if let Some(lower) = bounds.iter().map(|&(_, lb)| lb).max_by(f64::total_cmp) {
             let distance = best.distance;
             let lower = lower.min(distance);
-            let certified = bounds.iter().any(|&(i, lb)| {
+            let certified = bounds.iter().any(|&(i, _)| {
                 self.members[i]
                     .certificate_tolerance(distance)
-                    .is_some_and(|tol| distance - lb.min(distance) <= tol)
+                    .is_some_and(|tol| distance - lower <= tol)
             });
             best.lower_bound = Some(lower);
             best.certified = certified;
@@ -298,6 +298,52 @@ mod tests {
         assert_ne!(result.source, crate::alignment::Source::BranchBound);
         assert!(result.certified);
         assert!(result.lower_bound.is_some_and(|lb| lb <= result.distance));
+    }
+
+    #[test]
+    fn certificate_uses_the_combined_bound_against_each_members_tolerance() {
+        use crate::methods::Seed;
+        let a: Vec<Point> = (0..8)
+            .map(|i| {
+                let t = f64::from(i);
+                [(t * 1.7).sin() * 2.0, (t * 0.9).cos() * 1.5, t * 0.3 - 1.0]
+            })
+            .collect();
+        let b: Vec<Point> = (0..8)
+            .map(|i| {
+                let t = f64::from(i);
+                [(t * 2.3).cos() * 1.8, (t * 1.1).sin() * 2.2, 1.0 - t * 0.25]
+            })
+            .collect();
+        let groups = Groups::single(8);
+        let make = |cubes: usize, abs_tol: f64| {
+            BranchBoundAlign::new(groups.clone())
+                .with_seed(Seed::Iterative)
+                .with_max_cubes(cubes)
+                .unwrap()
+                .with_abs_tol(abs_tol)
+                .unwrap()
+                .with_rel_tol(0.0)
+                .unwrap()
+        };
+        let tight = make(2000, 0.0).align(&a, &b).unwrap();
+        let coarse = make(100, 0.0).align(&a, &b).unwrap();
+        let distance = tight.distance.min(coarse.distance);
+        let (gap_tight, gap_coarse) = (
+            distance - tight.lower_bound.unwrap(),
+            distance - coarse.lower_bound.unwrap(),
+        );
+        assert!(
+            0.0 < gap_tight && gap_tight < gap_coarse,
+            "{gap_tight} {gap_coarse}"
+        );
+        let loose = (gap_tight + gap_coarse) / 2.0;
+        let best = BestOf::new(vec![make(2000, 0.0).into(), make(100, loose).into()]).unwrap();
+        let result = best.align(&a, &b).unwrap();
+        assert_eq!(result.lower_bound, tight.lower_bound);
+        assert!(result.certified);
+        let neither = BestOf::new(vec![make(2000, 0.0).into(), make(100, 0.0).into()]).unwrap();
+        assert!(!neither.align(&a, &b).unwrap().certified);
     }
 
     #[test]
