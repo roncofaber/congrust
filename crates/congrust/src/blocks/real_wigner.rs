@@ -16,8 +16,21 @@ pub enum RealOrder {
     Qe,
 }
 
+/// Largest degree accepted from user data, as in the spherical aligner.
+pub const MAX_L: usize = 64;
+
+/// Fails when any degree exceeds [`MAX_L`].
+pub fn check_degrees(ls: &[usize]) -> Result<()> {
+    match ls.iter().copied().find(|&l| l > MAX_L) {
+        Some(l) => Err(Error::InvalidParameter(format!(
+            "l must be at most {MAX_L}, got {l}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Standard index `m + l` of the function at each position of an l block.
-pub fn order_indices(order: RealOrder, l: usize) -> Result<Vec<usize>> {
+pub(crate) fn order_indices(order: RealOrder, l: usize) -> Result<Vec<usize>> {
     let m_at = |ms: &[i32]| ms.iter().map(|&m| (m + l as i32) as usize).collect();
     Ok(match (order, l) {
         (RealOrder::Standard, _) | (RealOrder::Pyscf, 0 | 2..) => (0..2 * l + 1).collect(),
@@ -110,6 +123,7 @@ pub fn real_d(lmax: usize, r: &Rotation) -> Vec<Vec<f64>> {
 
 /// Like [`real_d`], with rows and columns permuted and signed into `order`, that is `P S D S P^T`.
 pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec<Vec<f64>>> {
+    check_degrees(&[lmax])?;
     let std = real_d(lmax, r);
     if order == RealOrder::Standard {
         return Ok(std);
@@ -139,6 +153,7 @@ pub fn rotate_l_blocks(
     inverted: bool,
     order: RealOrder,
 ) -> Result<()> {
+    check_degrees(layout)?;
     let total: usize = layout.iter().map(|&l| 2 * l + 1).sum();
     if total != data.len() {
         return Err(Error::InvalidParameter(format!(
@@ -157,6 +172,7 @@ pub fn rotate_l_rows(
     inverted: bool,
     order: RealOrder,
 ) -> Result<()> {
+    check_degrees(layout)?;
     let total: usize = layout.iter().map(|&l| 2 * l + 1).sum();
     if total == 0 || !data.len().is_multiple_of(total) {
         if total == 0 && data.is_empty() {
@@ -439,6 +455,15 @@ mod tests {
             rotate_l_blocks(&mut data, &[1, 1], &r, false, RealOrder::Standard),
             Err(Error::InvalidParameter(_))
         ));
+    }
+
+    #[test]
+    fn degrees_above_the_cap_are_rejected() {
+        let r = from_euler_zyz(0.1, 0.2, 0.3);
+        assert!(real_d_ordered(MAX_L, &r, RealOrder::Standard).is_ok());
+        assert!(real_d_ordered(MAX_L + 1, &r, RealOrder::Standard).is_err());
+        let mut data = vec![0.0; 3];
+        assert!(rotate_l_rows(&mut data, &[usize::MAX], &r, false, RealOrder::Standard).is_err());
     }
 
     #[test]

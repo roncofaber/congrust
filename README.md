@@ -47,7 +47,7 @@ moved = rotation.rotate_l_resolved(
 )   # coefficients in the reference frame
 ```
 
-`order="qe"` follows Quantum ESPRESSO (l <= 3, odd-m functions carry the sign (-1)^m). `from_euler_zyz` and `to_euler_zyz` convert between Euler angles and rotation matrices.
+`order="qe"` follows Quantum ESPRESSO (l <= 3, odd-m functions carry the sign (-1)^m). Some codes use the QE order but drop the (-1)^m sign on odd-m functions; their matrices equal `S @ wigner_d(l, R, order="qe") @ S` with `S` the diagonal of (-1)^m per function in QE order. `from_euler_zyz` and `to_euler_zyz` convert between Euler angles and rotation matrices.
 
 ## Finding a motif in a larger structure
 

@@ -1,7 +1,7 @@
 use congrust::batch::{self, BatchResult, Output, StructureSet};
 use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
-use congrust::blocks::real_wigner::{real_d_ordered, rotate_l_rows, RealOrder};
+use congrust::blocks::real_wigner::{check_degrees, real_d_ordered, rotate_l_rows, RealOrder};
 use congrust::blocks::rotation::{
     from_euler_zyz as euler_to_matrix, to_euler_zyz as matrix_to_euler,
 };
@@ -1655,6 +1655,7 @@ fn real_wigner_d<'py>(
     rotations: PyReadonlyArray3<'py, f64>,
     order: &str,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    check_degrees(&[l]).map_err(core_error)?;
     let order = parse_order(order)?;
     let rotations = rotation_stack(&rotations)?;
     let blocks = py
@@ -1674,6 +1675,7 @@ fn complex_wigner_d<'py>(
     l: usize,
     rotations: PyReadonlyArray3<'py, f64>,
 ) -> PyResult<ComplexParts<'py>> {
+    check_degrees(&[l]).map_err(core_error)?;
     let rotations = rotation_stack(&rotations)?;
     let blocks = py.detach(|| {
         rotations

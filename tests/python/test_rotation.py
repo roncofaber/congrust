@@ -81,6 +81,15 @@ def test_wigner_d_orders_match_cartesian_functions(rng, order, ls):
         np.testing.assert_allclose(lhs, rhs, atol=1e-11)
 
 
+def test_wigner_d_complex_is_unitary_and_composes(rng):
+    for l in range(0, 6):
+        R1, R2 = random_rotation(rng), random_rotation(rng)
+        d1, d2 = (rot.wigner_d(l, R, basis="complex") for R in (R1, R2))
+        d12 = rot.wigner_d(l, R1 @ R2, basis="complex")
+        np.testing.assert_allclose(d1 @ d1.conj().T, np.eye(2 * l + 1), atol=1e-12)
+        np.testing.assert_allclose(d12, d1 @ d2, atol=1e-12)
+
+
 def test_wigner_d_stack_equals_loop(rng):
     stack = np.stack([random_rotation(rng) for _ in range(7)])
     for order in ("standard", "qe"):

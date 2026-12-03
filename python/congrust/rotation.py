@@ -62,7 +62,9 @@ def wigner_d(l, rotation, basis="real", order="standard"):
     `D @ c` for the rotated function r -> f(R.T @ r), the function moved by R. `order` ("standard",
     "pyscf" or "qe") gives the arrangement and signs of the real functions within the block:
     "standard" is m = -l..l, "pyscf" differs only for l = 1 (x, y, z), and "qe" follows the Quantum
-    ESPRESSO order and signs (l <= 3, odd-m functions carry (-1)^m, so p is z, -x, -y).
+    ESPRESSO order and signs (l <= 3, odd-m functions carry (-1)^m, so p is z, -x, -y). Some codes
+    use the QE order but drop the (-1)^m sign on odd-m functions; their matrices equal
+    `S @ wigner_d(l, R, order="qe") @ S` with S = diag of (-1)^m per function in QE order.
     With `basis="complex"` (complex128, only the "standard" order, m = -l..l) the same relation
     holds for coefficients of the complex Y_lm.
     """
@@ -88,8 +90,8 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
     """Rotates l-resolved real-harmonic coefficients, returning a new array.
 
     Along `axis` the data holds consecutive blocks of 2l+1 coefficients, one per entry of `ls`.
-    Each degree is at most 64. Each block is multiplied by D(rotation) (see `wigner_d`), and by (-1)^l when `inverted`, which
-    gives the coefficients of r -> f(-R.T @ r). An alignment result maps the target onto the
+    Each degree is at most 64. Each block is multiplied by D(rotation) (see `wigner_d`), and by
+    (-1)^l when `inverted`, which gives the coefficients of r -> f(-R.T @ r). An alignment result maps the target onto the
     reference with its `rotation` and `inverted`, so data attached to the target atoms, taken in
     `result.permutation` order, is brought into the reference frame by
     `rotate_l_resolved(data[result.permutation], ls, result.rotation, inverted=result.inverted)`.
