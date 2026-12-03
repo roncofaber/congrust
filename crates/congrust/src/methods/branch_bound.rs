@@ -3,10 +3,13 @@ use std::collections::BinaryHeap;
 
 use crate::aligner::Aligner;
 use crate::alignment::Source;
-use crate::blocks::bnb_bounds::{self, lower_bound, norms, upper_bound, Problem};
+use crate::blocks::bnb_bounds::{
+    self, norms, pair_costs, reduce_costs, rotate, upper_bound_rotated, Problem,
+};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine;
+use crate::blocks::rotation::Rotation;
 use crate::blocks::rotation_cube::Cube;
 use crate::methods::{
     IterativeAlign, IterativePrepared, SphericalAlign, SphericalPrepared, SphericalWorkspace,
@@ -140,38 +143,36 @@ impl BranchBoundAlign {
         self.abs_tol + self.rel_tol * distance
     }
 
-    /// Lower bound of `cube` on the squared distance, or `None` when it exceeds the incumbent. The cheap bound screens first; the exact one only runs for cubes that survive it.
+    /// Lower bound of `cube` on the squared distance, or `None` when it exceeds the incumbent. The cheap bound screens first; the exact one only runs for cubes that survive it. `ws` must hold the cube's rotation from `rotate`.
     fn bound(
         &self,
         problem: &Problem,
         cube: &Cube,
-        inverted: bool,
         incumbent: &Option<Alignment>,
         ws: &mut bnb_bounds::Workspace,
     ) -> Result<Option<f64>> {
         let best = incumbent.as_ref().map_or(f64::INFINITY, |a| a.distance);
         let squared = best * best;
         let threshold = squared + PRUNE_MARGIN * squared.max(1.0);
-        let (rotation, delta, s) = (cube.rotation(), cube.delta(), sign(inverted));
-        let cheap = lower_bound(problem, &rotation, s, delta, false, ws)?;
+        pair_costs(problem, cube.delta(), ws);
+        let cheap = reduce_costs(problem, false, ws)?;
         if cheap > threshold {
             return Ok(None);
         }
-        let exact = lower_bound(problem, &rotation, s, delta, true, ws)?;
+        let exact = reduce_costs(problem, true, ws)?;
         Ok((exact <= threshold).then_some(exact.max(cheap)))
     }
 
-    /// Evaluates the cube centre as a feasible alignment and polishes it when it beats the incumbent. Ties keep the incumbent.
+    /// Evaluates the cube centre as a feasible alignment and polishes it when it beats the incumbent. Ties keep the incumbent. `ws.bounds` must hold the cube's rotation from `rotate`.
     fn improve(
         &self,
         problem: &Problem,
-        cube: &Cube,
+        rotation: Rotation,
         inverted: bool,
         incumbent: &mut Option<Alignment>,
         ws: &mut BranchBoundWorkspace,
     ) -> Result<()> {
-        let rotation = cube.rotation();
-        let value = upper_bound(problem, &rotation, sign(inverted), &mut ws.bounds)?.sqrt();
+        let value = upper_bound_rotated(problem, &mut ws.bounds)?.sqrt();
         if incumbent
             .as_ref()
             .is_some_and(|best| value >= best.distance)
@@ -368,9 +369,11 @@ impl Aligner for BranchBoundAlign {
         let mut computed = 0usize;
         for (domain, &inverted) in domains.iter().enumerate() {
             let cube = Cube::root();
-            self.improve(&problem, &cube, inverted, &mut incumbent, ws)?;
+            let rotation = cube.rotation();
+            rotate(&problem, &rotation, sign(inverted), &mut ws.bounds);
+            self.improve(&problem, rotation, inverted, &mut incumbent, ws)?;
             computed += 1;
-            if let Some(lb) = self.bound(&problem, &cube, inverted, &incumbent, &mut ws.bounds)? {
+            if let Some(lb) = self.bound(&problem, &cube, &incumbent, &mut ws.bounds)? {
                 heap.push(Open {
                     lb,
                     domain: domain as u8,
@@ -401,12 +404,12 @@ impl Aligner for BranchBoundAlign {
                     break;
                 }
                 computed += 1;
-                let Some(lb) =
-                    self.bound(&problem, &child, inverted, &incumbent, &mut ws.bounds)?
-                else {
+                let rotation = child.rotation();
+                rotate(&problem, &rotation, sign(inverted), &mut ws.bounds);
+                let Some(lb) = self.bound(&problem, &child, &incumbent, &mut ws.bounds)? else {
                     continue;
                 };
-                self.improve(&problem, &child, inverted, &mut incumbent, ws)?;
+                self.improve(&problem, rotation, inverted, &mut incumbent, ws)?;
                 heap.push(Open {
                     lb: lb.max(top.lb),
                     domain: top.domain,

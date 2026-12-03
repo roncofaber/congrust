@@ -167,10 +167,12 @@ class BatchAlignment:
 
     ``lower_bound`` is a float array of proven lower bounds on the best distances and
     ``certified`` a bool array saying which cells are within the method's tolerance of their
-    bound, as for `Alignment`. ``lower_bound`` is NaN, and ``certified`` False, where the method
-    proves no bound (every method except `BranchBoundAlign` and `BestOf` containing it). The
-    diagonal of `all_pairs` (a structure against itself) is certified for every method, with a
-    lower bound of 0 where bounds are proven.
+    bound, as for `Alignment`. ``lower_bound`` is NaN, and ``certified`` False, in every cell
+    where no bound is proven (every method except `BranchBoundAlign` and `BestOf` containing it,
+    and cells where a `BestOf` ignores the bound, see there), exactly where `align` returns a
+    ``lower_bound`` of ``None``. The diagonal of `all_pairs` (a structure against itself) is
+    certified for every method, with a lower bound of 0. ``lower_bound`` and ``certified`` are
+    filled in ``distances_only`` runs too.
     """
 
     __slots__ = (
@@ -224,11 +226,11 @@ def _alignment(raw) -> Alignment:
     )
 
 
-def _batch(raw, shape, n_atoms, has_bound=False) -> BatchAlignment:
+def _batch(raw, shape, n_atoms) -> BatchAlignment:
     distance, rotation, translation, inverted, permutation, source, lower_bound, certified = raw
     source = source.reshape(shape)
     certified = certified.reshape(shape)
-    lower_bound = lower_bound.reshape(shape) if has_bound else np.full(shape, np.nan)
+    lower_bound = lower_bound.reshape(shape)
     if rotation is None:
         return BatchAlignment(
             distance.reshape(shape), None, None, None, None, source, lower_bound, certified
@@ -247,8 +249,6 @@ def _batch(raw, shape, n_atoms, has_bound=False) -> BatchAlignment:
 
 class _Method:
     """Input checking and result wrapping shared by the alignment methods."""
-
-    _has_bound = False
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)
@@ -283,7 +283,7 @@ class _Method:
             "one_to_many", (reference, targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(targets),), n_atoms, self._has_bound)
+        return _batch(raw, (len(targets),), n_atoms)
 
     def many_to_many(self, references, targets, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``targets`` onto every structure in ``references``.
@@ -300,7 +300,7 @@ class _Method:
             "many_to_many", (references.reshape(-1, 3), targets.reshape(-1, 3)), n_atoms,
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (len(references), len(targets)), n_atoms, self._has_bound)
+        return _batch(raw, (len(references), len(targets)), n_atoms)
 
     def all_pairs(self, structures, threads=None, distances_only=False) -> BatchAlignment:
         """Align every structure in ``structures`` onto every other, in ``(B, B)`` arrays.
@@ -320,7 +320,7 @@ class _Method:
             "all_pairs", (structures.reshape(-1, 3),), structures.shape[1],
             _threads(threads), bool(distances_only),
         )
-        return _batch(raw, (n, n), structures.shape[1], self._has_bound)
+        return _batch(raw, (n, n), structures.shape[1])
 
 
 def _count(value, name, minimum):
@@ -541,15 +541,13 @@ class BranchBoundAlign(_Method):
     `certified=False` and the remaining gap visible in `lower_bound`; with `strict=True` that
     raises `ValueError` instead.
 
-    `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
+    `max_cubes` counts every cube bound computed, including the root cubes (two with `invert`, one without); near-tied alignments or very noisy pairs may need a larger `max_cubes` to certify. `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
     alignment and principal-axis starts), `"iterative"` (principal-axis starts only) or
     `"none"`. A better seed only saves work. `max_iter` bounds the rounds of alternating
     assignment and rotation fits when polishing. Cost grows quickly with the number of atoms
     and the tolerance; settings are fixed at construction. Results do not depend on the number of
     threads. Alignments found by the search report source `branch_bound`.
     """
-
-    _has_bound = True
 
     def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
                  invert: bool = True, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
@@ -623,7 +621,6 @@ class BestOf(_Method):
         if not specs:
             raise ValueError("methods must not be empty")
         self._methods = methods
-        self._has_bound = any(isinstance(m, BranchBoundAlign) for m in methods)
         self._core = _core.Best(specs)
 
     def __reduce__(self):

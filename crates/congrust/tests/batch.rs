@@ -175,7 +175,13 @@ fn batch_reports_bounds() {
         }
     }
     let plain = all_pairs(&method(), &set, Output::DistancesOnly, Some(2)).unwrap();
-    assert!(plain.lower_bound.iter().all(|&b| b == 0.0));
+    for (k, b) in plain.lower_bound.iter().enumerate() {
+        assert!(if k / 4 == k % 4 {
+            *b == 0.0
+        } else {
+            b.is_nan()
+        });
+    }
     assert_eq!(plain.certified.iter().filter(|&&c| c).count(), 4);
 }
 

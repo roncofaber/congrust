@@ -322,6 +322,38 @@ mod tests {
     }
 
     #[test]
+    fn tied_heuristic_member_keeps_the_certificate_at_a_nonzero_distance() {
+        let reference = octahedron();
+        let target: Vec<Point> = [3, 1, 5, 0, 2, 4]
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let p = reference[i];
+                let bump = if k == 2 { 0.15 } else { 0.0 };
+                [p[1] + bump, -p[0], p[2]]
+            })
+            .collect();
+        let groups = Groups::single(6);
+        let bound = BranchBoundAlign::new(groups.clone())
+            .with_rel_tol(0.1)
+            .unwrap();
+        let alone = bound.align(&reference, &target).unwrap();
+        assert!(alone.distance > 1e-3 && alone.certified, "{alone:?}");
+        let members: Vec<AnyAligner> = vec![
+            SphericalAlign::new(groups, 0.8, 8).unwrap().into(),
+            bound.into(),
+        ];
+        let result = BestOf::new(members)
+            .unwrap()
+            .align(&reference, &target)
+            .unwrap();
+        assert_ne!(result.source, crate::alignment::Source::BranchBound);
+        assert!((result.distance - alone.distance).abs() < 1e-9);
+        assert!(result.certified);
+        assert!(result.lower_bound.is_some_and(|lb| lb <= result.distance));
+    }
+
+    #[test]
     fn certificate_uses_the_combined_bound_against_each_members_tolerance() {
         use crate::methods::Seed;
         let a: Vec<Point> = (0..8)

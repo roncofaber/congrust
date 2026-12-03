@@ -45,7 +45,7 @@ pub enum Output {
     DistancesOnly,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct BatchResult {
     pub shape: (usize, usize),
     pub n_atoms: usize,
@@ -56,7 +56,7 @@ pub struct BatchResult {
     pub permutation: Vec<u32>,
     /// One `Source::code` per cell, filled in every output mode.
     pub sources: Vec<u8>,
-    /// The proven lower bound on each cell's distance; 0, the trivial bound, where the method computes none. Filled in every output mode.
+    /// The proven lower bound on each cell's distance; NaN where the method computes none (the diagonal of `all_pairs` is an exact 0). Filled in every output mode.
     pub lower_bound: Vec<f64>,
     /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
     pub certified: Vec<bool>,
@@ -77,7 +77,7 @@ impl BatchResult {
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
         let sources = zeroed(cells, 0u8)?;
-        let lower_bound = zeroed(cells, 0.0)?;
+        let lower_bound = zeroed(cells, f64::NAN)?;
         let certified = zeroed(cells, false)?;
         if out == Output::DistancesOnly {
             return Ok(BatchResult {
@@ -110,14 +110,38 @@ impl BatchResult {
 
     fn alignment(&self, k: usize) -> Alignment {
         let n = self.n_atoms;
-        Alignment::new(
+        let mut a = Alignment::new(
             self.distance[k],
             self.rotation[k],
             self.translation[k],
             self.inverted[k],
             Permutation(self.permutation[k * n..(k + 1) * n].to_vec()),
-        )
-        .with_certificate(self.lower_bound[k], self.certified[k])
+        );
+        a.certified = self.certified[k];
+        if !self.lower_bound[k].is_nan() {
+            a.lower_bound = Some(self.lower_bound[k]);
+        }
+        a
+    }
+}
+
+impl PartialEq for BatchResult {
+    fn eq(&self, other: &Self) -> bool {
+        self.shape == other.shape
+            && self.n_atoms == other.n_atoms
+            && self.distance == other.distance
+            && self.rotation == other.rotation
+            && self.translation == other.translation
+            && self.inverted == other.inverted
+            && self.permutation == other.permutation
+            && self.sources == other.sources
+            && self.certified == other.certified
+            && self.lower_bound.len() == other.lower_bound.len()
+            && self
+                .lower_bound
+                .iter()
+                .zip(&other.lower_bound)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
     }
 }
 
@@ -148,7 +172,7 @@ impl Slot<'_> {
     fn write_with_code(self, a: &Alignment, code: u8) {
         *self.distance = a.distance;
         *self.source = code;
-        *self.lower_bound = a.lower_bound.unwrap_or(0.0);
+        *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = a.rotation;
@@ -161,7 +185,7 @@ impl Slot<'_> {
     fn write_summary(self, a: &Alignment) {
         *self.distance = a.distance;
         *self.source = a.source.code();
-        *self.lower_bound = a.lower_bound.unwrap_or(0.0);
+        *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
     }
 

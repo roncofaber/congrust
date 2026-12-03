@@ -73,18 +73,27 @@ pub fn lower_bound(
     exact: bool,
     ws: &mut Workspace,
 ) -> Result<f64> {
+    rotate(problem, rotation, s, ws);
+    pair_costs(problem, delta, ws);
+    reduce_costs(problem, exact, ws)
+}
+
+/// Rotates `b` by `s R` into the workspace, where `pair_costs`, `reduce_costs` and `upper_bound_rotated` read it; one call serves every bound of a cube.
+pub fn rotate(problem: &Problem, rotation: &Rotation, s: f64, ws: &mut Workspace) {
+    rotate_into(&mut ws.rotated, rotation, s, problem.b);
+}
+
+/// Fills the pairwise bounds for a cube of half-angle `delta` around the rotation given to `rotate`: one `m x m` block per group, concatenated.
+pub fn pair_costs(problem: &Problem, delta: f64, ws: &mut Workspace) {
     let Problem {
         a,
-        b,
         norm_a,
         norm_b,
         groups,
+        ..
     } = *problem;
-    rotate_into(&mut ws.rotated, rotation, s, b);
-    let mut total = 0.0;
+    ws.cost.clear();
     for group in groups.iter() {
-        let m = group.len();
-        ws.cost.clear();
         for &i in group {
             let i = i as usize;
             for &j in group {
@@ -93,13 +102,24 @@ pub fn lower_bound(
                     .push(pair_bound(a[i], ws.rotated[j], norm_a[i], norm_b[j], delta));
             }
         }
+    }
+}
+
+/// Lower bound from the matrix of `pair_costs`; `exact` as in `lower_bound`.
+pub fn reduce_costs(problem: &Problem, exact: bool, ws: &mut Workspace) -> Result<f64> {
+    let mut total = 0.0;
+    let mut offset = 0;
+    for group in problem.groups.iter() {
+        let m = group.len();
+        let cost = &ws.cost[offset..offset + m * m];
+        offset += m * m;
         total += if exact {
-            solve_with(&mut ws.assignment, &ws.cost, m, m)?.1
+            solve_with(&mut ws.assignment, cost, m, m)?.1
         } else {
             let mut rows = 0.0;
             ws.column_min.clear();
             ws.column_min.resize(m, f64::INFINITY);
-            for row in ws.cost.chunks_exact(m) {
+            for row in cost.chunks_exact(m) {
                 rows += row.iter().copied().fold(f64::INFINITY, f64::min);
                 for (c, &v) in ws.column_min.iter_mut().zip(row) {
                     *c = c.min(v);
@@ -128,7 +148,12 @@ pub fn upper_bound(
     s: f64,
     ws: &mut Workspace,
 ) -> Result<f64> {
-    rotate_into(&mut ws.rotated, rotation, s, problem.b);
+    rotate(problem, rotation, s, ws);
+    upper_bound_rotated(problem, ws)
+}
+
+/// `upper_bound` for the rotation last given to `rotate`.
+pub fn upper_bound_rotated(problem: &Problem, ws: &mut Workspace) -> Result<f64> {
     assign_into(
         problem.a,
         &ws.rotated,

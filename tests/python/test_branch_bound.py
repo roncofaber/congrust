@@ -141,3 +141,7 @@ def test_best_of_ignores_bound_that_misses_mirror_images(rng):
     assert result.distance < 1e-6
     assert result.certified is False
     assert result.lower_bound is None
+    batch = best.one_to_many(reference, target[None])
+    assert np.isnan(batch.lower_bound).all()
+    assert not batch.certified.any()
+    assert np.isnan(best.all_pairs(np.stack([reference, target])).lower_bound[0, 1])
