@@ -1,0 +1,209 @@
+import dataclasses
+
+import numpy as np
+import pytest
+
+import congrust
+from conftest import random_rotation
+
+ase = pytest.importorskip("ase")
+
+
+def make(rng, inverted=False, cell=None, n=6, rotation=None):
+    target = rng.uniform(0.0, 4.0, size=(n, 3))
+    permutation = rng.permutation(n)
+    rotation = random_rotation(rng) if rotation is None else rotation
+    translation = rng.normal(size=3)
+    sign = -1.0 if inverted else 1.0
+    reference = sign * target[permutation] @ rotation.T + translation
+    if cell is not None:
+        reference = reference % np.diag(cell)
+    alignment = congrust.Alignment(
+        0.0, 0.0, 0.0, rotation, translation, inverted, permutation, cell=cell,
+        method="IterativeAlign",
+    )
+    return alignment, reference, target
+
+
+def mod_cell_error(a, b, cell):
+    d = a - b
+    length = np.diag(cell)
+    return np.abs(d - length * np.round(d / length)).max()
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_apply_and_inverse_round_trip(rng, inverted):
+    alignment, reference, target = make(rng, inverted)
+    np.testing.assert_allclose(alignment.apply(target), reference, atol=1e-12)
+    inverse = alignment.inverse()
+    assert inverse.permutation.dtype == np.uint32
+    np.testing.assert_allclose(inverse.apply(reference), target, atol=1e-12)
+    np.testing.assert_allclose(inverse.inverse().apply(target), reference, atol=1e-12)
+    np.testing.assert_allclose(inverse.rotation, alignment.rotation.T)
+    assert inverse.inverted == inverted
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_periodic_apply_wraps_and_inverse_round_trips_modulo_cell(rng, inverted):
+    cell = np.diag([5.0, 5.0, 5.0])
+    quarter_turn = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]])
+    alignment, reference, target = make(rng, inverted, cell, rotation=quarter_turn)
+    moved = alignment.apply(target)
+    assert (moved >= 0).all() and (moved < np.diag(cell)).all()
+    assert mod_cell_error(moved, reference, cell) < 1e-12
+    inverse = alignment.inverse()
+    assert (inverse.translation >= -np.diag(cell) / 2).all()
+    assert (inverse.translation < np.diag(cell) / 2).all()
+    assert mod_cell_error(inverse.apply(reference), target, cell) < 1e-12
+
+
+def test_periodic_rotation_must_be_a_cell_symmetry_for_inverse_to_round_trip(rng):
+    # a general rotation does not commute with wrapping: only cell symmetries round-trip
+    cell = np.diag([5.0, 5.0, 5.0])
+    alignment, reference, target = make(rng, False, cell)
+    assert mod_cell_error(alignment.inverse().apply(reference), target, cell) > 1e-3
+
+
+def test_inverse_rejects_a_non_permutation(rng):
+    alignment, _, _ = make(rng)
+    bad = dataclasses.replace(alignment, permutation=[0, 0, 1, 2, 3, 4])
+    with pytest.raises(congrust.Error):
+        bad.inverse()
+
+
+def test_alignment_is_frozen_and_read_only(rng):
+    alignment, _, _ = make(rng)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        alignment.distance = 1.0
+    for array in (alignment.rotation, alignment.translation, alignment.permutation):
+        with pytest.raises(ValueError):
+            array[...] = 0
+
+
+def test_apply_checks_the_target(rng):
+    alignment, _, target = make(rng)
+    with pytest.raises(congrust.Error):
+        alignment.apply(target[:-1])
+
+
+def test_apply_keeps_structure_kind_and_reorders_labels(rng):
+    alignment, reference, target = make(rng)
+    labels = list("abcdef")
+    structure = congrust.Structure(target, labels, np.arange(1.0, 7.0))
+    moved = alignment.apply(structure)
+    assert isinstance(moved, congrust.Structure)
+    np.testing.assert_allclose(moved.positions, reference, atol=1e-12)
+    np.testing.assert_array_equal(moved.labels, np.array(labels)[alignment.permutation])
+    np.testing.assert_array_equal(moved.weights, np.arange(1.0, 7.0)[alignment.permutation])
+
+
+def test_apply_on_atoms_returns_a_reordered_copy(rng):
+    alignment, reference, target = make(rng, cell=np.diag([9.0, 9.0, 9.0]))
+    atoms = ase.Atoms(
+        "C2N2O2", positions=target, cell=[9.0, 9.0, 9.0], pbc=True, info={"tag": "kept"},
+        tags=[10, 11, 12, 13, 14, 15],
+    )
+    before = atoms.positions.copy()
+    moved = alignment.apply(atoms)
+    assert isinstance(moved, ase.Atoms) and moved is not atoms
+    np.testing.assert_array_equal(atoms.positions, before)
+    np.testing.assert_allclose(moved.positions, alignment.apply(target), atol=1e-12)
+    assert moved.get_chemical_symbols() == [atoms.get_chemical_symbols()[i] for i in alignment.permutation]
+    np.testing.assert_array_equal(moved.get_tags(), atoms.get_tags()[alignment.permutation])
+    assert moved.info == {"tag": "kept"}
+    assert moved.pbc.all()
+    np.testing.assert_array_equal(moved.cell[:], atoms.cell[:])
+
+
+def make_batch(rng, shape=(3,), n=5):
+    items = []
+    for _ in range(int(np.prod(shape))):
+        a, _, _ = make(rng, n=n)
+        items.append(a)
+    stack = lambda name: np.stack([getattr(a, name) for a in items]).reshape(*shape, *getattr(items[0], name).shape)
+    batch = congrust.Alignments(
+        distance=np.arange(len(items), dtype=float).reshape(shape),
+        rmsd=np.zeros(shape), max_deviation=np.zeros(shape),
+        inverted=np.zeros(shape, bool), source=np.ones(shape, np.uint8),
+        lower_bound=np.full(shape, np.nan), certified=np.zeros(shape, bool),
+        method=np.full(shape, "FrameAlign"), rotation=stack("rotation"),
+        translation=stack("translation"), permutation=stack("permutation"),
+    )
+    return batch, items
+
+
+def test_alignments_indexing_iteration_and_dtypes(rng):
+    batch, items = make_batch(rng)
+    assert batch.shape == (3,) and len(batch) == 3
+    assert batch.permutation.dtype == np.uint32
+    rows = list(batch)
+    assert all(isinstance(r, congrust.Alignment) for r in rows)
+    np.testing.assert_array_equal(rows[1].permutation, items[1].permutation)
+    assert rows[2].distance == 2.0 and rows[2].lower_bound is None and rows[2].source == "identity"
+    assert batch[-1].distance == 2.0
+    assert isinstance(batch[:2], congrust.Alignments) and batch[:2].shape == (2,)
+    with pytest.raises(IndexError):
+        batch[3]
+    with pytest.raises(ValueError):
+        batch.rotation[0] = 0
+
+
+def test_alignments_two_dimensional_indexing(rng):
+    batch, _ = make_batch(rng, (2, 3))
+    assert len(batch) == 2 and batch[1].shape == (3,)
+    assert batch[1, 2].distance == 5.0
+
+
+def test_alignments_apply_stack_and_sequences_agree(rng):
+    batch, items = make_batch(rng, (3,))
+    targets = rng.normal(size=(3, 5, 3))
+    stacked = batch.apply(targets)
+    assert stacked.shape == (3, 5, 3)
+    for i, item in enumerate(items):
+        np.testing.assert_allclose(stacked[i], item.apply(targets[i]), atol=1e-12)
+    structures = batch.apply([congrust.Structure(t) for t in targets])
+    np.testing.assert_allclose([s.positions for s in structures], stacked, atol=1e-12)
+    pair, _ = make_batch(rng, (2, 3))
+    assert pair.apply(targets).shape == (2, 3, 5, 3)
+    assert len(pair.apply([congrust.Structure(t) for t in targets])[1]) == 3
+    with pytest.raises(congrust.Error):
+        batch.apply(targets[:2])
+
+
+def test_distances_only_alignments_refuse_full_access():
+    shape = (2,)
+    batch = congrust.Alignments(
+        np.zeros(shape), np.zeros(shape), np.zeros(shape), None, np.zeros(shape, np.uint8),
+        np.full(shape, np.nan), np.zeros(shape, bool),
+    )
+    assert batch.rotation is None
+    with pytest.raises(congrust.Error):
+        batch[0]
+    with pytest.raises(congrust.Error):
+        batch.apply(np.zeros((2, 3, 3)))
+
+
+def test_match_types_are_frozen_and_apply(rng):
+    rotation = random_rotation(rng)
+    points = rng.normal(size=(6, 3))
+    motif = congrust.MotifMatch(
+        0.0, 0.0, 0.0, rotation, [1.0, 2.0, 3.0], np.zeros(3), False, [2, 0], [1, 3, 4, 5], None,
+        False,
+    )
+    np.testing.assert_allclose(
+        motif.apply(points), points @ rotation.T + [1.0, 2.0, 3.0], atol=1e-12
+    )
+    np.testing.assert_allclose(motif.matched_positions(points), motif.apply(points)[[2, 0]])
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        motif.distance = 1.0
+    periodic = dataclasses.replace(motif, images=np.zeros((2, 3), int), periodic="b")
+    with pytest.raises(congrust.Error):
+        periodic.apply(points)
+    common = congrust.CommonMatch(
+        0.0, 0.0, 0.0, rotation, np.zeros(3), np.zeros(3), True, [0, 1], [1, 0], [], [2],
+        None, None, 0.1, upper_bound=2,
+    )
+    assert common.certified and common.n_matched == 2
+    np.testing.assert_allclose(common.apply(points), -points @ rotation.T, atol=1e-12)
+    with pytest.raises(ValueError):
+        common.pairs_a[0] = 1

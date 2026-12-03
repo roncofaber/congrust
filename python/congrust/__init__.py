@@ -9,20 +9,28 @@ from collections.abc import Sequence
 import numpy as np
 
 from . import _core
+from ._errors import Error
+from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch
+from ._structure import Structure
 
 __all__ = [
     "Alignment",
+    "Alignments",
     "BatchAlignment",
     "BestOf",
     "BranchBoundAlign",
     "CommonAlignment",
+    "CommonMatch",
     "CommonSearch",
     "FrameAlign",
     "IterativeAlign",
+    "MotifMatch",
     "MotifSearch",
     "PeriodicAlign",
+    "Error",
     "SOURCES",
     "SphericalAlign",
+    "Structure",
     "SubAlignment",
     "groups_from_labels",
     "kabsch",
@@ -34,11 +42,7 @@ __version__ = _core.__version__
 
 _MAX_COST = 1e150
 
-SOURCES = (
-    "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
-    "direct", "clique", "branch_bound", "translation_peak",
-)
-_FALLBACK = SOURCES.index("fallback")
+_FALLBACK = FALLBACK
 
 
 def _points(x, name, *, ndim=2):
@@ -116,7 +120,7 @@ def _apply(rotation, translation, inverted, permutation, target):
     return sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
 
 
-class Alignment:
+class _LegacyAlignment:
     """Result of aligning one target onto one reference.
 
     ``aligned[i] = s * rotation @ target[permutation[i]] + translation``, with ``s = -1`` if
@@ -273,10 +277,10 @@ class BatchAlignment:
         return f"BatchAlignment(shape={self.distance.shape})"
 
 
-def _alignment(raw, periodic=None) -> Alignment:
+def _alignment(raw, periodic=None) -> _LegacyAlignment:
     distance, rotation, translation, inverted, permutation, source, source_rank = raw[:7]
     lower_bound, certified, rmsd, max_deviation = raw[7:]
-    return Alignment(
+    return _LegacyAlignment(
         distance, rotation, translation, inverted, permutation.view(np.int32),
         SOURCES[source], source_rank, lower_bound, certified, rmsd, max_deviation, periodic,
     )
@@ -319,7 +323,7 @@ class _Method:
         extra = () if n_atoms is None else (n_atoms, threads, distances_only)
         return getattr(self._core, name)(*arrays, *extra)
 
-    def align(self, reference, target) -> Alignment:
+    def align(self, reference, target) -> _LegacyAlignment:
         """Align ``target`` onto ``reference``.
 
         Arrays are read without holding the GIL, so they must not be modified from another
@@ -661,7 +665,7 @@ class PeriodicAlign(_Method):
 
     def apply(self, alignment, target) -> np.ndarray:
         """Moves `target` (or `targets` for a batch) by a periodic result, wrapped into this cell."""
-        if not isinstance(alignment, (Alignment, BatchAlignment)) or not alignment.periodic:
+        if not isinstance(alignment, (_LegacyAlignment, BatchAlignment)) or not alignment.periodic:
             raise ValueError(
                 "not a periodic alignment; PeriodicAlign.apply needs a result of a periodic method"
             )
@@ -747,7 +751,7 @@ class BestOf(_Method):
     methods = property(lambda self: self._methods)
 
 
-def kabsch(reference, target, inverted: bool = False) -> Alignment:
+def kabsch(reference, target, inverted: bool = False) -> _LegacyAlignment:
     """Best rotation for atoms already in matching order; with ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise), and the two orientations are never compared."""
     reference = _points(reference, "reference")
     target = _points(target, "target")

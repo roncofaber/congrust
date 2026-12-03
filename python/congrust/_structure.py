@@ -1,0 +1,160 @@
+"""The structure input type and conversion of the accepted input kinds."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+
+import numpy as np
+
+from ._errors import Error
+
+__all__ = ["Structure"]
+
+
+def _readonly(a):
+    a.setflags(write=False)
+    return a
+
+
+def _positions(x, name="positions"):
+    try:
+        a = np.array(x, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise Error(f"{name} must be a numeric array: {e}") from None
+    if a.ndim != 2 or a.shape[1] != 3:
+        raise Error(f"{name} must have shape (n, 3), got {a.shape}")
+    if a.shape[0] == 0:
+        raise Error(f"{name} is empty")
+    if not np.isfinite(a).all():
+        raise Error(f"{name} contains NaN or infinity")
+    return a
+
+
+def _cell_array(cell, name="cell"):
+    try:
+        a = np.array(cell, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise Error(f"{name} must be a numeric array: {e}") from None
+    if a.shape == (3,):
+        a = np.diag(a)
+    if a.shape != (3, 3):
+        raise Error(f"{name} must be a (3, 3) array of lattice rows or a length-3 diagonal, got shape {a.shape}")
+    if not np.isfinite(a).all():
+        raise Error(f"{name} contains NaN or infinity")
+    diagonal = np.diag(a)
+    if not (diagonal > 0).all():
+        raise Error(f"{name} must have positive lengths on its diagonal")
+    if np.abs(a - np.diag(diagonal)).max() > 1e-9 * diagonal.max():
+        raise Error(f"{name} must be orthorhombic (zero off-diagonal entries)")
+    return a
+
+
+def _label_array(labels, n):
+    if isinstance(labels, (str, bytes)):
+        raise Error("labels must be a sequence of labels, not a single string")
+    try:
+        items = list(labels)
+    except TypeError:
+        raise Error(f"labels must be a sequence of str or int, got {labels!r}") from None
+    if len(items) != n:
+        raise Error(f"labels has {len(items)} entries for {n} atoms")
+    if all(isinstance(i, (str, np.str_)) for i in items):
+        return np.array([str(i) for i in items], dtype=str)
+    if all(isinstance(i, (int, np.integer)) and not isinstance(i, (bool, np.bool_)) for i in items):
+        try:
+            return np.array(items, dtype=np.int64)
+        except OverflowError:
+            raise Error("integer labels must fit in 64 bits") from None
+    raise Error("labels must be all str or all int (no mixing, no other types)")
+
+
+def _weight_array(weights, n):
+    try:
+        a = np.array(weights, dtype=np.float64)
+    except (TypeError, ValueError) as e:
+        raise Error(f"weights must be a numeric array: {e}") from None
+    if a.shape != (n,):
+        raise Error(f"weights must have shape ({n},), got {a.shape}")
+    if not (np.isfinite(a).all() and (a > 0).all()):
+        raise Error("weights must be positive and finite")
+    return a
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Structure:
+    """Atomic positions with optional per-atom labels, weights and an orthorhombic cell.
+
+    `positions` is an (n, 3) array in the unit of the caller. `labels` is a length-n sequence of
+    all-str or all-int values: atoms only pair within equal labels. `weights` is a length-n array of
+    positive finite values (constant within a label for the aligners). `cell` is a (3, 3) array
+    of lattice rows or a length-3 diagonal, stored as (3, 3) and required to be orthorhombic.
+    All arrays are copied and read-only.
+    """
+
+    positions: np.ndarray
+    labels: np.ndarray | None = None
+    weights: np.ndarray | None = None
+    cell: np.ndarray | None = None
+
+    def __post_init__(self):
+        positions = _positions(self.positions)
+        n = len(positions)
+        object.__setattr__(self, "positions", _readonly(positions))
+        if self.labels is not None:
+            object.__setattr__(self, "labels", _readonly(_label_array(self.labels, n)))
+        if self.weights is not None:
+            object.__setattr__(self, "weights", _readonly(_weight_array(self.weights, n)))
+        if self.cell is not None:
+            object.__setattr__(self, "cell", _readonly(_cell_array(self.cell)))
+
+    def __len__(self):
+        return len(self.positions)
+
+    def __repr__(self):
+        extras = [
+            name for name in ("labels", "weights", "cell") if getattr(self, name) is not None
+        ]
+        return f"Structure(n={len(self)}, {', '.join(extras) if extras else 'positions only'})"
+
+    @classmethod
+    def from_ase(cls, atoms, weights=None) -> Structure:
+        """A structure from an `ase.Atoms`.
+
+        Chemical symbols become labels. The cell is taken only when `pbc` is all true (none when
+        all false; mixed `pbc` raises). `weights` is `None`, `"masses"` or an array.
+        """
+        pbc = np.asarray(atoms.get_pbc())
+        if pbc.all():
+            cell = np.asarray(atoms.get_cell()[:], dtype=np.float64)
+        elif not pbc.any():
+            cell = None
+        else:
+            raise Error(f"partially periodic structures are not supported (pbc={pbc.tolist()})")
+        if isinstance(weights, str):
+            if weights != "masses":
+                raise Error(f'weights must be None, "masses" or an array, got {weights!r}')
+            weights = atoms.get_masses()
+        return cls(
+            np.asarray(atoms.get_positions(), dtype=np.float64),
+            list(atoms.get_chemical_symbols()),
+            weights,
+            cell,
+        )
+
+
+def _is_atoms(x) -> bool:
+    ase = sys.modules.get("ase")
+    return ase is not None and isinstance(x, getattr(ase, "Atoms", ()))
+
+
+def as_structure(x, name="structure") -> Structure:
+    """A `Structure` from a `Structure`, an (n, 3) array-like or an `ase.Atoms`."""
+    if isinstance(x, Structure):
+        return x
+    if _is_atoms(x):
+        return Structure.from_ase(x)
+    try:
+        return Structure(x)
+    except Error as e:
+        raise Error(f"{name}: {e}") from None

@@ -1,0 +1,513 @@
+"""Immutable result types."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+
+import numpy as np
+
+from ._errors import Error
+from ._structure import Structure, _cell_array, _is_atoms, _readonly, as_structure
+
+__all__ = ["Alignment", "Alignments", "CommonMatch", "MotifMatch", "SOURCES"]
+
+SOURCES = (
+    "principal_axes", "identity", "grid_peak", "grid_peak_refined", "frame", "fallback",
+    "direct", "clique", "branch_bound", "translation_peak",
+)
+FALLBACK = SOURCES.index("fallback")
+
+
+def _array(x, name, dtype, shape=None, trailing=None):
+    try:
+        a = np.array(x, dtype=dtype)
+    except (TypeError, ValueError, OverflowError) as e:
+        raise Error(f"{name} must be a {np.dtype(dtype).name} array: {e}") from None
+    if shape is not None and a.shape != shape:
+        raise Error(f"{name} must have shape {shape}, got {a.shape}")
+    if trailing is not None and a.shape[a.ndim - len(trailing):] != trailing:
+        raise Error(f"{name} must end in shape {trailing}, got {a.shape}")
+    return _readonly(a)
+
+
+def _indices(x, name, bound=None):
+    try:
+        raw = np.asarray(x)
+    except (TypeError, ValueError):
+        raise Error(f"{name} must be an integer array") from None
+    if raw.size and raw.dtype.kind not in "iu":
+        raise Error(f"{name} must be an integer array")
+    if raw.size and (raw.min() < 0 or raw.max() > np.iinfo(np.uint32).max):
+        raise Error(f"{name} contains an index out of range")
+    a = _array(raw, name, np.uint32)
+    if bound is not None and a.size and a.max() >= bound:
+        raise Error(f"{name} contains the index {a.max()} but only {bound} atoms are available")
+    return a
+
+
+def _put(obj, **values):
+    for key, value in values.items():
+        object.__setattr__(obj, key, value)
+
+
+def _source(name):
+    if name not in SOURCES:
+        raise Error(f"source must be one of {SOURCES}, got {name!r}")
+    return name
+
+
+def _transform(rotation, translation, inverted, permutation, points, cell):
+    """Absolute transform, broadcasting over leading dimensions of the alignment arrays."""
+    n = permutation.shape[-1]
+    if points.shape[-2] != n:
+        raise Error(f"target has {points.shape[-2]} atoms, expected {n}")
+    index = permutation.astype(np.intp)
+    if index.size and index.max() >= n:
+        raise Error(f"permutation contains the index {index.max()} for {n} atoms")
+    picked = np.take_along_axis(points, index[..., None], axis=-2)
+    sign = np.where(inverted, -1.0, 1.0)[..., None, None]
+    out = sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
+    if cell is not None:
+        length = np.diagonal(cell)
+        f = out / length
+        f = f - np.floor(f)
+        f = np.where(f >= 1.0, 0.0, f)
+        out = f * length
+    return out
+
+
+def _check_permutation(permutation):
+    if not (np.sort(permutation) == np.arange(permutation.size)).all():
+        raise Error("permutation is not a permutation of 0..n-1")
+
+
+def _apply_one(transform, x, permutation):
+    """Applies `transform(points)` to an array, `Structure` or `Atoms`, keeping the kind."""
+    if isinstance(x, Structure):
+        moved = transform(x.positions)
+        return Structure(
+            moved,
+            None if x.labels is None else x.labels[permutation],
+            None if x.weights is None else x.weights[permutation],
+            x.cell,
+        )
+    if _is_atoms(x):
+        structure = as_structure(x)
+        moved = transform(structure.positions)
+        out = x[permutation.astype(np.intp)]
+        out.set_positions(moved)
+        return out
+    return transform(as_structure(x, "target").positions)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Alignment:
+    """Result of aligning one target onto one reference.
+
+    `aligned = s * target[permutation] @ rotation.T + translation`, with `s = -1` if `inverted`;
+    periodic results (`cell` is not None) wrap the result into the cell. `distance` is
+    `sqrt(sum w_i |d_i|^2)`, `rmsd = sqrt(sum w_i |d_i|^2 / sum w_i)` and `max_deviation` the largest
+    single-atom deviation (minimum image when periodic). `source` and `source_rank` name the
+    winning start (one of `SOURCES`, rank -1 when not applicable); `method` is the class name of
+    the method that produced the result (the winning member for `BestOf`). `lower_bound` is a
+    proven lower bound on `distance` or None, and `certified` says `distance` is within the
+    method's tolerance of it. All arrays are read-only.
+    """
+
+    distance: float
+    rmsd: float
+    max_deviation: float
+    rotation: np.ndarray
+    translation: np.ndarray
+    inverted: bool
+    permutation: np.ndarray
+    source: str = "identity"
+    source_rank: int = -1
+    lower_bound: float | None = None
+    certified: bool = False
+    method: str = ""
+    cell: np.ndarray | None = None
+
+    def __post_init__(self):
+        _put(
+            self,
+            distance=float(self.distance),
+            rmsd=float(self.rmsd),
+            max_deviation=float(self.max_deviation),
+            rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
+            translation=_array(self.translation, "translation", np.float64, (3,)),
+            inverted=bool(self.inverted),
+            permutation=_indices(self.permutation, "permutation"),
+            source=_source(self.source),
+            source_rank=int(self.source_rank),
+            lower_bound=None if self.lower_bound is None else float(self.lower_bound),
+            certified=bool(self.certified),
+            method=str(self.method),
+            cell=None if self.cell is None else _readonly(_cell_array(self.cell)),
+        )
+        if self.permutation.ndim != 1:
+            raise Error(f"permutation must be 1-D, got shape {self.permutation.shape}")
+
+    @property
+    def periodic(self) -> bool:
+        return self.cell is not None
+
+    def apply(self, x):
+        """Moves `x` (an (n, 3) array, a `Structure` or an `ase.Atoms`) onto the reference.
+
+        The result is of the kind given: an array, a `Structure` with positions, labels and
+        weights in the aligned order, or an `Atoms` copy with every per-atom array reordered
+        and info, cell and pbc kept. The input is not modified.
+        """
+        def move(points):
+            return _transform(
+                self.rotation, self.translation, np.bool_(self.inverted), self.permutation,
+                points, self.cell,
+            )
+        return _apply_one(move, x, self.permutation)
+
+    def inverse(self) -> Alignment:
+        """The alignment of the reference onto the target that undoes this one.
+
+        Rotation is transposed, inversion kept, `translation = -s R^T t` (wrapped to
+        [-L/2, L/2) when periodic) and the permutation inverted; the metrics are those of the
+        original.
+        """
+        _check_permutation(self.permutation)
+        r, t = self.rotation, self.translation
+        s = -1.0 if self.inverted else 1.0
+        translation = -s * (r[0] * t[0] + r[1] * t[1] + r[2] * t[2])
+        if self.cell is not None:
+            f = translation / np.diagonal(self.cell)
+            f = f - np.floor(f + 0.5)
+            f = np.where(f >= 0.5, f - 1.0, f)
+            translation = f * np.diagonal(self.cell)
+        inverse = np.empty_like(self.permutation)
+        inverse[self.permutation] = np.arange(self.permutation.size, dtype=np.uint32)
+        return Alignment(
+            self.distance, self.rmsd, self.max_deviation, r.T, translation, self.inverted,
+            inverse, self.source, self.source_rank, self.lower_bound, self.certified,
+            self.method, self.cell,
+        )
+
+    def __repr__(self):
+        return f"Alignment(distance={self.distance:.6g}, inverted={self.inverted}, method={self.method!r})"
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Alignments:
+    """Results of aligning many targets, one array per field with leading shape `shape`.
+
+    `shape` is `(B,)` for `align_many` and `(A, B)` (references by targets) for `pairwise`.
+    `source` holds uint8 codes into `SOURCES`; `method` an array of class names;
+    `lower_bound` is NaN where no bound is proven. `rotation`, `translation`, `permutation` (uint32),
+    and `source_rank` are None for distances-only runs, which hold `distance`, `rmsd`,
+    `max_deviation`, `source` and the certificate only; a full result costs about
+    `(12 * 8 + 4 * n_atoms)` bytes per pair on top. Indexing with integers returns an
+    `Alignment` (a row of a 2-D result is an `Alignments`), iteration runs over the first axis.
+    """
+
+    distance: np.ndarray
+    rmsd: np.ndarray
+    max_deviation: np.ndarray
+    inverted: np.ndarray | None
+    source: np.ndarray
+    lower_bound: np.ndarray
+    certified: np.ndarray
+    method: np.ndarray | None = None
+    rotation: np.ndarray | None = None
+    translation: np.ndarray | None = None
+    permutation: np.ndarray | None = None
+    source_rank: np.ndarray | None = None
+    cell: np.ndarray | None = None
+
+    def __post_init__(self):
+        distance = _array(self.distance, "distance", np.float64)
+        shape = distance.shape
+        if not 1 <= len(shape) <= 2:
+            raise Error(f"results must have 1 or 2 leading dimensions, got shape {shape}")
+        vals = {"distance": distance}
+        for name, dtype in (("rmsd", np.float64), ("max_deviation", np.float64),
+                            ("source", np.uint8), ("lower_bound", np.float64),
+                            ("certified", bool)):
+            vals[name] = _array(getattr(self, name), name, dtype, shape)
+        if self.source.size and vals["source"].max() >= len(SOURCES):
+            raise Error("source contains a code outside SOURCES")
+        if self.method is not None:
+            vals["method"] = _array(self.method, "method", str, shape)
+        full = self.rotation is not None
+        if full != (self.translation is not None) or full != (self.permutation is not None) \
+                or full != (self.inverted is not None):
+            raise Error("rotation, translation, inverted and permutation come together")
+        if full:
+            vals["rotation"] = _array(self.rotation, "rotation", np.float64, shape + (3, 3))
+            vals["translation"] = _array(self.translation, "translation", np.float64, shape + (3,))
+            vals["inverted"] = _array(self.inverted, "inverted", bool, shape)
+            permutation = _indices(self.permutation, "permutation")
+            if permutation.shape[:-1] != shape:
+                raise Error(f"permutation must have shape {shape} + (n,), got {permutation.shape}")
+            vals["permutation"] = permutation
+        if self.source_rank is not None:
+            vals["source_rank"] = _array(self.source_rank, "source_rank", np.int32, shape)
+        if self.cell is not None:
+            vals["cell"] = _readonly(_cell_array(self.cell))
+        _put(self, **vals)
+
+    @property
+    def shape(self) -> tuple:
+        return self.distance.shape
+
+    @property
+    def periodic(self) -> bool:
+        return self.cell is not None
+
+    @property
+    def fallbacks(self) -> int:
+        """Number of pairs whose winning start was a fallback."""
+        return int(np.count_nonzero(self.source == FALLBACK))
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
+    def __getitem__(self, index):
+        keys = index if isinstance(index, tuple) else (index,)
+        if any(k is Ellipsis or k is None for k in keys):
+            raise Error("only integer, slice and array indices are supported")
+        try:
+            probe = np.empty(self.shape, dtype=bool)[index]
+        except IndexError as e:
+            raise IndexError(str(e)) from None
+        if probe.ndim == 0:
+            if self.rotation is None:
+                raise Error("indexing a single result needs a full result, not distances_only")
+            pick = lambda a: a[index]
+            return Alignment(
+                pick(self.distance), pick(self.rmsd), pick(self.max_deviation),
+                pick(self.rotation), pick(self.translation), pick(self.inverted),
+                pick(self.permutation), SOURCES[pick(self.source)],
+                -1 if self.source_rank is None else pick(self.source_rank),
+                None if np.isnan(pick(self.lower_bound)) else pick(self.lower_bound),
+                pick(self.certified), "" if self.method is None else pick(self.method),
+                self.cell,
+            )
+        values = {
+            f.name: None if getattr(self, f.name) is None or f.name == "cell"
+            else getattr(self, f.name)[index]
+            for f in fields(self)
+        }
+        values["cell"] = self.cell
+        return Alignments(**values)
+
+    def apply(self, targets):
+        """Moves each target with its alignment, as `Alignment.apply`.
+
+        `targets` is an (m, n, 3) array (gives an array of shape `shape + (n, 3)`) or a sequence of
+        structure inputs, one per column (gives nested lists of the kind given: `Structure` or
+        `Atoms`). For a `(A, B)` result `targets` has `B` entries and entry `b` is moved by every
+        alignment of column `b`.
+        """
+        if self.rotation is None:
+            raise Error("apply needs a full result, not distances_only")
+        n_targets = self.shape[-1]
+        n_atoms = self.permutation.shape[-1]
+        kinds = not isinstance(targets, np.ndarray) and any(
+            isinstance(t, Structure) or _is_atoms(t) for t in targets
+        )
+        if not kinds:
+            try:
+                stack = np.asarray(targets, dtype=np.float64)
+            except (TypeError, ValueError) as e:
+                raise Error(f"targets must be an (m, n, 3) array or a sequence of structures: {e}") from None
+            if stack.shape != (n_targets, n_atoms, 3):
+                raise Error(
+                    f"targets must have shape ({n_targets}, {n_atoms}, 3), got {stack.shape}"
+                )
+            if not np.isfinite(stack).all():
+                raise Error("targets contain NaN or infinity")
+            return _transform(
+                self.rotation, self.translation, self.inverted, self.permutation,
+                stack if len(self.shape) == 1 else stack[None], self.cell,
+            )
+        targets = list(targets)
+        if len(targets) != n_targets:
+            raise Error(f"targets has {len(targets)} entries, expected {n_targets}")
+        if len(self.shape) == 1:
+            return [self[b].apply(t) for b, t in enumerate(targets)]
+        return [[self[a, b].apply(t) for b, t in enumerate(targets)] for a in range(self.shape[0])]
+
+    def __repr__(self):
+        return f"Alignments(shape={self.shape})"
+
+
+def _side(periodic):
+    if periodic not in (None, "a", "b"):
+        raise Error(f"periodic must be None, 'a' or 'b', got {periodic!r}")
+    return periodic
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MotifMatch:
+    """Result of matching a smaller structure (the motif) inside a larger one.
+
+    The motif is the reference and the larger structure is moved onto it; `swapped` is true when
+    the first argument was the larger one. With `target_u` the target positions unwrapped by
+    `images` (the raw positions for a cluster), `aligned[i] = s * target_u[permutation[i]] @
+    rotation.T + translation`, `s = -1` if `inverted`. `permutation` holds, for every motif atom, its
+    match in the larger structure; `unmatched` lists the other atoms of the larger structure.
+    `images` is None for a cluster, else an integer (n_motif, 3) array. `periodic` names the
+    argument whose cell was used (`'a'`, `'b'` or None); the motif's own cell is never used.
+    The metrics are over the matched atoms.
+    """
+
+    distance: float
+    rmsd: float
+    max_deviation: float
+    rotation: np.ndarray
+    translation: np.ndarray
+    matched_centroid: np.ndarray
+    inverted: bool
+    permutation: np.ndarray
+    unmatched: np.ndarray
+    images: np.ndarray | None
+    swapped: bool
+    periodic: str | None = None
+    source: str = "direct"
+    source_rank: int = -1
+
+    def __post_init__(self):
+        _put(
+            self,
+            distance=float(self.distance),
+            rmsd=float(self.rmsd),
+            max_deviation=float(self.max_deviation),
+            rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
+            translation=_array(self.translation, "translation", np.float64, (3,)),
+            matched_centroid=_array(self.matched_centroid, "matched_centroid", np.float64, (3,)),
+            inverted=bool(self.inverted),
+            permutation=_indices(self.permutation, "permutation"),
+            unmatched=_indices(self.unmatched, "unmatched"),
+            images=None if self.images is None else _array(self.images, "images", np.int32, trailing=(3,)),
+            swapped=bool(self.swapped),
+            periodic=_side(self.periodic),
+            source=_source(self.source),
+            source_rank=int(self.source_rank),
+        )
+
+    def apply(self, x):
+        """Moves every atom of the larger structure; not defined for periodic matches."""
+        if self.images is not None:
+            raise Error("apply is not defined for a periodic match, use matched_positions")
+        return _apply_one(
+            lambda p: self._move(p), x, np.arange(len(as_structure(x, "target").positions)),
+        )
+
+    def _move(self, points):
+        sign = -1.0 if self.inverted else 1.0
+        return sign * (points @ self.rotation.T) + self.translation
+
+    def matched_positions(self, structure) -> np.ndarray:
+        """The aligned matched atoms in motif order, unwrapped by `images` when periodic.
+
+        A periodic match needs a `structure` that carries its cell.
+        """
+        structure = as_structure(structure)
+        if len(self.permutation) and self.permutation.max() >= len(structure):
+            raise Error(
+                f"structure has {len(structure)} atoms but the match uses index "
+                f"{self.permutation.max()}"
+            )
+        picked = structure.positions[self.permutation]
+        if self.images is not None:
+            if structure.cell is None:
+                raise Error("a periodic match needs a structure with a cell to unwrap its atoms")
+            picked = picked + self.images @ structure.cell
+        return self._move(picked)
+
+    def __repr__(self):
+        return (f"MotifMatch(n_matched={len(self.permutation)}, rmsd={self.rmsd:.6g}, "
+                f"inverted={self.inverted}, source={self.source!r})")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CommonMatch:
+    """Largest common part of two structures A and B.
+
+    Matched atoms are `pairs_a[k]` and `pairs_b[k]`; B is moved onto A with `s * b @ rotation.T +
+    translation` (`s = -1` if `inverted`), the atoms of the periodic side unwrapped by `images`.
+    `periodic` names that side (`'a'`, `'b'` or None). `tolerance` is the match tolerance;
+    `distance`, `rmsd` and `max_deviation` are over the matched pairs. `upper_bound` is a proven bound on
+    the size of the common part and `certified` says the match reaches it; `exact_completed` and
+    `search_complete` report whether the exact and frames searches ran to the end.
+    """
+
+    distance: float
+    rmsd: float
+    max_deviation: float
+    rotation: np.ndarray
+    translation: np.ndarray
+    matched_centroid: np.ndarray
+    inverted: bool
+    pairs_a: np.ndarray
+    pairs_b: np.ndarray
+    unmatched_a: np.ndarray
+    unmatched_b: np.ndarray
+    images: np.ndarray | None
+    periodic: str | None
+    tolerance: float
+    source: str = "direct"
+    source_rank: int = -1
+    upper_bound: int | None = None
+    exact_completed: bool = False
+    search_complete: bool = True
+
+    def __post_init__(self):
+        _put(
+            self,
+            distance=float(self.distance),
+            rmsd=float(self.rmsd),
+            max_deviation=float(self.max_deviation),
+            rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
+            translation=_array(self.translation, "translation", np.float64, (3,)),
+            matched_centroid=_array(self.matched_centroid, "matched_centroid", np.float64, (3,)),
+            inverted=bool(self.inverted),
+            pairs_a=_indices(self.pairs_a, "pairs_a"),
+            pairs_b=_indices(self.pairs_b, "pairs_b"),
+            unmatched_a=_indices(self.unmatched_a, "unmatched_a"),
+            unmatched_b=_indices(self.unmatched_b, "unmatched_b"),
+            images=None if self.images is None else _array(self.images, "images", np.int32, trailing=(3,)),
+            periodic=_side(self.periodic),
+            tolerance=float(self.tolerance),
+            source=_source(self.source),
+            source_rank=int(self.source_rank),
+            upper_bound=None if self.upper_bound is None else int(self.upper_bound),
+            exact_completed=bool(self.exact_completed),
+            search_complete=bool(self.search_complete),
+        )
+        if len(self.pairs_a) != len(self.pairs_b):
+            raise Error("pairs_a and pairs_b must have the same length")
+
+    @property
+    def n_matched(self) -> int:
+        return len(self.pairs_a)
+
+    @property
+    def certified(self) -> bool:
+        return self.upper_bound is not None and self.upper_bound == len(self.pairs_a)
+
+    def apply(self, b):
+        """Moves every atom of B; not defined when B is the periodic structure."""
+        if self.periodic == "b":
+            raise Error("apply is not defined when b is the periodic structure, unwrap its atoms with images")
+        sign = -1.0 if self.inverted else 1.0
+        return _apply_one(
+            lambda p: sign * (p @ self.rotation.T) + self.translation, b,
+            np.arange(len(as_structure(b, "b").positions)),
+        )
+
+    def __repr__(self):
+        return (f"CommonMatch(n_matched={self.n_matched}, rmsd={self.rmsd:.6g}, "
+                f"inverted={self.inverted}, source={self.source!r})")
