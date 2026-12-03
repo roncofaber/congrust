@@ -1,12 +1,12 @@
+import copy
 import dataclasses
+import pickle
 
 import numpy as np
 import pytest
 
 import congrust
 from conftest import random_rotation
-
-ase = pytest.importorskip("ase")
 
 
 def make(rng, inverted=False, cell=None, n=6, rotation=None):
@@ -98,6 +98,7 @@ def test_apply_keeps_structure_kind_and_reorders_labels(rng):
 
 
 def test_apply_on_atoms_returns_a_reordered_copy(rng):
+    ase = pytest.importorskip("ase")
     alignment, reference, target = make(rng, cell=np.diag([9.0, 9.0, 9.0]))
     atoms = ase.Atoms(
         "C2N2O2", positions=target, cell=[9.0, 9.0, 9.0], pbc=True, info={"tag": "kept"},
@@ -207,3 +208,54 @@ def test_match_types_are_frozen_and_apply(rng):
     np.testing.assert_allclose(common.apply(points), -points @ rotation.T, atol=1e-12)
     with pytest.raises(ValueError):
         common.pairs_a[0] = 1
+
+
+def test_apply_on_atoms_ignores_constraints_and_partial_pbc():
+    ase = pytest.importorskip("ase")
+    from ase.constraints import FixAtoms
+
+    atoms = ase.Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], pbc=[True, False, True],
+                      cell=[3.0, 3.0, 3.0])
+    atoms.set_constraint(FixAtoms([0]))
+    shift = congrust.Alignment(0.0, 0.0, 0.0, np.eye(3), [5.0, 0.0, 0.0], False, [0, 1])
+    moved = shift.apply(atoms)
+    np.testing.assert_allclose(moved.positions, [[5, 0, 0], [6, 0, 0]])
+    assert len(moved.constraints) == 1
+
+
+def test_periodic_apply_rejects_a_different_cell(rng):
+    alignment, _, target = make(rng, cell=np.diag([5.0, 5.0, 5.0]))
+    with pytest.raises(congrust.Error, match="cell"):
+        alignment.apply(congrust.Structure(target, cell=[6.0, 5.0, 5.0]))
+    alignment.apply(congrust.Structure(target, cell=[5.0, 5.0, 5.0]))
+
+
+def test_alignments_validates_source_and_targets():
+    shape = (2,)
+    args = (np.zeros(shape), np.zeros(shape), np.zeros(shape), None)
+    tail = (np.full(shape, np.nan), np.zeros(shape, bool))
+    for source in ([1, 1], [300, 1], [-1, 1], [10, 1]):
+        try:
+            congrust.Alignments(*args, source, *tail)
+        except congrust.Error:
+            continue
+        assert source == [1, 1]
+    batch, _ = make_batch(np.random.default_rng(1), (2,))
+    with pytest.raises(congrust.Error):
+        batch.apply(5)
+
+
+def test_pickle_and_deepcopy_round_trip(rng):
+    batch, _ = make_batch(rng, (2,))
+    alignment, _, _ = make(rng, cell=np.diag([5.0, 5.0, 5.0]))
+    structure = congrust.Structure(np.zeros((2, 3)), ["a", "b"], [1.0, 2.0], [3.0, 3.0, 3.0])
+    for obj in (structure, alignment, batch):
+        for clone in (pickle.loads(pickle.dumps(obj)), copy.deepcopy(obj)):
+            assert type(clone) is type(obj)
+            for f in dataclasses.fields(obj):
+                a, b = getattr(obj, f.name), getattr(clone, f.name)
+                if isinstance(a, np.ndarray):
+                    np.testing.assert_array_equal(a, b)
+                    assert not b.flags.writeable and b.dtype == a.dtype
+                else:
+                    assert a == b or (a != a and b != b)

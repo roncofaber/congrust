@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 
@@ -81,8 +81,17 @@ def _weight_array(weights, n):
     return a
 
 
+class _Reducible:
+    """Pickles and copies through the constructor so that arrays come back read-only."""
+
+    __slots__ = ()
+
+    def __reduce__(self):
+        return (type(self), tuple(getattr(self, f.name) for f in fields(self)))
+
+
 @dataclass(frozen=True, slots=True, eq=False)
-class Structure:
+class Structure(_Reducible):
     """Atomic positions with optional per-atom labels, weights and an orthorhombic cell.
 
     `positions` is an (n, 3) array in the unit of the caller. `labels` is a length-n sequence of

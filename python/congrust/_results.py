@@ -7,7 +7,7 @@ from dataclasses import dataclass, fields
 import numpy as np
 
 from ._errors import Error
-from ._structure import Structure, _cell_array, _is_atoms, _readonly, as_structure
+from ._structure import Structure, _cell_array, _is_atoms, _readonly, _Reducible, as_structure
 
 __all__ = ["Alignment", "Alignments", "CommonMatch", "MotifMatch", "SOURCES"]
 
@@ -92,16 +92,15 @@ def _apply_one(transform, x, permutation):
             x.cell,
         )
     if _is_atoms(x):
-        structure = as_structure(x)
-        moved = transform(structure.positions)
+        moved = transform(np.asarray(x.get_positions(), dtype=np.float64))
         out = x[permutation.astype(np.intp)]
-        out.set_positions(moved)
+        out.set_positions(moved, apply_constraint=False)
         return out
     return transform(as_structure(x, "target").positions)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class Alignment:
+class Alignment(_Reducible):
     """Result of aligning one target onto one reference.
 
     `aligned = s * target[permutation] @ rotation.T + translation`, with `s = -1` if `inverted`;
@@ -164,6 +163,15 @@ class Alignment:
                 self.rotation, self.translation, np.bool_(self.inverted), self.permutation,
                 points, self.cell,
             )
+        if self.cell is not None:
+            if isinstance(x, Structure):
+                other = x.cell
+            elif _is_atoms(x) and np.asarray(x.get_pbc()).all():
+                other = np.asarray(x.get_cell()[:], dtype=np.float64)
+            else:
+                other = None
+            if other is not None and not np.allclose(other, self.cell):
+                raise Error("the target's cell differs from the cell of this periodic alignment")
         return _apply_one(move, x, self.permutation)
 
     def inverse(self) -> Alignment:
@@ -195,7 +203,7 @@ class Alignment:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class Alignments:
+class Alignments(_Reducible):
     """Results of aligning many targets, one array per field with leading shape `shape`.
 
     `shape` is `(B,)` for `align_many` and `(A, B)` (references by targets) for `pairwise`.
@@ -227,12 +235,15 @@ class Alignments:
         if not 1 <= len(shape) <= 2:
             raise Error(f"results must have 1 or 2 leading dimensions, got shape {shape}")
         vals = {"distance": distance}
+        raw_source = np.asarray(self.source)
+        if raw_source.dtype.kind not in "iu" or (
+            raw_source.size and (raw_source.min() < 0 or raw_source.max() >= len(SOURCES))
+        ):
+            raise Error(f"source must hold integer codes 0 to {len(SOURCES) - 1}")
         for name, dtype in (("rmsd", np.float64), ("max_deviation", np.float64),
-                            ("source", np.uint8), ("lower_bound", np.float64),
-                            ("certified", bool)):
+                            ("lower_bound", np.float64), ("certified", bool)):
             vals[name] = _array(getattr(self, name), name, dtype, shape)
-        if self.source.size and vals["source"].max() >= len(SOURCES):
-            raise Error("source contains a code outside SOURCES")
+        vals["source"] = _array(raw_source, "source", np.uint8, shape)
         if self.method is not None:
             vals["method"] = _array(self.method, "method", str, shape)
         full = self.rotation is not None
@@ -314,9 +325,12 @@ class Alignments:
             raise Error("apply needs a full result, not distances_only")
         n_targets = self.shape[-1]
         n_atoms = self.permutation.shape[-1]
-        kinds = not isinstance(targets, np.ndarray) and any(
-            isinstance(t, Structure) or _is_atoms(t) for t in targets
-        )
+        try:
+            kinds = not isinstance(targets, np.ndarray) and any(
+                isinstance(t, Structure) or _is_atoms(t) for t in targets
+            )
+        except TypeError:
+            raise Error("targets must be an (m, n, 3) array or a sequence of structures") from None
         if not kinds:
             try:
                 stack = np.asarray(targets, dtype=np.float64)
@@ -350,7 +364,7 @@ def _side(periodic):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class MotifMatch:
+class MotifMatch(_Reducible):
     """Result of matching a smaller structure (the motif) inside a larger one.
 
     The motif is the reference and the larger structure is moved onto it; `swapped` is true when
@@ -433,7 +447,7 @@ class MotifMatch:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class CommonMatch:
+class CommonMatch(_Reducible):
     """Largest common part of two structures A and B.
 
     Matched atoms are `pairs_a[k]` and `pairs_b[k]`; B is moved onto A with `s * b @ rotation.T +
