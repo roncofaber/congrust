@@ -46,7 +46,7 @@ pub(crate) trait GroupAligner: Sync {
         alignment.named(self.producer())
     }
 
-    /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `all_pairs` aligns each pair once only for symmetric methods and takes the better direction otherwise.
+    /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `pairwise` aligns each pair once only for symmetric methods and takes the better direction otherwise.
     fn symmetric(&self) -> bool {
         true
     }

@@ -237,9 +237,7 @@ fn run_align<'py, A: Aligner>(
 ) -> PyResult<Arrays<'py>> {
     let (reference, target) = (
         structure(reference).map_err(core_error)?,
-        structure(target)
-            .map_err(|e| in_structure(0, e))
-            .map_err(core_error)?,
+        structure(target).map_err(core_error)?,
     );
     let result = py
         .detach(|| method.align(&reference, &target))

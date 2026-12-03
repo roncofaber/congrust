@@ -18,10 +18,11 @@ pub use motif::MotifSearch;
 pub use periodic::{PeriodicAlign, PeriodicMethod};
 pub use spherical::SphericalAlign;
 
-#[cfg(test)]
-pub(crate) use best_of::{AnyKernel, BestOfKernel};
 pub(crate) use branch_bound::{BranchBoundKernel, BranchBoundPrepared, BranchBoundWorkspace};
 pub(crate) use frame::{FrameKernel, FramePrepared, FrameWorkspace};
 pub(crate) use iterative::{IterativeKernel, IterativePrepared};
 pub(crate) use periodic::{PeriodicKernel, PeriodicPrepared, PeriodicWorkspace};
 pub(crate) use spherical::{SphericalKernel, SphericalPrepared, SphericalWorkspace};
+
+#[cfg(test)]
+pub(crate) use best_of::{AnyKernel, BestOfKernel};

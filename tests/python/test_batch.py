@@ -154,7 +154,13 @@ def test_batch_inputs_agree(structures):
         congrust.Structure(references[0]), [congrust.Structure(t) for t in targets]
     )
     from_lists = aligner.align_many(references[0].tolist(), [t.tolist() for t in targets])
-    for other in (from_structures, from_lists):
+    others = [from_structures, from_lists]
+    ase = pytest.importorskip("ase")
+    from_atoms = aligner.align_many(
+        ase.Atoms(positions=references[0]), [ase.Atoms(positions=t) for t in targets]
+    )
+    others.append(from_atoms)
+    for other in others:
         np.testing.assert_array_equal(from_array.distance, other.distance)
         np.testing.assert_array_equal(from_array.permutation, other.permutation)
         np.testing.assert_array_equal(from_array.rotation, other.rotation)

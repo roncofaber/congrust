@@ -175,7 +175,8 @@ def test_periodic_and_motif_defaults_never_invert(rng):
     mirrored = np.mod(-reference, cell)
     a = congrust.Structure(reference, cell=cell)
     b = congrust.Structure(mirrored, cell=cell)
-    assert congrust.PeriodicAlign().align(a, b).inverted is False
+    assert congrust.PeriodicAlign().invert is False
+    assert congrust.PeriodicAlign(symmetries=True).align(a, b).inverted is False
     motif = random_cluster(rng, 5)
     target = np.concatenate([-motif, random_cluster(rng, 4) + 20.0])
     assert congrust.MotifSearch().align(motif, target).inverted is False
@@ -190,6 +191,9 @@ def test_top_level_default_method(rng):
     batch = congrust.align_many(reference, [target, target])
     assert batch.distance.shape == (2,) and (batch.distance < 1e-8).all()
     assert congrust.pairwise([reference, target]).distance.shape == (2, 2)
+    stack = np.stack([reference, target])
+    assert congrust.pairwise(stack, stack).distance.shape == (2, 2)
+    assert congrust.pairwise([reference], stack).distance.shape == (1, 2)
     assert congrust.align(reference, target, method=congrust.IterativeAlign()).method == "IterativeAlign"
     cell = [9.0, 9.0, 9.0]
     positions = rng.uniform(0.0, 9.0, size=(10, 3))

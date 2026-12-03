@@ -93,9 +93,11 @@ def _pack_many(items, name):
         raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array") from None
     if items and not any(isinstance(i, Structure) or _is_atoms(i) for i in items):
         try:
-            return _stack(np.asarray(items, dtype=np.float64), name)
+            stacked = np.asarray(items, dtype=np.float64)
         except (TypeError, ValueError):
-            pass
+            stacked = None
+        if stacked is not None:
+            return _stack(stacked, name)
     return [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
 
 
@@ -789,7 +791,7 @@ def pairwise(structures, others=None, method=None, threads=None,
     if others is not None and not isinstance(others, np.ndarray):
         others = list(others)
     periodic = any(
-        _has_cell(x) for group in (structures, others or ())
+        _has_cell(x) for group in (structures, () if others is None else others)
         if not isinstance(group, np.ndarray) for x in group
     )
     return _resolve(method, periodic).pairwise(structures, others, threads, distances_only)
