@@ -162,6 +162,7 @@ fn labels_of(groups: &Groups) -> Vec<u32> {
     labels
 }
 
+/// Index groups that are not in first-appearance order with ascending members cannot be expressed as labels without reordering the partition, which changes the summation order of the kernels; those run on the caller's groups directly.
 fn run_align<'py, A: GroupAligner + Recompose>(
     py: Python<'py>,
     method: &A,
@@ -172,8 +173,12 @@ fn run_align<'py, A: GroupAligner + Recompose>(
     let labels = labels_of(method.groups());
     let cell = method.periodic_cell().cloned();
     let aligner = Labelled::from_kernel(method.clone());
+    let in_label_order = Groups::from_labels(&labels) == *method.groups();
     let result = py
         .detach(|| {
+            if !in_label_order {
+                return method.align(reference, target);
+            }
             let mut a = Structure::new(reference).with_labels(&labels)?;
             let mut b = Structure::new(target).with_labels(&labels)?;
             if let Some(cell) = cell {

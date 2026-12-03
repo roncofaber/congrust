@@ -22,12 +22,10 @@ const MAX_FRACTIONAL: f64 = 1e9;
 pub type PeriodicAlign = Labelled<PeriodicKernel>;
 
 impl PeriodicAlign {
-    pub fn new() -> Self {
-        let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-            .expect("the unit cell is valid");
-        let template = PeriodicKernel::new(cell, Groups::single(1))
-            .expect("one atom in the unit cell is valid");
-        Labelled::from_kernel(template)
+    pub fn new() -> Result<Self> {
+        let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])?;
+        let template = PeriodicKernel::new(cell, Groups::single(1))?;
+        Ok(Labelled::from_kernel(template))
     }
 
     /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
@@ -39,12 +37,6 @@ impl PeriodicAlign {
             kernel.scale = scale;
             kernel
         }))
-    }
-}
-
-impl Default for PeriodicAlign {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

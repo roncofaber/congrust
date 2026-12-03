@@ -255,8 +255,12 @@ impl<'a> Canonical<'a> {
                     Some(
                         r.ids
                             .iter()
-                            .map(|&id| queues[id as usize].pop_front().unwrap_or(0))
-                            .collect(),
+                            .map(|&id| {
+                                queues[id as usize].pop_front().ok_or_else(|| {
+                                    Error::InvalidGroups("label counts are inconsistent".into())
+                                })
+                            })
+                            .collect::<Result<Vec<u32>>>()?,
                     )
                 };
                 (r.ids.clone(), order)

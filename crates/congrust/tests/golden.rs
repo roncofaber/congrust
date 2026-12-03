@@ -408,7 +408,7 @@ fn index_groups_equivalent() {
         .with_labels(&names)
         .unwrap()
         .with_cell(cell.clone());
-    let new = PeriodicAlign::new().align(&a, &b).unwrap();
+    let new = PeriodicAlign::new().unwrap().align(&a, &b).unwrap();
     let old = PeriodicKernel::new(cell, index_groups(&labels))
         .unwrap()
         .align(&reference, &target)
@@ -446,11 +446,16 @@ fn errors_name_the_problem_and_degenerate_inputs_return() {
     let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let other = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.5, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let with_cell = Structure::new(&points).with_cell(cell.clone());
-    assert!(message(PeriodicAlign::new().align(&plain, &plain)).contains("cell"));
+    assert!(message(PeriodicAlign::new().unwrap().align(&plain, &plain)).contains("cell"));
     assert!(message(aligner.align(&with_cell, &with_cell)).contains("cell"));
     let disagreeing = Structure::new(&points).with_cell(other);
-    assert!(message(PeriodicAlign::new().align(&with_cell, &disagreeing)).contains("disagree"));
-    assert!(message(PeriodicAlign::new().align(&with_cell, &plain)).contains("only one"));
+    assert!(message(
+        PeriodicAlign::new()
+            .unwrap()
+            .align(&with_cell, &disagreeing)
+    )
+    .contains("disagree"));
+    assert!(message(PeriodicAlign::new().unwrap().align(&with_cell, &plain)).contains("only one"));
 
     let weights = [1.0; 4];
     let weighted = Structure::new(&points).with_weights(&weights).unwrap();
@@ -458,22 +463,52 @@ fn errors_name_the_problem_and_degenerate_inputs_return() {
     let best = BestOf::new(vec![FrameAlign::new().into()]).unwrap();
     assert!(message(best.align(&plain, &weighted)).contains("weights are not supported yet"));
 
-    let spherical = SphericalAlign::new(1.0, 8).unwrap();
     for n in [1usize, 2] {
         let few = &points[..n];
         let one = vec!["x"; n];
         let distinct: Vec<String> = (0..n).map(|i| i.to_string()).collect();
-        for aligner in [&aligner as &dyn Aligner, &spherical, &FrameAlign::new()] {
-            let _ = aligner.align(&labelled(few, &one), &labelled(few, &one));
-            let _ = aligner.align(
-                &Structure::new(few).with_labels(&distinct).unwrap(),
-                &Structure::new(few).with_labels(&distinct).unwrap(),
+        let layouts = [
+            (
+                one.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                Groups::single(n),
+            ),
+            (
+                distinct.clone(),
+                Groups::new((0..n as u32).map(|i| vec![i]).collect(), n).unwrap(),
+            ),
+        ];
+        for (labels, groups) in &layouts {
+            let (a, b) = (
+                Structure::new(few).with_labels(labels).unwrap(),
+                Structure::new(few).with_labels(labels).unwrap(),
             );
+            let cases = [
+                (
+                    IterativeAlign::new().align(&a, &b).unwrap(),
+                    IterativeKernel::new(groups.clone())
+                        .align(few, few)
+                        .unwrap(),
+                ),
+                (
+                    SphericalAlign::new(1.0, 8).unwrap().align(&a, &b).unwrap(),
+                    SphericalKernel::new(groups.clone(), 1.0, 8)
+                        .unwrap()
+                        .align(few, few)
+                        .unwrap(),
+                ),
+                (
+                    FrameAlign::new().align(&a, &b).unwrap(),
+                    FrameKernel::new(groups.clone()).align(few, few).unwrap(),
+                ),
+            ];
+            for (new, old) in &cases {
+                assert_eq!(new, old, "{n} atoms");
+                assert_eq!(
+                    new.translation().map(f64::to_bits),
+                    old.translation().map(f64::to_bits)
+                );
+            }
         }
-        let result = aligner
-            .align(&labelled(few, &one), &labelled(few, &one))
-            .unwrap();
-        assert!(result.distance() < 1e-12);
     }
 }
 

@@ -138,3 +138,26 @@ def test_out_of_range_coordinates_raise_value_error(rng):
     points = random_cluster(rng, 6) * 1e160
     with pytest.raises(ValueError, match="too large"):
         congrust.kabsch(points, points)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda g: congrust.IterativeAlign(groups=g),
+        lambda g: congrust.SphericalAlign(scale=1.0, lmax=8, groups=g),
+        lambda g: congrust.FrameAlign(groups=g),
+    ],
+)
+@pytest.mark.parametrize("n", [5, 20, 33])
+def test_align_keeps_the_callers_group_order(make, n, rng):
+    odd, even = list(range(1, n, 2)), list(range(0, n, 2))
+    for groups in ([odd, even], [even[::-1], odd]):
+        aligner = make(groups)
+        for _ in range(40):
+            reference, target = random_cluster(rng, n), random_cluster(rng, n)
+            single = aligner.align(reference, target)
+            row = aligner.one_to_many(reference, target[None])
+            assert single.distance == row.distance[0]
+            np.testing.assert_array_equal(single.rotation, row.rotation[0])
+            np.testing.assert_array_equal(single.translation, row.translation[0])
+            np.testing.assert_array_equal(single.permutation, row.permutation[0])
