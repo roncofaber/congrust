@@ -46,34 +46,6 @@ class Spherical:
         threads: int | None, distances_only: bool,
     ) -> _Batch: ...
 
-class Harmonic:
-    scale: float
-    lmax: int
-    points_per_sigma: int
-    invert: bool
-    n_peaks: int
-    n_refine_peaks: int
-    max_iter: int
-    strict: bool
-    groups: _Groups
-    def __init__(
-        self, scale: float, lmax: int, groups: _Groups, invert: bool, n_peaks: int,
-        n_refine_peaks: int, max_iter: int, strict: bool, points_per_sigma: int | None,
-    ) -> None: ...
-    def align(self, reference: NDArray[np.float64], target: NDArray[np.float64]) -> _Alignment: ...
-    def one_to_many(
-        self, reference: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def many_to_many(
-        self, references: NDArray[np.float64], targets: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-    def all_pairs(
-        self, structures: NDArray[np.float64], n_atoms: int,
-        threads: int | None, distances_only: bool,
-    ) -> _Batch: ...
-
 class Frame:
     k_ref: int
     cutoff_factor: float

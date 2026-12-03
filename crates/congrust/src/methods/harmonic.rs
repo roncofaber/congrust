@@ -14,7 +14,7 @@ const MAX_PROJECTION_BYTES: f64 = 1073741824.0;
 ///
 /// The overlap coefficients of a pair cost the same for any atom count; the refinement of the starts still grows with the atoms. In timings on random 28 to 1000 atom clusters it was comparable to `SphericalAlign` from about 60 atoms, slower below, and never reliably faster, so it offers no speed advantage. It keeps a projection per structure for the whole batch: `groups * nodes * (lmax + 1)^2` complex numbers, where `nodes` is `points_per_sigma` times the structure radius over `scale` (plus seven). Structures whose projection would exceed 1 GiB are rejected.
 #[derive(Debug, Clone)]
-pub struct HarmonicAlign {
+pub(crate) struct HarmonicAlign {
     groups: Groups,
     settings: SearchSettings,
     points_per_sigma: usize,
@@ -121,7 +121,7 @@ impl HarmonicAlign {
 }
 
 #[derive(Debug, Clone)]
-pub struct HarmonicPrepared {
+pub(crate) struct HarmonicPrepared {
     centred: Vec<Point>,
     centroid: Point,
     groups: Groups,
@@ -129,7 +129,7 @@ pub struct HarmonicPrepared {
 }
 
 #[derive(Debug)]
-pub struct HarmonicWorkspace {
+pub(crate) struct HarmonicWorkspace {
     grid_size: usize,
     lmax: usize,
     search: SearchWorkspace,

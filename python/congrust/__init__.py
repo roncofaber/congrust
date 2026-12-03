@@ -18,7 +18,6 @@ __all__ = [
     "CommonAlignment",
     "CommonSearch",
     "FrameAlign",
-    "HarmonicAlign",
     "IterativeAlign",
     "MotifSearch",
     "PeriodicAlign",
@@ -487,55 +486,6 @@ class SphericalAlign(_Method):
     strict = property(lambda self: self._core.strict)
 
 
-class HarmonicAlign(_Method):
-    """`SphericalAlign` with the overlap coefficients computed from a radial projection of each structure.
-
-    At the default `points_per_sigma` the overlap coefficients agree with `SphericalAlign`'s
-    to 1e-8 relative and distances to about 1e-6; near-tied grid peaks may resolve
-    differently, and a smaller `points_per_sigma` (5 or fewer) breaks that accuracy. The
-    coefficients of a pair cost the same for any atom count, but the refinement of the
-    starts still grows with the atoms. In timings on random 28 to 1000 atom clusters it was
-    comparable to `SphericalAlign` from about 60 atoms, slower below, and never reliably
-    faster, so it offers no speed advantage. Each structure is projected once and the
-    projection is reused across a batch, which costs `n_groups * nodes * (lmax + 1)**2`
-    complex numbers (16 bytes each) per structure, where `nodes` is `points_per_sigma` times
-    (structure radius / `scale` + 7). A batch keeps every structure's projection, so the total
-    memory is the per-structure cost times the number of structures. A structure whose
-    projection would exceed 1 GiB (a far outlier with a small `scale`) raises `ValueError`.
-
-    `points_per_sigma` (1 to 64) is the number of radial quadrature points per `scale`; the
-    default, `None`, takes the library default, and the attribute reports the value used.
-    All other settings are as in `SphericalAlign`. Settings are fixed at construction.
-    """
-
-    def __init__(self, scale: float = 0.8, lmax: int = 10,
-                 groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, n_peaks: int = 10, n_refine_peaks: int = 1,
-                 points_per_sigma: int | None = None, max_iter: int = 50, strict: bool = False):
-        self._core = _core.Harmonic(
-            _real(scale, "scale"), _count(lmax, "lmax", 0), _groups(groups), bool(invert),
-            _count(n_peaks, "n_peaks", 1), _count(n_refine_peaks, "n_refine_peaks", 0),
-            _count(max_iter, "max_iter", 1), bool(strict),
-            None if points_per_sigma is None else _count(points_per_sigma, "points_per_sigma", 1),
-        )
-
-    def __reduce__(self):
-        return (HarmonicAlign, (
-            self.scale, self.lmax, self.groups, self.invert, self.n_peaks,
-            self.n_refine_peaks, self.points_per_sigma, self.max_iter, self.strict,
-        ))
-
-    scale = property(lambda self: self._core.scale)
-    lmax = property(lambda self: self._core.lmax)
-    groups = property(lambda self: self._core.groups)
-    invert = property(lambda self: self._core.invert)
-    n_peaks = property(lambda self: self._core.n_peaks)
-    n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
-    points_per_sigma = property(lambda self: self._core.points_per_sigma)
-    max_iter = property(lambda self: self._core.max_iter)
-    strict = property(lambda self: self._core.strict)
-
-
 class FrameAlign(_Method):
     """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
 
@@ -731,7 +681,7 @@ class BestOf(_Method):
     """Runs several methods and keeps the lowest distance for each pair.
 
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`,
-    `HarmonicAlign`, `FrameAlign`, `BranchBoundAlign` or `PeriodicAlign` objects. Periodic members
+    `FrameAlign`, `BranchBoundAlign` or `PeriodicAlign` objects. Periodic members
     must all share one cell and cannot be mixed with the others; results are then periodic and
     their `apply` uses that cell. Exact ties go to the earlier method. `source` is that of the
     winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
@@ -753,7 +703,7 @@ class BestOf(_Method):
     def __init__(
         self,
         methods: Sequence[
-            IterativeAlign | SphericalAlign | HarmonicAlign | FrameAlign | BranchBoundAlign
+            IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign
             | PeriodicAlign
         ],
     ):
@@ -768,12 +718,12 @@ class BestOf(_Method):
             if isinstance(m, IterativeAlign):
                 specs.append((m.groups, m.invert, m.max_iter))
             elif isinstance(
-                m, (SphericalAlign, HarmonicAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
+                m, (SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
             ):
                 specs.append(m._core)
             else:
                 raise ValueError(
-                    "methods must be IterativeAlign, SphericalAlign, HarmonicAlign, FrameAlign, "
+                    "methods must be IterativeAlign, SphericalAlign, FrameAlign, "
                     f"BranchBoundAlign or PeriodicAlign objects, got {type(m).__name__}"
                 )
         if not specs:
