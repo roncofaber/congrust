@@ -19,7 +19,7 @@ def test_recovers_rotated_inverted_permuted_copy(rng):
     reference = random_cluster(rng, N)
     q = rng.permutation(N)
     moved = (-(reference @ random_rotation(rng).T) + np.array([1.0, -2.0, 3.0]))[q]
-    result = make().align(reference, moved)
+    result = make(invert=True).align(reference, moved)
     assert result.distance < 1e-8
     assert result.inverted
     np.testing.assert_allclose(result.apply(moved), reference, atol=1e-8)

@@ -4,6 +4,7 @@ use crate::{Error, Point, Result, Source};
 
 /// One of the two structures of a common-part search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Side {
     A,
     B,
@@ -14,6 +15,7 @@ pub enum Side {
 /// With `a_u` and `b_u` the atoms of A and B, those of the periodic side (`periodic`) unwrapped by `images` as `unwrapped[pairs[k]] = original[pairs[k]] + images[k] @ lattice` and the other side unchanged, `aligned_b[k] = s * R @ b_u[pairs_b[k]] + translation` lies within `tolerance` of `a_u[pairs_a[k]]`, with `s = -1` when `inverted`. Only the periodic side needs unwrapping: the other side is a cluster.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CommonMatch {
     pub(crate) distance: f64,
     pub(crate) max_deviation: f64,

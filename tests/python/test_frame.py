@@ -25,7 +25,7 @@ def seeded_pairs(rng, count=20):
 
 def test_frame_aligns_mirrored_copy(rng):
     reference = random_cluster(rng, N)
-    result = congrust.FrameAlign().align(reference, moved_copy(rng, reference, mirror=True))
+    result = congrust.FrameAlign(invert=True).align(reference, moved_copy(rng, reference, mirror=True))
     assert result.distance < 1e-8
     assert result.inverted
     assert result.source == "frame"
@@ -34,7 +34,7 @@ def test_frame_aligns_mirrored_copy(rng):
 def test_frame_defaults_and_read_only_settings():
     method = congrust.FrameAlign()
     assert (method.k_ref, method.cutoff_factor, method.n_frames) == (4, 1.2, 8)
-    assert (method.invert, method.max_iter, method.strict, method.groups) == (True, 50, False, None)
+    assert (method.invert, method.max_iter, method.strict, method.groups) == (False, 50, False, None)
     with pytest.raises(AttributeError):
         method.n_frames = 3
 

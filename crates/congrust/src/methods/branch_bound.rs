@@ -332,6 +332,10 @@ impl GroupAligner for BranchBoundKernel {
     type Prepared = BranchBoundPrepared;
     type Workspace = BranchBoundWorkspace;
 
+    fn method_name(&self) -> &'static str {
+        "BranchBoundAlign"
+    }
+
     fn groups(&self) -> &Groups {
         &self.groups
     }
@@ -546,6 +550,7 @@ mod tests {
             let reference = random_cluster(&mut rng, 12);
             let target = scrambled_copy(&mut rng, &reference, s);
             let result = BranchBoundKernel::new(two_groups(12))
+                .with_invert(true)
                 .align(&reference, &target)
                 .unwrap();
             assert!(result.certified);
@@ -563,6 +568,7 @@ mod tests {
             let b = random_cluster(&mut rng, n);
             let groups = two_groups(n);
             let result = BranchBoundKernel::new(groups.clone())
+                .with_invert(true)
                 .with_rel_tol(2e-2)
                 .unwrap()
                 .align(&a, &b)

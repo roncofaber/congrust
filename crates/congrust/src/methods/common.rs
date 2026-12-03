@@ -81,7 +81,7 @@ impl CommonSearch {
         Ok(CommonSearch {
             tolerance,
             method: CommonMethod::Frames,
-            invert: true,
+            invert: false,
             k_ref: 4,
             n_frames: 16,
             max_pairs: 64,
@@ -1316,7 +1316,7 @@ mod tests {
     }
 
     fn search() -> CommonSearch {
-        CommonSearch::new(TOL).unwrap()
+        CommonSearch::new(TOL).unwrap().with_invert(true)
     }
 
     fn align(
@@ -1690,6 +1690,7 @@ mod tests {
                 unwrap_side(b_pts, &r.pairs_b, images, &cell)
             };
             let s = if r.inverted { -1.0 } else { 1.0 };
+            let mut worst = 0.0f64;
             for (k, (pa, pb)) in a_u.iter().zip(&b_u).enumerate() {
                 let d = *pb;
                 let moved: Point = std::array::from_fn(|c| {
@@ -1699,7 +1700,13 @@ mod tests {
                     dist(moved, *pa) <= TOL + 1e-8,
                     "big_first {big_first} pair {k}"
                 );
+                worst = worst.max(dist(moved, *pa));
             }
+            assert!(
+                (r.max_deviation() - worst).abs() < 1e-9,
+                "big_first {big_first}: {} vs {worst}",
+                r.max_deviation()
+            );
             if big_first {
                 let moved = r.apply(&small).unwrap();
                 for (k, (&i, &j)) in r.pairs_a.iter().zip(&r.pairs_b).enumerate() {

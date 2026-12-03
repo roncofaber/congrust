@@ -154,7 +154,7 @@ impl PeriodicKernel {
             method: PeriodicMethod::Fourier,
             scale: None,
             symmetries: false,
-            invert: true,
+            invert: false,
             n_peaks: 8,
             max_iter: 50,
             abs_tol: 1e-6,
@@ -705,6 +705,10 @@ impl GroupAligner for PeriodicKernel {
     type Prepared = PeriodicPrepared;
     type Workspace = PeriodicWorkspace;
 
+    fn method_name(&self) -> &'static str {
+        "PeriodicAlign"
+    }
+
     fn groups(&self) -> &Groups {
         &self.groups
     }
@@ -959,7 +963,9 @@ mod tests {
                 let reference = random_box(&mut rng, 64, l);
                 let perm = shuffled_within_groups(&mut rng, &groups);
                 let target = make_target(&cell, &reference, &op, [1.3, 2.1, -0.7], &perm);
-                let off = PeriodicKernel::new(cell.clone(), groups.clone()).unwrap();
+                let off = PeriodicKernel::new(cell.clone(), groups.clone())
+                    .unwrap()
+                    .with_invert(true);
                 let found_off = off.align(&reference, &target).unwrap();
                 assert!(found_off.distance > 1.0, "{}", found_off.distance);
                 let on = off.clone().with_symmetries(true);
@@ -1011,6 +1017,7 @@ mod tests {
         }
         let method = PeriodicKernel::new(cell, groups)
             .unwrap()
+            .with_invert(true)
             .with_symmetries(symmetric);
         (method, all)
     }

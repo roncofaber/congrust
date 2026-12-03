@@ -126,6 +126,8 @@ dependencies = [
  "rand_chacha",
  "rayon",
  "rustfft",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

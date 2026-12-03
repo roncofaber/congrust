@@ -47,7 +47,7 @@ def pair(rng, n_extra_a=3, n_extra_b=4, inverted=False):
 @pytest.mark.parametrize("inverted", [False, True])
 def test_planted_common_part(rng, method, inverted):
     a, b, sa, sb, expected_b = pair(rng, inverted=inverted)
-    search = congrust.CommonSearch(TOL, method=method)
+    search = congrust.CommonSearch(TOL, method=method, invert=True)
     result = search.align(a, b, sa, sb)
     assert result.n_matched == 5
     np.testing.assert_array_equal(result.pairs_a, np.arange(5))
@@ -191,7 +191,7 @@ def test_settings_pickle_and_read_only(rng):
         search.tolerance = 1.0
     defaults = congrust.CommonSearch(1.0)
     assert (defaults.method, defaults.invert, defaults.k_ref, defaults.n_frames) == (
-        "frames", True, 4, 16,
+        "frames", False, 4, 16,
     )
     assert (defaults.max_pairs, defaults.min_matched, defaults.max_iter) == (64, 3, 50)
     assert (defaults.max_nodes, defaults.max_expansions, defaults.strict) == (4000, 1_000_000, False)

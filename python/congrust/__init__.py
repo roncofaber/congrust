@@ -426,7 +426,7 @@ class IterativeAlign(_Method):
     """
 
     def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, max_iter: int = 50):
+                 invert: bool = False, max_iter: int = 50):
         self._groups = _groups(groups)
         self._invert = bool(invert)
         self._max_iter = _count(max_iter, "max_iter", 1)
@@ -468,7 +468,7 @@ class SphericalAlign(_Method):
 
     def __init__(self, scale: float = 0.8, lmax: int = 10,
                  groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
+                 invert: bool = False, n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Spherical(
             _real(scale, "scale"), _count(lmax, "lmax", 0), _groups(groups), bool(invert),
@@ -526,7 +526,7 @@ class FrameAlign(_Method):
     """
 
     def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
+                 invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2, n_frames: int = 8,
                  max_iter: int = 50, strict: bool = False):
         self._core = _core.Frame(
             _groups(groups), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
@@ -570,7 +570,7 @@ class BranchBoundAlign(_Method):
     """
 
     def __init__(self, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
-                 invert: bool = True, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
+                 invert: bool = False, abs_tol: float = 1e-6, rel_tol: float = 1e-2,
                  max_cubes: int = 200_000, seed: str = "spherical", max_iter: int = 50,
                  strict: bool = False):
         if not isinstance(seed, str):
@@ -637,7 +637,7 @@ class PeriodicAlign(_Method):
 
     def __init__(self, cell, groups: Sequence[Sequence[int] | np.ndarray] | None = None,
                  method: str = "fourier", scale: float | None = None, symmetries: bool = False,
-                 invert: bool = True, n_peaks: int = 8, max_iter: int = 50,
+                 invert: bool = False, n_peaks: int = 8, max_iter: int = 50,
                  abs_tol: float = 1e-6, rel_tol: float = 1e-2, max_cubes: int = 200_000,
                  strict: bool = False):
         lattice = _cell(cell)
@@ -956,7 +956,7 @@ class MotifSearch:
     while a call runs.
     """
 
-    def __init__(self, invert: bool = True, k_ref: int = 4, cutoff_factor: float = 1.2,
+    def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2,
                  n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Motif(
@@ -1203,7 +1203,7 @@ class CommonSearch:
     another thread while a call runs.
     """
 
-    def __init__(self, tolerance, method: str = "frames", invert: bool = True, k_ref: int = 4,
+    def __init__(self, tolerance, method: str = "frames", invert: bool = False, k_ref: int = 4,
                  n_frames: int = 16, max_pairs: int = 64, min_matched: int = 3,
                  max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 1_000_000,
                  strict: bool = False, max_work: int | float | None = None):

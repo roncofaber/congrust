@@ -204,6 +204,10 @@ impl GroupAligner for FailsOnSomeTargets {
         &self.groups
     }
 
+    fn method_name(&self) -> &'static str {
+        "IterativeAlign"
+    }
+
     fn prepare(&self, structure: &[Point]) -> congrust::Result<usize> {
         Ok(structure[0][0] as usize)
     }

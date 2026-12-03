@@ -82,6 +82,16 @@ impl AnyKernel {
         }
     }
 
+    fn name(&self) -> &'static str {
+        match self {
+            AnyKernel::Iterative(m) => m.method_name(),
+            AnyKernel::Spherical(m) => m.method_name(),
+            AnyKernel::Frame(m) => m.method_name(),
+            AnyKernel::BranchBound(m) => m.method_name(),
+            AnyKernel::Periodic(m) => m.method_name(),
+        }
+    }
+
     fn cell(&self) -> Option<&Cell> {
         match self {
             AnyKernel::Periodic(m) => Some(m.cell()),
@@ -119,13 +129,17 @@ impl AnyKernel {
         }
     }
 
+    fn named(&self, alignment: Alignment) -> Alignment {
+        alignment.named(self.name())
+    }
+
     fn align_prepared(
         &self,
         reference: &AnyPrepared,
         target: &AnyPrepared,
         ws: &mut AnyWorkspace,
     ) -> Result<Alignment> {
-        match (self, reference, target, ws) {
+        let found = match (self, reference, target, ws) {
             (
                 AnyKernel::Iterative(m),
                 AnyPrepared::Iterative(r),
@@ -159,17 +173,19 @@ impl AnyKernel {
             _ => Err(Error::InvalidParameter(
                 "prepared structure or workspace does not belong to this combinator".into(),
             )),
-        }
+        };
+        Ok(self.named(found?))
     }
 
     pub fn align(&self, reference: &[Point], target: &[Point]) -> Result<Alignment> {
-        match self {
+        let found = match self {
             AnyKernel::Iterative(m) => m.align(reference, target),
             AnyKernel::Spherical(m) => m.align(reference, target),
             AnyKernel::Frame(m) => m.align(reference, target),
             AnyKernel::BranchBound(m) => m.align(reference, target),
             AnyKernel::Periodic(m) => m.align(reference, target),
-        }
+        };
+        Ok(self.named(found?))
     }
 
     fn refit_weighted(
@@ -179,13 +195,14 @@ impl AnyKernel {
         weights: &[f64],
         found: Alignment,
     ) -> Result<Alignment> {
-        match self {
+        let refit = match self {
             AnyKernel::Iterative(m) => m.refit_weighted(reference, target, weights, found),
             AnyKernel::Spherical(m) => m.refit_weighted(reference, target, weights, found),
             AnyKernel::Frame(m) => m.refit_weighted(reference, target, weights, found),
             AnyKernel::BranchBound(m) => m.refit_weighted(reference, target, weights, found),
             AnyKernel::Periodic(m) => m.refit_weighted(reference, target, weights, found),
-        }
+        };
+        Ok(self.named(refit?))
     }
 
     fn weights_unsupported(&self) -> Option<&'static str> {
@@ -385,6 +402,15 @@ impl GroupAligner for BestOfKernel {
 
     fn groups(&self) -> &Groups {
         self.members[0].groups()
+    }
+
+    /// The first member wins every exact tie, so it names the exact-zero diagonal of a pairwise call.
+    fn method_name(&self) -> &'static str {
+        self.members[0].name()
+    }
+
+    fn named(&self, alignment: Alignment) -> Alignment {
+        alignment
     }
 
     fn symmetric(&self) -> bool {
@@ -663,7 +689,9 @@ mod tests {
         let target: Vec<Point> = reference.iter().map(|p| [-p[0], -p[1], -p[2]]).collect();
         let groups = Groups::single(6);
         let bound = BranchBoundKernel::new(groups.clone()).with_invert(false);
-        let spherical = SphericalKernel::new(groups.clone(), 0.8, 8).unwrap();
+        let spherical = SphericalKernel::new(groups.clone(), 0.8, 8)
+            .unwrap()
+            .with_invert(true);
         let both: Vec<AnyKernel> = vec![bound.clone().into(), spherical.into()];
         let result = BestOfKernel::new(both)
             .unwrap()

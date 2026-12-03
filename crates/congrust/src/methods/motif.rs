@@ -45,7 +45,7 @@ impl Default for MotifSearch {
 impl MotifSearch {
     pub fn new() -> MotifSearch {
         MotifSearch {
-            invert: true,
+            invert: false,
             k_ref: 4,
             cutoff_factor: 1.2,
             n_frames: 8,
@@ -1097,7 +1097,7 @@ mod tests {
     #[test]
     fn finds_planted_motif_in_cluster() {
         let mut rng = ChaCha8Rng::seed_from_u64(401);
-        let search = MotifSearch::new();
+        let search = MotifSearch::new().with_invert(true);
         for s in [1.0, -1.0] {
             let (motif, ml) = two_label_motif(&mut rng);
             let centre = [0.5, -1.0, 2.0];
@@ -1211,6 +1211,7 @@ mod tests {
         }
         let planted: Vec<u32> = slots[..8].to_vec();
         let result = MotifSearch::new()
+            .with_invert(true)
             .align_labelled(
                 &motif,
                 &ml,
@@ -1227,6 +1228,7 @@ mod tests {
         assert!(rms(&placed, &motif) < 1e-8, "{}", rms(&placed, &motif));
         assert!(result.apply(&target).is_err());
         let boxed_first = MotifSearch::new()
+            .with_invert(true)
             .align_labelled(
                 &target,
                 &tl,
@@ -1241,7 +1243,7 @@ mod tests {
         assert_eq!(boxed_first.permutation, planted);
         assert_eq!(boxed_first.images, result.images);
 
-        let search = MotifSearch::new();
+        let search = MotifSearch::new().with_invert(true);
         let motif_s = Structure::new(&motif).with_labels(&ml).unwrap();
         let target_s = Structure::new(&target)
             .with_labels(&tl)
@@ -1514,7 +1516,7 @@ mod tests {
                 d.max_iter(),
                 d.strict()
             ),
-            (true, 4, 1.2, 8, 8, 50, false)
+            (false, 4, 1.2, 8, 8, 50, false)
         );
     }
 

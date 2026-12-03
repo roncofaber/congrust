@@ -3,6 +3,7 @@ use crate::blocks::geometry::check_finite;
 use crate::{Error, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Permutation(pub Vec<u32>);
 
 impl Permutation {
@@ -32,6 +33,7 @@ impl Permutation {
 /// Where the winning start of an alignment came from.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Source {
     PrincipalAxes,
     Identity,
@@ -77,6 +79,7 @@ impl Source {
 /// `aligned[i] = s * R @ target[permutation[i]] + translation` with `s = -1` when `inverted`; a periodic result also wraps each aligned atom into its cell. `distance` is the Euclidean norm of the deviations, `rmsd` is `distance / sqrt(n)` and `max_deviation` is the largest single-atom deviation (minimum image for periodic results).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Alignment {
     pub(crate) distance: f64,
     pub(crate) rmsd: f64,
@@ -89,6 +92,67 @@ pub struct Alignment {
     pub(crate) lower_bound: Option<f64>,
     pub(crate) certified: bool,
     pub(crate) cell: Option<Cell>,
+    pub(crate) method: Method,
+}
+
+/// The public method that produced a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) enum Method {
+    #[default]
+    Unknown,
+    IterativeAlign,
+    SphericalAlign,
+    FrameAlign,
+    BranchBoundAlign,
+    PeriodicAlign,
+    HarmonicAlign,
+}
+
+impl Method {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Method::Unknown => "",
+            Method::IterativeAlign => "IterativeAlign",
+            Method::SphericalAlign => "SphericalAlign",
+            Method::FrameAlign => "FrameAlign",
+            Method::BranchBoundAlign => "BranchBoundAlign",
+            Method::PeriodicAlign => "PeriodicAlign",
+            Method::HarmonicAlign => "HarmonicAlign",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Method {
+        [
+            Method::IterativeAlign,
+            Method::SphericalAlign,
+            Method::FrameAlign,
+            Method::BranchBoundAlign,
+            Method::PeriodicAlign,
+            Method::HarmonicAlign,
+        ]
+        .into_iter()
+        .find(|m| m.name() == name)
+        .unwrap_or_default()
+    }
+}
+
+#[cfg(feature = "serde")]
+pub(crate) mod nan_as_none {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(values: &[f64], s: S) -> Result<S::Ok, S::Error> {
+        let options: Vec<Option<f64>> =
+            values.iter().map(|&x| (!x.is_nan()).then_some(x)).collect();
+        options.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+        Ok(Vec::<Option<f64>>::deserialize(d)?
+            .into_iter()
+            .map(|x| x.unwrap_or(f64::NAN))
+            .collect())
+    }
 }
 
 impl PartialEq for Alignment {
@@ -104,6 +168,7 @@ impl PartialEq for Alignment {
             && self.lower_bound.map(f64::to_bits) == other.lower_bound.map(f64::to_bits)
             && self.certified == other.certified
             && self.cell == other.cell
+            && self.method == other.method
     }
 }
 
@@ -140,6 +205,7 @@ impl Alignment {
             lower_bound: None,
             certified: false,
             cell: None,
+            method: Method::Unknown,
         }
     }
 
@@ -175,6 +241,11 @@ impl Alignment {
         self.source
     }
 
+    /// The class name of the method that produced this result, such as `"FrameAlign"`; for a `BestOf` it is the member that won, and it is empty for a result built by hand.
+    pub fn method(&self) -> &'static str {
+        self.method.name()
+    }
+
     /// A proven lower bound on the distance of the best alignment, when the method computes one.
     pub fn lower_bound(&self) -> Option<f64> {
         self.lower_bound
@@ -198,6 +269,11 @@ impl Alignment {
     pub fn with_certificate(mut self, lower_bound: f64, certified: bool) -> Self {
         self.lower_bound = Some(lower_bound);
         self.certified = certified;
+        self
+    }
+
+    pub(crate) fn named(mut self, method: &'static str) -> Self {
+        self.method = Method::from_name(method);
         self
     }
 

@@ -139,6 +139,10 @@ impl GroupAligner for HarmonicAlign {
     type Prepared = HarmonicPrepared;
     type Workspace = HarmonicWorkspace;
 
+    fn method_name(&self) -> &'static str {
+        "HarmonicAlign"
+    }
+
     fn groups(&self) -> &Groups {
         &self.groups
     }

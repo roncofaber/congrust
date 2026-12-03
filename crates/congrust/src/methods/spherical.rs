@@ -308,7 +308,7 @@ impl SearchSettings {
         Ok(SearchSettings {
             scale,
             lmax,
-            invert: true,
+            invert: false,
             n_peaks: 10,
             n_refine_peaks: 1,
             max_iter: 50,
@@ -474,6 +474,10 @@ pub(super) fn search(
 impl GroupAligner for SphericalKernel {
     type Prepared = SphericalPrepared;
     type Workspace = SphericalWorkspace;
+
+    fn method_name(&self) -> &'static str {
+        "SphericalAlign"
+    }
 
     fn groups(&self) -> &Groups {
         &self.groups
@@ -657,7 +661,9 @@ mod tests {
     fn recovers_rotated_permuted_copy() {
         let mut rng = ChaCha8Rng::seed_from_u64(21);
         let reference = random_cluster(&mut rng, 20);
-        let aligner = SphericalKernel::new(groups_8_12(), 1.0, 10).unwrap();
+        let aligner = SphericalKernel::new(groups_8_12(), 1.0, 10)
+            .unwrap()
+            .with_invert(true);
 
         let target = scrambled_copy(&mut rng, &reference, 1.0);
         let result = aligner.align(&reference, &target).unwrap();

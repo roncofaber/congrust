@@ -100,7 +100,7 @@ def test_best_of_ignores_a_bound_that_does_not_cover_the_other_members(rng):
     reference, target = make_pair(rng)
     bounded = congrust.PeriodicAlign(CELL, groups=GROUPS, method="branch_bound", symmetries=True,
                                      invert=False)
-    mirrored = congrust.PeriodicAlign(CELL, groups=GROUPS, symmetries=True)
+    mirrored = congrust.PeriodicAlign(CELL, groups=GROUPS, symmetries=True, invert=True)
     assert congrust.BestOf([bounded]).align(reference, target).lower_bound is not None
     assert congrust.BestOf([bounded, mirrored]).align(reference, target).lower_bound is None
 

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rayon::prelude::*;
 
 use crate::aligner::GroupAligner;
+use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::{Alignment, Error, Permutation, Point, Result, Source};
 
@@ -69,6 +70,7 @@ impl BatchOptions {
 /// The alignments of a batch call in row-major order: one row for `align_many`, one row per structure for `pairwise`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Alignments {
     pub shape: (usize, usize),
     pub n_atoms: usize,
@@ -84,11 +86,14 @@ pub struct Alignments {
     /// The `Source` of each cell, filled in every output mode.
     pub sources: Vec<Source>,
     /// The proven lower bound on each cell's distance; NaN where the method computes none (the diagonal of `all_pairs` is an exact 0). Filled in every output mode.
+    #[cfg_attr(feature = "serde", serde(with = "crate::alignment::nan_as_none"))]
     pub lower_bound: Vec<f64>,
     /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
     pub certified: Vec<bool>,
     /// The cell of periodic results.
     pub cell: Option<Cell>,
+    /// The class name of the method behind each cell, the winning member for a `BestOf`; filled in every output mode.
+    pub(crate) methods: Vec<Method>,
 }
 
 pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -115,6 +120,7 @@ impl Alignments {
         let sources = zeroed(cells, Source::Identity)?;
         let lower_bound = zeroed(cells, f64::NAN)?;
         let certified = zeroed(cells, false)?;
+        let methods = zeroed(cells, Method::Unknown)?;
         if out == Output::DistancesOnly {
             return Ok(Alignments {
                 shape,
@@ -130,6 +136,7 @@ impl Alignments {
                 lower_bound,
                 certified,
                 cell,
+                methods,
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
@@ -147,6 +154,7 @@ impl Alignments {
             lower_bound,
             certified,
             cell,
+            methods,
         })
     }
 
@@ -221,6 +229,11 @@ impl Alignments {
         self.cell.as_ref()
     }
 
+    /// The class name of the method behind each cell; for a `BestOf` the member that won it.
+    pub fn methods(&self) -> impl ExactSizeIterator<Item = &'static str> + '_ {
+        self.methods.iter().map(|m| m.name())
+    }
+
     /// The alignment at row-major cell `i`; `None` past the end or when only distances were kept.
     pub fn get(&self, i: usize) -> Option<Alignment> {
         (i < self.len() && !self.rotation.is_empty()).then(|| self.alignment(i))
@@ -239,6 +252,7 @@ impl Alignments {
         a.max_deviation = self.max_deviation[k];
         a.certified = self.certified[k];
         a.source = self.sources[k];
+        a.method = self.methods[k];
         a.cell.clone_from(&self.cell);
         if !self.lower_bound[k].is_nan() {
             a.lower_bound = Some(self.lower_bound[k]);
@@ -264,6 +278,7 @@ impl PartialEq for Alignments {
             && self.permutation == other.permutation
             && self.cell == other.cell
             && self.sources == other.sources
+            && self.methods == other.methods
             && self.certified == other.certified
             && self.lower_bound.len() == other.lower_bound.len()
             && self
@@ -288,6 +303,7 @@ struct Slot<'a> {
     source: &'a mut Source,
     lower_bound: &'a mut f64,
     certified: &'a mut bool,
+    method: &'a mut Method,
     full: Option<FullSlot<'a>>,
 }
 
@@ -305,6 +321,7 @@ impl Slot<'_> {
         *self.rmsd = a.rmsd;
         *self.max_deviation = a.max_deviation;
         *self.source = source;
+        *self.method = a.method;
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
@@ -320,11 +337,13 @@ impl Slot<'_> {
         *self.rmsd = a.rmsd;
         *self.max_deviation = a.max_deviation;
         *self.source = a.source;
+        *self.method = a.method;
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
     }
 
-    fn write_identity(self) {
+    fn write_identity(self, method: &'static str) {
+        *self.method = Method::from_name(method);
         *self.distance = 0.0;
         *self.rmsd = 0.0;
         *self.max_deviation = 0.0;
@@ -346,6 +365,7 @@ impl Slot<'_> {
         *self.rmsd = source.rmsd[k];
         *self.max_deviation = source.max_deviation[k];
         *self.source = source.sources[k];
+        *self.method = source.methods[k];
         *self.lower_bound = source.lower_bound[k];
         *self.certified = source.certified[k];
         if let Some((rotation, translation, inverted, permutation)) = self.full {
@@ -375,6 +395,7 @@ fn fill<W: Send>(
         sources,
         lower_bound,
         certified,
+        methods,
         ..
     } = result;
     let lowest = AtomicUsize::new(usize::MAX);
@@ -399,22 +420,27 @@ fn fill<W: Send>(
             .zip(sources.par_iter_mut())
             .zip(lower_bound.par_iter_mut())
             .zip(certified.par_iter_mut())
+            .zip(methods.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, (((((d, rm), md), src), lb), cert))| {
-                run(
-                    cell,
-                    w,
-                    Slot {
-                        distance: d,
-                        rmsd: rm,
-                        max_deviation: md,
-                        source: src,
-                        lower_bound: lb,
-                        certified: cert,
-                        full: None,
-                    },
-                )
-            });
+            .for_each_init(
+                init,
+                |w, (cell, ((((((d, rm), md), src), lb), cert), method))| {
+                    run(
+                        cell,
+                        w,
+                        Slot {
+                            distance: d,
+                            rmsd: rm,
+                            max_deviation: md,
+                            source: src,
+                            lower_bound: lb,
+                            certified: cert,
+                            method,
+                            full: None,
+                        },
+                    )
+                },
+            );
     } else {
         distance
             .par_iter_mut()
@@ -427,10 +453,11 @@ fn fill<W: Send>(
             .zip(sources.par_iter_mut())
             .zip(lower_bound.par_iter_mut())
             .zip(certified.par_iter_mut())
+            .zip(methods.par_iter_mut())
             .enumerate()
             .for_each_init(
                 init,
-                |w, (cell, (((((((((d, rm), md), r), t), i), p), src), lb), cert))| {
+                |w, (cell, ((((((((((d, rm), md), r), t), i), p), src), lb), cert), method))| {
                     run(
                         cell,
                         w,
@@ -441,6 +468,7 @@ fn fill<W: Send>(
                             source: src,
                             lower_bound: lb,
                             certified: cert,
+                            method,
                             full: Some((r, t, i, p)),
                         },
                     )
@@ -585,7 +613,7 @@ pub(crate) fn run_grid<A: GroupAligner>(
         || m.workspace(),
         |cell, ws, slot| {
             let (i, j) = (cell / n_cols, cell % n_cols);
-            slot.write(&m.align_prepared(&references[i], &targets[j], ws)?);
+            slot.write(&m.named(m.align_prepared(&references[i], &targets[j], ws)?));
             Ok(())
         },
     )?;
@@ -654,9 +682,9 @@ pub(crate) fn run_pairs<A: GroupAligner>(
         |k, ws, slot| {
             let i = starts.partition_point(|&s| s <= k) - 1;
             let j = i + 1 + (k - starts[i]);
-            let forward = m.align_prepared(&prepared[i], &prepared[j], ws)?;
+            let forward = m.named(m.align_prepared(&prepared[i], &prepared[j], ws)?);
             if !symmetric {
-                let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
+                let reverse = m.named(m.align_prepared(&prepared[j], &prepared[i], ws)?);
                 let use_reverse = reverse.distance < forward.distance;
                 let (mut kept, other) = if use_reverse {
                     (reverse, forward)
@@ -687,7 +715,7 @@ pub(crate) fn run_pairs<A: GroupAligner>(
         |cell, _, slot| {
             let (i, j) = (cell / n, cell % n);
             match i.cmp(&j) {
-                std::cmp::Ordering::Equal => slot.write_identity(),
+                std::cmp::Ordering::Equal => slot.write_identity(m.method_name()),
                 std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
                 std::cmp::Ordering::Greater => {
                     let k = tri_index(j, i);

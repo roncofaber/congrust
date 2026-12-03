@@ -38,6 +38,14 @@ pub trait GroupAligner: Sync {
 
     fn groups(&self) -> &Groups;
 
+    /// The class name of the public method this kernel implements.
+    fn method_name(&self) -> &'static str;
+
+    /// Records the producing method on a result; a combinator that chooses among members records the winner itself and keeps its results as they are.
+    fn named(&self, alignment: Alignment) -> Alignment {
+        alignment.named(self.method_name())
+    }
+
     /// Whether aligning `B` onto `A` gives the transpose of aligning `A` onto `B`; batch `all_pairs` aligns each pair once only for symmetric methods and takes the better direction otherwise.
     fn symmetric(&self) -> bool {
         true
@@ -65,7 +73,7 @@ pub trait GroupAligner: Sync {
         let reference = self.prepare(reference)?;
         let target = self.prepare(target)?;
         let mut ws = self.workspace();
-        self.align_prepared(&reference, &target, &mut ws)
+        Ok(self.named(self.align_prepared(&reference, &target, &mut ws)?))
     }
 
     /// The name of the method when its search or certificate is only valid for the unweighted objective, so that weighted structures are rejected.
@@ -108,14 +116,14 @@ pub trait GroupAligner: Sync {
         let prepared_reference = self.prepare(reference)?;
         let prepared_target = self.prepare(target)?;
         let mut ws = self.workspace();
-        self.align_prepared_weighted(
+        Ok(self.named(self.align_prepared_weighted(
             &prepared_reference,
             &prepared_target,
             reference,
             target,
             weights,
             &mut ws,
-        )
+        )?))
     }
 
     /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`.
@@ -311,6 +319,14 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         self.inner.groups()
     }
 
+    fn method_name(&self) -> &'static str {
+        self.inner.method_name()
+    }
+
+    fn named(&self, alignment: Alignment) -> Alignment {
+        self.inner.named(alignment)
+    }
+
     fn symmetric(&self) -> bool {
         self.inner.symmetric()
     }
@@ -336,14 +352,14 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         target: &Self::Prepared,
         ws: &mut K::Workspace,
     ) -> Result<Alignment> {
-        self.inner.align_prepared_weighted(
+        Ok(self.inner.named(self.inner.align_prepared_weighted(
             &reference.inner,
             &target.inner,
             &reference.points,
             &target.points,
             &self.weights,
             ws,
-        )
+        )?))
     }
 
     fn transposed(&self, forward: &Alignment) -> Result<Alignment> {

@@ -129,7 +129,7 @@ def test_alignment_result_brings_target_data_into_reference_frame(rng, mirror):
     target = (sign * reference @ g.T + np.array([1.0, -2.0, 0.5]))[q]
     target_data = rot.rotate_l_resolved(ref_data, ls, g, inverted=mirror)[q]
 
-    result = congrust.IterativeAlign().align(reference, target)
+    result = congrust.IterativeAlign(invert=True).align(reference, target)
     assert result.distance < 1e-6
     assert result.inverted == mirror
     brought = rot.rotate_l_resolved(

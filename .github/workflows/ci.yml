@@ -16,6 +16,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo clippy -p congrust --all-targets --features serde -- -D warnings
+      - run: cargo test -p congrust --features serde --test serde
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

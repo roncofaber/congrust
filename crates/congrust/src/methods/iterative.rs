@@ -18,7 +18,7 @@ impl IterativeKernel {
     pub fn new(groups: Groups) -> Self {
         IterativeKernel {
             groups,
-            invert: true,
+            invert: false,
             max_iter: 50,
         }
     }
@@ -72,6 +72,10 @@ pub struct IterativePrepared {
 impl GroupAligner for IterativeKernel {
     type Prepared = IterativePrepared;
     type Workspace = Workspace;
+
+    fn method_name(&self) -> &'static str {
+        "IterativeAlign"
+    }
 
     fn groups(&self) -> &Groups {
         &self.groups
@@ -233,6 +237,7 @@ mod tests {
         let reference = random_cluster(&mut rng, 30);
         let (target, _) = scrambled_copy(&mut rng, &reference, -1.0);
         let mut aligner = IterativeKernel::new(two_groups(30));
+        aligner.invert = true;
         let allowed = aligner.align(&reference, &target).unwrap();
         assert!(allowed.distance < 1e-8, "{}", allowed.distance);
         assert!(allowed.inverted);

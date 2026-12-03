@@ -73,7 +73,7 @@ impl FrameKernel {
             k_ref: 4,
             cutoff_factor: 1.2,
             n_frames: 8,
-            invert: true,
+            invert: false,
             max_iter: 50,
             strict: false,
         }
@@ -347,6 +347,10 @@ pub(super) fn candidate_rotations(
 impl GroupAligner for FrameKernel {
     type Prepared = FramePrepared;
     type Workspace = FrameWorkspace;
+
+    fn method_name(&self) -> &'static str {
+        "FrameAlign"
+    }
 
     fn groups(&self) -> &Groups {
         &self.groups
@@ -691,7 +695,7 @@ mod tests {
     fn recovers_rotated_permuted_inverted_copy() {
         let mut rng = ChaCha8Rng::seed_from_u64(41);
         let reference = random_cluster(&mut rng, 24);
-        let aligner = FrameKernel::new(groups_12_12());
+        let aligner = FrameKernel::new(groups_12_12()).with_invert(true);
 
         let target = scrambled_copy(&mut rng, &reference, 1.0);
         let result = aligner.align(&reference, &target).unwrap();
@@ -864,6 +868,6 @@ mod tests {
             ),
             (4, 1.2, 8)
         );
-        assert!(defaults.invert() && !defaults.strict() && defaults.max_iter() == 50);
+        assert!(!defaults.invert() && !defaults.strict() && defaults.max_iter() == 50);
     }
 }

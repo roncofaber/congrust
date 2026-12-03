@@ -159,7 +159,7 @@ fn align(
 fn snapshot() -> String {
     let mut out = String::new();
     for (i, (reference, target, labels)) in pairs().into_iter().enumerate() {
-        let iterative = IterativeAlign::new();
+        let iterative = IterativeAlign::new().with_invert(true);
         record(
             &mut out,
             &format!("iterative {i}"),
@@ -167,6 +167,7 @@ fn snapshot() -> String {
         );
         let spherical = SphericalAlign::new(1.0, 8)
             .unwrap()
+            .with_invert(true)
             .with_n_peaks(6)
             .unwrap()
             .with_n_refine_peaks(2);
@@ -207,16 +208,26 @@ fn deviations(reference: &[Point], aligned: &[Point]) -> (f64, f64) {
 
 fn results() -> Vec<(Vec<Point>, Vec<Point>, Alignment)> {
     let mut out = Vec::new();
-    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    let spherical = SphericalAlign::new(1.0, 8).unwrap().with_invert(true);
     for (i, (reference, target, labels)) in pairs().into_iter().enumerate() {
         let mut found = vec![
-            align(&IterativeAlign::new(), &reference, &target, &labels),
+            align(
+                &IterativeAlign::new().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
             align(&spherical, &reference, &target, &labels),
-            align(&FrameAlign::new(), &reference, &target, &labels),
+            align(
+                &FrameAlign::new().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
         ];
         if i < 2 {
             found.push(align(
-                &BranchBoundAlign::new(),
+                &BranchBoundAlign::new().with_invert(true),
                 &reference,
                 &target,
                 &labels,
@@ -968,4 +979,218 @@ fn best_of_compares_members_under_the_weights() {
         );
     }
     assert!(differing > 0, "no fixture separates the members");
+}
+
+#[test]
+fn mirror_image_not_matched_by_default() {
+    let mut rng = ChaCha8Rng::seed_from_u64(77);
+    let reference: Vec<Point> = (0..12)
+        .map(|_| {
+            [
+                rng.gen_range(-3.0..3.0),
+                rng.gen_range(-2.0..2.0),
+                rng.gen_range(-1.0..1.0),
+            ]
+        })
+        .collect();
+    let target = transform(
+        &reference,
+        &random_rotation(&mut rng),
+        -1.0,
+        [1.0, 2.0, 3.0],
+    );
+    let labels = vec![0u8; 12];
+    let spherical = SphericalAlign::new(1.0, 8).unwrap();
+    let branch = BranchBoundAlign::new();
+    let defaults: [(&str, Alignment, Alignment); 4] = [
+        (
+            "iterative",
+            align(&IterativeAlign::new(), &reference, &target, &labels),
+            align(
+                &IterativeAlign::new().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
+        ),
+        (
+            "spherical",
+            align(&spherical, &reference, &target, &labels),
+            align(
+                &spherical.clone().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
+        ),
+        (
+            "frame",
+            align(&FrameAlign::new(), &reference, &target, &labels),
+            align(
+                &FrameAlign::new().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
+        ),
+        (
+            "branch and bound",
+            align(&branch, &reference, &target, &labels),
+            align(
+                &branch.clone().with_invert(true),
+                &reference,
+                &target,
+                &labels,
+            ),
+        ),
+    ];
+    for (name, proper, mirrored) in &defaults {
+        assert!(
+            !proper.inverted() && proper.distance() > 0.5,
+            "{name}: {}",
+            proper.distance()
+        );
+        assert!(
+            mirrored.inverted() && mirrored.distance() < 1e-6,
+            "{name}: {}",
+            mirrored.distance()
+        );
+    }
+}
+
+#[test]
+fn best_of_reports_winner() {
+    let spherical = SphericalAlign::new(1.0, 6)
+        .unwrap()
+        .with_n_peaks(1)
+        .unwrap()
+        .with_n_refine_peaks(0);
+    let frame = FrameAlign::new();
+    let iterative = IterativeAlign::new();
+    let best = BestOf::new(vec![
+        iterative.clone().into(),
+        spherical.clone().into(),
+        frame.clone().into(),
+    ])
+    .unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(31);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cases = Vec::new();
+    for _ in 0..80 {
+        let n = 10;
+        let mut cloud = || -> Vec<Point> {
+            (0..n)
+                .map(|_| std::array::from_fn(|k| rng.gen_range(-2.0..2.0) * (k as f64 + 1.0)))
+                .collect()
+        };
+        let (reference, target) = (cloud(), cloud());
+        let labels = vec![0u8; n];
+        let distances = [
+            align(&iterative, &reference, &target, &labels).distance(),
+            align(&spherical, &reference, &target, &labels).distance(),
+            align(&frame, &reference, &target, &labels).distance(),
+        ];
+        let winner = (0..3).fold(0, |w, i| if distances[i] < distances[w] { i } else { w });
+        let name = ["IterativeAlign", "SphericalAlign", "FrameAlign"][winner];
+        let found = align(&best, &reference, &target, &labels);
+        assert_eq!(found.method(), name, "{distances:?}");
+        assert_eq!(found.distance(), distances[winner]);
+        seen.insert(name);
+        cases.push((reference, target, labels, name));
+    }
+    assert!(
+        seen.contains("FrameAlign") && seen.contains("SphericalAlign"),
+        "{seen:?}"
+    );
+    let single = [
+        (IterativeAlign::new().into(), "IterativeAlign"),
+        (
+            SphericalAlign::new(1.0, 8).unwrap().into(),
+            "SphericalAlign",
+        ),
+        (FrameAlign::new().into(), "FrameAlign"),
+        (BranchBoundAlign::new().into(), "BranchBoundAlign"),
+    ];
+    let (reference, target, labels, _) = &cases[0];
+    for (member, name) in single {
+        let alone = BestOf::new(vec![member]).unwrap();
+        assert_eq!(align(&alone, reference, target, labels).method(), name);
+    }
+
+    let reference = Structure::new(&cases[0].0)
+        .with_labels(&cases[0].2)
+        .unwrap();
+    let targets: Vec<Structure> = cases
+        .iter()
+        .map(|(_, target, labels, _)| Structure::new(target).with_labels(labels).unwrap())
+        .collect();
+    let batch = best
+        .align_many(&reference, &targets, &Default::default())
+        .unwrap();
+    for (j, target) in targets.iter().enumerate() {
+        let alone = best.align(&reference, target).unwrap();
+        assert_eq!(batch.methods().nth(j), Some(alone.method()));
+        assert_eq!(batch.get(j).unwrap().method(), alone.method());
+    }
+    let few = &targets[..4];
+    let grid = best.pairwise(few, None, &Default::default()).unwrap();
+    for i in 0..4 {
+        for j in 0..4 {
+            if i != j {
+                let alone = best.align(&few[i], &few[j]).unwrap();
+                let cell = grid.get(i * 4 + j).unwrap();
+                assert_eq!(cell.method(), alone.method(), "({i}, {j})");
+            }
+        }
+    }
+}
+
+#[test]
+fn best_of_reports_winner_under_weights() {
+    let names = ["a", "b"];
+    let weights_by_label = [30.0, 1.0];
+    let spherical = SphericalAlign::new(1.0, 6)
+        .unwrap()
+        .with_n_peaks(1)
+        .unwrap()
+        .with_n_refine_peaks(0);
+    let best = BestOf::new(vec![
+        IterativeAlign::new().into(),
+        spherical.clone().into(),
+        FrameAlign::new().into(),
+    ])
+    .unwrap();
+    let mut rng = ChaCha8Rng::seed_from_u64(404);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..60 {
+        let n = 10;
+        let mut cloud = || -> Vec<Point> {
+            (0..n)
+                .map(|_| std::array::from_fn(|k| rng.gen_range(-2.0..2.0) * (k as f64 + 1.0)))
+                .collect()
+        };
+        let (reference, target) = (cloud(), cloud());
+        let labels = two_labels(5, n);
+        let weights = atom_weights(&labels, weights_by_label);
+        let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
+        let a = labelled(&reference, &labels)
+            .with_weights(&weights)
+            .unwrap();
+        let b = labelled(&target, &labels);
+        let distances = [
+            IterativeAlign::new().align(&a, &b).unwrap().distance(),
+            spherical.align(&a, &b).unwrap().distance(),
+            FrameAlign::new().align(&a, &b).unwrap().distance(),
+        ];
+        let winner = (0..3).fold(0, |w, i| if distances[i] < distances[w] { i } else { w });
+        let name = ["IterativeAlign", "SphericalAlign", "FrameAlign"][winner];
+        let found = best.align(&a, &b).unwrap();
+        assert_eq!(found.method(), name, "{distances:?}");
+        let batch = best
+            .align_many(&a, std::slice::from_ref(&b), &Default::default())
+            .unwrap();
+        assert_eq!(batch.methods().collect::<Vec<_>>(), [name]);
+        seen.insert(name);
+    }
+    assert!(seen.len() >= 2, "{seen:?}");
 }

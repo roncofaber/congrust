@@ -5,10 +5,31 @@ const SINGULAR_TOL: f64 = 1e-9;
 
 /// Periodic cell whose rows are the lattice vectors, so that `pos = frac @ lattice`.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "[[f64; 3]; 3]", try_from = "[[f64; 3]; 3]")
+)]
 pub struct Cell {
     lattice: [[f64; 3]; 3],
     inverse: [[f64; 3]; 3],
     widths: [f64; 3],
+}
+
+#[cfg(feature = "serde")]
+impl From<Cell> for [[f64; 3]; 3] {
+    fn from(cell: Cell) -> Self {
+        cell.lattice
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<[[f64; 3]; 3]> for Cell {
+    type Error = Error;
+
+    fn try_from(lattice: [[f64; 3]; 3]) -> Result<Self> {
+        Cell::new(lattice)
+    }
 }
 
 impl Cell {
