@@ -11,7 +11,6 @@ pub struct Workspace {
     row_of_col: Vec<usize>,
     col_of_row: Vec<usize>,
     col_done: Vec<bool>,
-    row_done: Vec<bool>,
     visited_cols: Vec<usize>,
     pub(crate) cost: Vec<f64>,
     group_v: Vec<Vec<f64>>,
@@ -33,7 +32,6 @@ impl Workspace {
             self.v.clear();
             self.v.resize(n_cols, 0.0);
         }
-        self.shortest.clear();
         self.shortest.resize(n_cols, f64::INFINITY);
         self.path.clear();
         self.path.resize(n_cols, UNASSIGNED);
@@ -41,10 +39,7 @@ impl Workspace {
         self.row_of_col.resize(n_cols, UNASSIGNED);
         self.col_of_row.clear();
         self.col_of_row.resize(n_rows, UNASSIGNED);
-        self.col_done.clear();
         self.col_done.resize(n_cols, false);
-        self.row_done.clear();
-        self.row_done.resize(n_rows, false);
         self.visited_cols.clear();
     }
 }
@@ -87,7 +82,7 @@ pub fn solve_warm(
     if cost.iter().any(|c| !c.is_finite()) {
         return Err(Error::InvalidCost("cost contains NaN or infinity".into()));
     }
-    let bound = f64::MAX / (2 * (n_rows + n_cols)) as f64;
+    let bound = f64::MAX / (2.0 * (n_rows as f64 + n_cols as f64));
     if cost.iter().any(|c| c.abs() > bound) {
         return Err(Error::InvalidCost(
             "cost entries are too large for the dual variables".into(),
@@ -135,13 +130,11 @@ fn shortest_augmenting_path(
 ) -> Result<usize> {
     ws.shortest.fill(f64::INFINITY);
     ws.col_done.fill(false);
-    ws.row_done.fill(false);
     ws.visited_cols.clear();
 
     let mut min_val = 0.0;
     let mut row = start;
     loop {
-        ws.row_done[row] = true;
         let base = row * n_cols;
         let offset = min_val - ws.u[row];
         let mut best_col = UNASSIGNED;

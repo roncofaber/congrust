@@ -2,7 +2,7 @@ use crate::aligner::Aligner;
 use crate::alignment::Source;
 use crate::blocks::cshda;
 use crate::blocks::frames::{frame, mirrored};
-use crate::blocks::geometry::{centered, check_finite, check_magnitude};
+use crate::blocks::geometry::{centered, check_finite, check_magnitude, norm, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
 use crate::blocks::rotation::{matmul, rotation_between, Rotation};
@@ -157,14 +157,6 @@ struct Candidate {
 pub(super) const MAX_PAIRS_PER_BASIS: usize = 64;
 /// Relative slack on the near-atom cutoff, so that exact copies survive rounding at `cutoff_factor = 1`.
 pub(super) const CUTOFF_SLACK: f64 = 1e-9;
-
-pub(super) fn norm(p: Point) -> f64 {
-    (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
-}
-
-pub(super) fn sub(a: Point, b: Point) -> Point {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
 
 fn transposed(f: &Rotation) -> Rotation {
     std::array::from_fn(|i| std::array::from_fn(|j| f[j][i]))

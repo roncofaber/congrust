@@ -106,6 +106,9 @@ def test_iterative_settings_are_read_only():
         aligner.max_iter = 3
     clone = pickle.loads(pickle.dumps(aligner))
     assert (clone.groups, clone.invert, clone.max_iter) == ([[0, 1], [2]], False, 7)
+    aligner.groups[0].append(9)
+    aligner.groups.clear()
+    assert aligner.groups == [[0, 1], [2]]
 
 
 def test_input_layouts_give_identical_results(rng):

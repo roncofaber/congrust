@@ -92,8 +92,8 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
     if out == Output::DistancesOnly {
         return (distance, None, None, None, None, source);
     }
-    let rotation: Vec<f64> = r.rotation.iter().flatten().flatten().copied().collect();
-    let translation: Vec<f64> = r.translation.iter().flatten().copied().collect();
+    let rotation = r.rotation.into_flattened().into_flattened();
+    let translation = r.translation.into_flattened();
     (
         distance,
         Some(PyArray1::from_vec(py, rotation)),
@@ -200,7 +200,9 @@ fn kabsch_fit<'py>(
     inverted: bool,
 ) -> PyResult<Arrays<'py>> {
     let (reference, target) = (points(&reference)?, points(&target)?);
-    let result = kabsch::fit(reference, target, inverted).map_err(core_error)?;
+    let result = py
+        .detach(|| kabsch::fit(reference, target, inverted))
+        .map_err(core_error)?;
     alignment_arrays(py, result)
 }
 
@@ -212,7 +214,9 @@ fn assign<'py>(
     let shape = cost.shape();
     let (n_rows, n_cols) = (shape[0], shape[1]);
     let flat = cost.as_slice().map_err(value_error)?;
-    let (cols, _) = assignment::solve(flat, n_rows, n_cols).map_err(core_error)?;
+    let (cols, _) = py
+        .detach(|| assignment::solve(flat, n_rows, n_cols))
+        .map_err(core_error)?;
     Ok(PyArray1::from_iter(py, cols.iter().map(|&c| i64::from(c))))
 }
 

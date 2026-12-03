@@ -218,7 +218,8 @@ class _Method:
     """Input checking and result wrapping shared by the alignment methods."""
 
     def _call(self, name, arrays, n_atoms, threads, distances_only):
-        raise NotImplementedError
+        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
+        return getattr(self._core, name)(*arrays, *extra)
 
     def align(self, reference, target) -> Alignment:
         """Align ``target`` onto ``reference``.
@@ -323,7 +324,9 @@ class IterativeAlign(_Method):
     def __reduce__(self):
         return (IterativeAlign, (self.groups, self.invert, self.max_iter))
 
-    groups = property(lambda self: self._groups)
+    groups = property(
+        lambda self: None if self._groups is None else [list(g) for g in self._groups]
+    )
     invert = property(lambda self: self._invert)
     max_iter = property(lambda self: self._max_iter)
 
@@ -378,10 +381,6 @@ class SphericalAlign(_Method):
     n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
     max_iter = property(lambda self: self._core.max_iter)
     strict = property(lambda self: self._core.strict)
-
-    def _call(self, name, arrays, n_atoms, threads, distances_only):
-        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
-        return getattr(self._core, name)(*arrays, *extra)
 
 
 class FrameAlign(_Method):
@@ -439,10 +438,6 @@ class FrameAlign(_Method):
     max_iter = property(lambda self: self._core.max_iter)
     strict = property(lambda self: self._core.strict)
 
-    def _call(self, name, arrays, n_atoms, threads, distances_only):
-        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
-        return getattr(self._core, name)(*arrays, *extra)
-
 
 class BestOf(_Method):
     """Runs several methods and keeps the lowest distance for each pair.
@@ -484,10 +479,6 @@ class BestOf(_Method):
         return (BestOf, (list(self._methods),))
 
     methods = property(lambda self: self._methods)
-
-    def _call(self, name, arrays, n_atoms, threads, distances_only):
-        extra = () if n_atoms is None else (n_atoms, threads, distances_only)
-        return getattr(self._core, name)(*arrays, *extra)
 
 
 def kabsch(reference, target, inverted: bool = False) -> Alignment:
@@ -569,6 +560,25 @@ def _label_pair(a, a_symbols, b, b_symbols, names):
     if a_symbols is None:
         return ["0"] * len(a), ["0"] * len(b)
     return _labels(a_symbols, len(a), names[0]), _labels(b_symbols, len(b), names[1])
+
+
+def _structure_labels(first, first_symbols, structures, structures_symbols, first_name):
+    if (first_symbols is None) != (structures_symbols is None):
+        raise ValueError(
+            f"{first_name} and structures_symbols must both be given or both be None"
+        )
+    if structures_symbols is None:
+        return ["0"] * len(first), [["0"] * len(s) for s in structures]
+    structures_symbols = list(structures_symbols)
+    if len(structures_symbols) != len(structures):
+        raise ValueError(
+            f"structures_symbols has {len(structures_symbols)} entries for "
+            f"{len(structures)} structures"
+        )
+    return _labels(first_symbols, len(first), first_name), [
+        _labels(sym, len(s), f"structures_symbols[{i}]")
+        for i, (sym, s) in enumerate(zip(structures_symbols, structures))
+    ]
 
 
 class SubAlignment:
@@ -752,42 +762,12 @@ class MotifSearch:
         """
         motif = _points(motif, "motif")
         structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
-        if (motif_symbols is None) != (structures_symbols is None):
-            raise ValueError(
-                "motif_symbols and structures_symbols must both be given or both be None"
-            )
-        if structures_symbols is None:
-            motif_labels = ["0"] * len(motif)
-            labels = [["0"] * len(s) for s in structures]
-        else:
-            structures_symbols = list(structures_symbols)
-            if len(structures_symbols) != len(structures):
-                raise ValueError(
-                    f"structures_symbols has {len(structures_symbols)} entries for "
-                    f"{len(structures)} structures"
-                )
-            motif_labels = _labels(motif_symbols, len(motif), "motif_symbols")
-            labels = [
-                _labels(sym, len(s), f"structures_symbols[{i}]")
-                for i, (sym, s) in enumerate(zip(structures_symbols, structures))
-            ]
-        if cells is None:
-            lattices = [None] * len(structures)
-        else:
-            try:
-                ambiguous = np.shape(cells) == (3, 3)
-            except ValueError:
-                ambiguous = False
-            if ambiguous:
-                raise ValueError(
-                    "cells of shape (3, 3) is ambiguous (one 3x3 cell or three diagonals); "
-                    "pass a list with one 3x3 cell per structure, e.g. [cell] * len(structures)"
-                )
-            lattices = [_cell(c) for c in cells]
-            if len(lattices) != len(structures):
-                raise ValueError(f"cells has {len(lattices)} entries for {len(structures)} structures")
+        motif_labels, labels = _structure_labels(
+            motif, motif_symbols, structures, structures_symbols, "motif_symbols"
+        )
         raw = self._core.one_to_many(
-            motif, motif_labels, structures, labels, lattices, _threads(threads),
+            motif, motif_labels, structures, labels, _cells(cells, len(structures)),
+            _threads(threads),
         )
         return [_sub_alignment(r) for r in raw]
 
@@ -992,23 +972,9 @@ class CommonSearch:
         """
         a = _points(a, "a")
         structures = [_points(s, f"structures[{i}]") for i, s in enumerate(structures)]
-        if (a_symbols is None) != (structures_symbols is None):
-            raise ValueError("a_symbols and structures_symbols must both be given or both be None")
-        if structures_symbols is None:
-            a_labels = ["0"] * len(a)
-            labels = [["0"] * len(s) for s in structures]
-        else:
-            structures_symbols = list(structures_symbols)
-            if len(structures_symbols) != len(structures):
-                raise ValueError(
-                    f"structures_symbols has {len(structures_symbols)} entries for "
-                    f"{len(structures)} structures"
-                )
-            a_labels = _labels(a_symbols, len(a), "a_symbols")
-            labels = [
-                _labels(sym, len(s), f"structures_symbols[{i}]")
-                for i, (sym, s) in enumerate(zip(structures_symbols, structures))
-            ]
+        a_labels, labels = _structure_labels(
+            a, a_symbols, structures, structures_symbols, "a_symbols"
+        )
         raw = self._core.one_to_many(
             a, a_labels, structures, labels, _cells(cells, len(structures)), _threads(threads),
         )

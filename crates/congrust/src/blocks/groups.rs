@@ -132,18 +132,18 @@ pub fn assign_rect_into(
             });
         }
     }
-    if reference_groups.iter().count() > target_groups.iter().count() {
+    let n_reference = reference_groups.iter().count();
+    let n_target = target_groups.iter().count();
+    if n_reference > n_target {
         return Err(Error::InvalidGroups(format!(
-            "the reference has {} groups but the target only {}",
-            reference_groups.iter().count(),
-            target_groups.iter().count()
+            "the reference has {n_reference} groups but the target only {n_target}"
         )));
     }
     perm.clear();
     perm.resize(reference.len(), 0);
     let mut total = 0.0;
     let mut cost = std::mem::take(&mut ws.cost);
-    ws.ensure_groups(reference_groups.iter().count());
+    ws.ensure_groups(n_reference);
     for (g, (rows, cols)) in reference_groups
         .iter()
         .zip(target_groups.iter())

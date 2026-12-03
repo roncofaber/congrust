@@ -143,6 +143,16 @@ pub fn iterate_sub_about(
         }
         let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
+        let done = |perm: &[u32]| SubFit {
+            distance,
+            rotation,
+            inverted,
+            permutation: perm.to_vec(),
+            matched_centroid: about,
+        };
+        if iteration >= max_iter {
+            return Ok(done(perm));
+        }
         rotate_about_into(rotated, &rotation, s, target, &about);
         assign_rect_into(
             reference,
@@ -153,14 +163,8 @@ pub fn iterate_sub_about(
             next,
             true,
         )?;
-        if next == perm || iteration >= max_iter {
-            return Ok(SubFit {
-                distance,
-                rotation,
-                inverted,
-                permutation: perm.clone(),
-                matched_centroid: about,
-            });
+        if next == perm {
+            return Ok(done(perm));
         }
         std::mem::swap(perm, next);
     }

@@ -1,3 +1,4 @@
+use crate::blocks::geometry::{cross, norm};
 use crate::{Error, Point, Result};
 
 const SINGULAR_TOL: f64 = 1e-9;
@@ -10,18 +11,6 @@ pub struct Cell {
     widths: [f64; 3],
 }
 
-fn cross(a: &Point, b: &Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn norm(a: &Point) -> f64 {
-    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
-}
-
 impl Cell {
     pub fn new(lattice: [[f64; 3]; 3]) -> Result<Self> {
         if lattice.iter().flatten().any(|x| !x.is_finite()) {
@@ -30,7 +19,7 @@ impl Cell {
             ));
         }
         let [a, b, c] = &lattice;
-        let norms = [norm(a), norm(b), norm(c)];
+        let norms = [norm(*a), norm(*b), norm(*c)];
         if norms.iter().any(|n| !n.is_finite() || *n == 0.0) {
             return Err(Error::InvalidParameter(
                 "cell has a lattice vector of zero or non-finite length".into(),
@@ -38,14 +27,14 @@ impl Cell {
         }
         let unit = |v: &Point, n: f64| [v[0] / n, v[1] / n, v[2] / n];
         let (ua, ub, uc) = (unit(a, norms[0]), unit(b, norms[1]), unit(c, norms[2]));
-        let ubc = cross(&ub, &uc);
+        let ubc = cross(ub, uc);
         let unit_det = ua[0] * ubc[0] + ua[1] * ubc[1] + ua[2] * ubc[2];
         if !unit_det.is_finite() || unit_det.abs() <= SINGULAR_TOL {
             return Err(Error::InvalidParameter(
                 "cell is singular or nearly singular".into(),
             ));
         }
-        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        let (bc, ca, ab) = (cross(*b, *c), cross(*c, *a), cross(*a, *b));
         let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
         // Columns of the inverse are the cross products divided by the determinant.
         let mut inverse = [[0.0; 3]; 3];
@@ -53,7 +42,7 @@ impl Cell {
             inverse[k] = [bc[k] / det, ca[k] / det, ab[k] / det];
         }
         let volume = det.abs();
-        let widths = [volume / norm(&bc), volume / norm(&ca), volume / norm(&ab)];
+        let widths = [volume / norm(bc), volume / norm(ca), volume / norm(ab)];
         if !det.is_finite()
             || widths.iter().any(|w| !w.is_finite() || *w <= 0.0)
             || inverse.iter().flatten().any(|x| !x.is_finite())
@@ -129,7 +118,7 @@ mod tests {
                             *vc += f64::from(n) * l[a][c];
                         }
                     }
-                    best = best.min(norm(&v));
+                    best = best.min(norm(v));
                 }
             }
         }
@@ -167,7 +156,7 @@ mod tests {
                 }
                 let b = brute(&cell, d);
                 if b <= r {
-                    assert_abs_diff_eq!(norm(&m), b, epsilon = 1e-10);
+                    assert_abs_diff_eq!(norm(m), b, epsilon = 1e-10);
                 }
             }
         }

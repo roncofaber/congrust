@@ -10,16 +10,16 @@ use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, centroid, check_finite, check_labelled, check_magnitude};
+use crate::blocks::geometry::{
+    centered, centroid, check_finite, check_labelled, check_magnitude, norm, sub,
+};
 use crate::blocks::groups::Groups;
 use crate::blocks::labels::paired;
 use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::refine_sub::{best_of_sub_starts, iterate_sub_about, SubWorkspace};
 use crate::blocks::rotation::{matmul, Rotation};
 use crate::blocks::starts::{principal_axes, Axes};
-use crate::methods::frame::{
-    candidate_rotations, norm, sub, PairLimits, RefBasis, CUTOFF_SLACK, MIN_RADIUS,
-};
+use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, CUTOFF_SLACK, MIN_RADIUS};
 use crate::{Error, Point, Result, SubAlignment};
 
 /// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid; frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
@@ -391,7 +391,7 @@ impl MotifSearch {
         })
     }
 
-    /// Runs `align` of one motif against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; the error of the first failing structure is returned.
+    /// Runs `align` of one motif against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of the motif itself are returned unwrapped and first.
     pub fn one_to_many<L: Eq + Hash + Clone + Debug + Sync>(
         &self,
         motif: &[Point],

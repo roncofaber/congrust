@@ -1,4 +1,5 @@
 import pickle
+import time
 
 import numpy as np
 import pytest
@@ -225,6 +226,16 @@ def test_validation_errors(rng):
         search.align(a[:, :2], b, sa, sb)
     with pytest.raises(ValueError):
         search.align(np.full((3, 3), np.nan), b[:3], ["A"] * 3, ["A"] * 3)
+
+
+def test_huge_tolerance_is_bounded(rng):
+    n = 40
+    a = rng.uniform(-4, 4, (n, 3))
+    b = rng.uniform(-4, 4, (n, 3))
+    start = time.monotonic()
+    with pytest.raises(ValueError, match="limit"):
+        congrust.CommonSearch(1e3).align(a, b, ["X"] * n, ["X"] * n)
+    assert time.monotonic() - start < 30
 
 
 def test_clique_source_is_listed():

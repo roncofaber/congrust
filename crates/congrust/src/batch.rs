@@ -143,6 +143,11 @@ impl Slot<'_> {
         }
     }
 
+    fn write_summary(self, distance: f64, code: u8) {
+        *self.distance = distance;
+        *self.source = code;
+    }
+
     fn write_identity(self, centre: Point) {
         *self.distance = 0.0;
         *self.source = Source::Identity.code();
@@ -350,8 +355,11 @@ pub fn all_pairs<A: Aligner>(
                 if !symmetric {
                     let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
                     if reverse.distance < forward.distance {
-                        let back = m.transposed(&reverse, set.get(i))?;
-                        slot.write(&back);
+                        if slot.is_full() {
+                            slot.write(&m.transposed(&reverse, set.get(i))?);
+                        } else {
+                            slot.write_summary(reverse.distance, reverse.source.code());
+                        }
                         return Ok(());
                     }
                 }

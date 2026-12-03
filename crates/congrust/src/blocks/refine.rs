@@ -96,16 +96,22 @@ pub fn iterate(
         matched.extend(perm.iter().map(|&j| target[j as usize]));
         let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
-        rotate_into(rotated, &rotation, s, target);
-        assign_into(reference, rotated, groups, assignment, next, true)?;
-        if next == perm || iteration >= max_iter {
-            return Ok(Alignment::new(
+        let done = |perm: &[u32]| {
+            Alignment::new(
                 distance,
                 rotation,
                 [0.0; 3],
                 inverted,
-                Permutation(perm.clone()),
-            ));
+                Permutation(perm.to_vec()),
+            )
+        };
+        if iteration >= max_iter {
+            return Ok(done(perm));
+        }
+        rotate_into(rotated, &rotation, s, target);
+        assign_into(reference, rotated, groups, assignment, next, true)?;
+        if next == perm {
+            return Ok(done(perm));
         }
         std::mem::swap(perm, next);
     }

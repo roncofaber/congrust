@@ -20,6 +20,26 @@ pub fn centered(points: &[Point]) -> (Vec<Point>, Point) {
     (shifted, c)
 }
 
+pub(crate) fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn norm(a: Point) -> f64 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+pub(crate) fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub(crate) fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
 pub(crate) const MAX_SQUARED_NORM: f64 = 1e300;
 
 pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()> {

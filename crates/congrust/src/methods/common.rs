@@ -11,16 +11,19 @@ use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::frame;
-use crate::blocks::geometry::{centered, centroid, check_finite, check_labelled, check_magnitude};
+use crate::blocks::geometry::{centroid, check_labelled, norm, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::refine::{rotate_into, Start};
 use crate::blocks::refine_common::{best_of, iterate, CommonFit, CommonWorkspace};
 use crate::blocks::rotation::Rotation;
-use crate::methods::frame::{candidate_rotations, norm, sub, PairLimits, RefBasis, MIN_RADIUS};
+use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, MIN_RADIUS};
 use crate::{CommonAlignment, Error, Point, Result, Side};
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// Cap on the atom-pair evaluations of one frames search, with each hit counting `HIT_COST` for its sort; about a few seconds of work.
+const MAX_FRAME_WORK: u64 = 6_000_000_000;
+const HIT_COST: usize = 16;
 const UNBOUNDED_RADIUS: f64 = 1e150;
 /// Frame candidates from pairs of basis atoms are enough when one of them matches this many atoms; otherwise single-vector candidates are added.
 const ENOUGH_MATCHED: usize = 3;
@@ -204,6 +207,7 @@ pub struct CommonSearchWorkspace {
     rotations: Vec<(Rotation, bool)>,
     more: Vec<(Rotation, bool)>,
     counting: Counting,
+    work: u64,
 }
 
 #[derive(Debug, Default)]
@@ -339,18 +343,7 @@ impl CommonSearch {
             ));
         }
         for (points, labels) in [(a, a_labels), (b, b_labels)] {
-            if points.len() != labels.len() {
-                return Err(Error::ShapeMismatch {
-                    expected: points.len(),
-                    found: labels.len(),
-                });
-            }
-            if points.is_empty() {
-                return Err(Error::Empty);
-            }
-            check_finite(points)?;
-            let (centred, centroid) = centered(points);
-            check_magnitude(&centred, &centroid)?;
+            check_labelled(points, labels.len())?;
         }
         let swapped = b.len() < a.len();
         let first = self.solve(a, a_labels, b, b_labels, cell, swapped, ws)?;
@@ -434,7 +427,7 @@ impl CommonSearch {
 }
 
 impl CommonSearch {
-    /// Runs `align` of `a` against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; the error of the lowest-index failing structure is returned.
+    /// Runs `align` of `a` against many structures, each with an optional cell, over a thread pool. Results are in input order and independent of the thread count; a failing structure gives `Error::Structure` with its index (the lowest failing one); errors of `a` itself are returned unwrapped and first.
     pub fn one_to_many<L: Eq + Hash + Clone + Debug + Sync>(
         &self,
         a: &[Point],
@@ -564,6 +557,7 @@ impl<'a> Run<'a> {
     fn search(&self, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
         self.check_cell(ws)?;
         let mut top: Vec<Candidate> = Vec::new();
+        ws.work = 0;
         self.collect(false, &mut top, ws)?;
         if top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
             self.collect(true, &mut top, ws)?;
@@ -806,6 +800,11 @@ impl<'a> Run<'a> {
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
                     self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
+                    if ws.work > MAX_FRAME_WORK {
+                        return Err(Error::InvalidParameter(format!(
+                            "the frames search exceeded its limit of {MAX_FRAME_WORK} atom-pair evaluations; reduce tolerance, max_pairs or k_ref, or use smaller structures"
+                        )));
+                    }
                 }
                 ws.rotations = rotations;
             }
@@ -886,6 +885,8 @@ impl<'a> Run<'a> {
             self.cfg.tolerance,
             &mut ws.counting,
         );
+        ws.work +=
+            (centre.relative.len() * ws.relative.len() + HIT_COST * ws.counting.hits.len()) as u64;
         let candidate = Candidate {
             count,
             sum,

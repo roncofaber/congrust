@@ -1,10 +1,7 @@
+use crate::blocks::geometry::norm;
 use crate::Point;
 
 pub type Rotation = [[f64; 3]; 3];
-
-fn norm(v: Point) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
 
 pub fn from_euler_zyz(a: f64, b: f64, g: f64) -> Rotation {
     let (sa, ca) = a.sin_cos();

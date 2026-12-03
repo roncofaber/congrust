@@ -1,24 +1,9 @@
+use crate::blocks::geometry::{cross, dot, norm};
 use crate::blocks::rotation::Rotation;
 use crate::Point;
 
 const MIN_PRIMARY: f64 = 1e-8;
 const MIN_ORTHOGONAL: f64 = 1e-6;
-
-fn dot(a: Point, b: Point) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn norm(a: Point) -> f64 {
-    dot(a, a).sqrt()
-}
-
-fn cross(a: Point, b: Point) -> Point {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 
 pub fn frame(u: Point, v: Point) -> Option<Rotation> {
     let nu = norm(u);
