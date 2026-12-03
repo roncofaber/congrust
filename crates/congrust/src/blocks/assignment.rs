@@ -10,10 +10,11 @@ pub struct Workspace {
     path: Vec<usize>,
     row_of_col: Vec<usize>,
     col_of_row: Vec<usize>,
-    col_done: Vec<bool>,
+    remaining: Vec<usize>,
     visited_cols: Vec<usize>,
     pub(crate) cost: Vec<f64>,
     group_v: Vec<Vec<f64>>,
+    pub(crate) chosen: Vec<u32>,
 }
 
 impl Workspace {
@@ -39,7 +40,6 @@ impl Workspace {
         self.row_of_col.resize(n_cols, UNASSIGNED);
         self.col_of_row.clear();
         self.col_of_row.resize(n_rows, UNASSIGNED);
-        self.col_done.resize(n_cols, false);
         self.visited_cols.clear();
     }
 }
@@ -65,6 +65,20 @@ pub fn solve_warm(
     n_cols: usize,
     warm: bool,
 ) -> Result<(Vec<u32>, f64)> {
+    let mut cols = Vec::new();
+    let total = solve_warm_into(ws, cost, n_rows, n_cols, warm, &mut cols, false)?;
+    Ok((cols, total))
+}
+
+pub(crate) fn solve_warm_into(
+    ws: &mut Workspace,
+    cost: &[f64],
+    n_rows: usize,
+    n_cols: usize,
+    warm: bool,
+    cols: &mut Vec<u32>,
+    prechecked: bool,
+) -> Result<f64> {
     if n_rows > n_cols {
         return Err(Error::InvalidCost(format!(
             "{n_rows} rows exceed {n_cols} columns"
@@ -79,14 +93,13 @@ pub fn solve_warm(
             cost.len()
         )));
     }
-    if cost.iter().any(|c| !c.is_finite()) {
-        return Err(Error::InvalidCost("cost contains NaN or infinity".into()));
-    }
-    let bound = f64::MAX / (2.0 * (n_rows as f64 + n_cols as f64));
-    if cost.iter().any(|c| c.abs() > bound) {
-        return Err(Error::InvalidCost(
-            "cost entries are too large for the dual variables".into(),
-        ));
+    let bound = cost_bound(n_rows, n_cols);
+    if !prechecked && !cost.iter().all(|c| c.abs() <= bound) {
+        return Err(if cost.iter().any(|c| !c.is_finite()) {
+            Error::InvalidCost("cost contains NaN or infinity".into())
+        } else {
+            Error::InvalidCost("cost entries are too large for the dual variables".into())
+        });
     }
 
     let keep_v = warm && n_rows == n_cols && ws.v.len() == n_cols;
@@ -107,19 +120,20 @@ pub fn solve_warm(
     }
 
     let mut total = 0.0;
-    let cols = ws
-        .col_of_row
-        .iter()
-        .enumerate()
-        .map(|(i, &j)| {
-            total += cost[i * n_cols + j];
-            j as u32
-        })
-        .collect();
+    cols.clear();
+    cols.extend(ws.col_of_row.iter().enumerate().map(|(i, &j)| {
+        total += cost[i * n_cols + j];
+        j as u32
+    }));
     if !total.is_finite() {
         return Err(Error::InvalidCost("total cost is not finite".into()));
     }
-    Ok((cols, total))
+    Ok(total)
+}
+
+/// Largest absolute cost entry the dual variables can hold.
+pub(crate) fn cost_bound(n_rows: usize, n_cols: usize) -> f64 {
+    f64::MAX / (2.0 * (n_rows as f64 + n_cols as f64))
 }
 
 fn shortest_augmenting_path(
@@ -128,49 +142,58 @@ fn shortest_augmenting_path(
     n_cols: usize,
     start: usize,
 ) -> Result<usize> {
-    ws.shortest.fill(f64::INFINITY);
-    ws.col_done.fill(false);
-    ws.visited_cols.clear();
+    let Workspace {
+        u,
+        v,
+        shortest,
+        path,
+        row_of_col,
+        remaining,
+        visited_cols,
+        ..
+    } = ws;
+    shortest.fill(f64::INFINITY);
+    remaining.clear();
+    remaining.extend(0..n_cols);
+    visited_cols.clear();
 
     let mut min_val = 0.0;
     let mut row = start;
     loop {
-        let base = row * n_cols;
-        let offset = min_val - ws.u[row];
-        let mut best_col = UNASSIGNED;
+        let row_cost = &cost[row * n_cols..(row + 1) * n_cols];
+        let offset = min_val - u[row];
+        let mut best_pos = UNASSIGNED;
         let mut best_val = f64::INFINITY;
-        for j in 0..n_cols {
-            if ws.col_done[j] {
-                continue;
+        for (pos, &j) in remaining.iter().enumerate() {
+            let reduced = offset + row_cost[j] - v[j];
+            let s = &mut shortest[j];
+            if reduced < *s {
+                *s = reduced;
+                path[j] = row;
             }
-            let reduced = offset + cost[base + j] - ws.v[j];
-            if reduced < ws.shortest[j] {
-                ws.shortest[j] = reduced;
-                ws.path[j] = row;
-            }
-            if ws.shortest[j] < best_val {
-                best_val = ws.shortest[j];
-                best_col = j;
+            if *s < best_val {
+                best_val = *s;
+                best_pos = pos;
             }
         }
-        if best_col == UNASSIGNED {
+        if best_pos == UNASSIGNED {
             return Err(Error::InvalidCost("no free column is reachable".into()));
         }
+        let best_col = remaining.remove(best_pos);
         min_val = best_val;
-        ws.col_done[best_col] = true;
-        ws.visited_cols.push(best_col);
-        if ws.row_of_col[best_col] == UNASSIGNED {
-            ws.u[start] += min_val;
-            for &j in &ws.visited_cols {
-                let delta = min_val - ws.shortest[j];
+        visited_cols.push(best_col);
+        if row_of_col[best_col] == UNASSIGNED {
+            u[start] += min_val;
+            for &j in visited_cols.iter() {
+                let delta = min_val - shortest[j];
                 if j != best_col {
-                    ws.u[ws.row_of_col[j]] += delta;
+                    u[row_of_col[j]] += delta;
                 }
-                ws.v[j] -= delta;
+                v[j] -= delta;
             }
             return Ok(best_col);
         }
-        row = ws.row_of_col[best_col];
+        row = row_of_col[best_col];
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use crate::blocks::assignment::{solve_warm, Workspace};
+use crate::blocks::assignment::{cost_bound, solve_warm_into, Workspace};
 use crate::{Error, Permutation, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,21 +150,41 @@ pub fn assign_rect_into(
         .enumerate()
     {
         cost.clear();
+        let bound = cost_bound(rows.len(), cols.len());
+        let mut in_bounds = true;
         for &i in rows {
             let r = reference[i as usize];
             for &j in cols {
                 let t = target[j as usize];
-                cost.push((0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>());
+                let (dx, dy, dz) = (r[0] - t[0], r[1] - t[1], r[2] - t[2]);
+                let c = dx * dx + dy * dy + dz * dz;
+                in_bounds &= c.abs() <= bound;
+                cost.push(c);
             }
         }
         ws.swap_duals(g);
-        let solved = solve_warm(ws, &cost, rows.len(), cols.len(), warm);
+        let mut chosen = std::mem::take(&mut ws.chosen);
+        let solved = solve_warm_into(
+            ws,
+            &cost,
+            rows.len(),
+            cols.len(),
+            warm,
+            &mut chosen,
+            in_bounds,
+        );
         ws.swap_duals(g);
-        let (chosen, group_total) = solved?;
-        for (a, &c) in chosen.iter().enumerate() {
-            perm[rows[a] as usize] = cols[c as usize];
+        if let Ok(group_total) = solved {
+            for (a, &c) in chosen.iter().enumerate() {
+                perm[rows[a] as usize] = cols[c as usize];
+            }
+            total += group_total;
         }
-        total += group_total;
+        ws.chosen = chosen;
+        if let Err(e) = solved {
+            ws.cost = cost;
+            return Err(e);
+        }
     }
     ws.cost = cost;
     Ok(total)

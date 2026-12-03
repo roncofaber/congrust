@@ -29,6 +29,7 @@ pub struct Workspace {
     matched: Vec<Point>,
     perm: Vec<u32>,
     next: Vec<u32>,
+    best: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,9 +48,9 @@ pub fn best_of_starts(
     max_iter: usize,
     ws: &mut Workspace,
 ) -> Result<Alignment> {
-    let mut best: Option<Alignment> = None;
+    let mut best: Option<(f64, Rotation, bool, Source)> = None;
     for start in starts {
-        let candidate = iterate(
+        let (rotation, distance) = iterate_core(
             reference,
             target,
             groups,
@@ -57,16 +58,23 @@ pub fn best_of_starts(
             start.inverted,
             max_iter,
             ws,
-        )?
-        .with_source(start.source);
-        if best
-            .as_ref()
-            .is_none_or(|b| candidate.distance < b.distance)
-        {
-            best = Some(candidate);
+        )?;
+        if best.as_ref().is_none_or(|b| distance < b.0) {
+            best = Some((distance, rotation, start.inverted, start.source));
+            ws.best.clear();
+            ws.best.extend_from_slice(&ws.perm);
         }
     }
-    best.ok_or_else(|| Error::InvalidParameter("at least one start is required".into()))
+    let (distance, rotation, inverted, source) =
+        best.ok_or_else(|| Error::InvalidParameter("at least one start is required".into()))?;
+    Ok(Alignment::new(
+        distance,
+        rotation,
+        [0.0; 3],
+        inverted,
+        Permutation(ws.best.clone()),
+    )
+    .with_source(source))
 }
 
 /// Inputs must be centred, finite, and match `groups`; `translation` of the result is left at zero.
@@ -79,6 +87,27 @@ pub fn iterate(
     max_iter: usize,
     ws: &mut Workspace,
 ) -> Result<Alignment> {
+    let (rotation, distance) =
+        iterate_core(reference, target, groups, start, inverted, max_iter, ws)?;
+    Ok(Alignment::new(
+        distance,
+        rotation,
+        [0.0; 3],
+        inverted,
+        Permutation(ws.perm.clone()),
+    ))
+}
+
+/// As `iterate`, leaving the permutation in `ws.perm`.
+fn iterate_core(
+    reference: &[Point],
+    target: &[Point],
+    groups: &Groups,
+    start: [[f64; 3]; 3],
+    inverted: bool,
+    max_iter: usize,
+    ws: &mut Workspace,
+) -> Result<(Rotation, f64)> {
     let s = if inverted { -1.0 } else { 1.0 };
     let Workspace {
         assignment,
@@ -86,6 +115,7 @@ pub fn iterate(
         matched,
         perm,
         next,
+        ..
     } = ws;
 
     rotate_into(rotated, &start, s, target);
@@ -96,22 +126,13 @@ pub fn iterate(
         matched.extend(perm.iter().map(|&j| target[j as usize]));
         let (rotation, distance) = fit_centered(reference, matched, inverted);
         iteration += 1;
-        let done = |perm: &[u32]| {
-            Alignment::new(
-                distance,
-                rotation,
-                [0.0; 3],
-                inverted,
-                Permutation(perm.to_vec()),
-            )
-        };
         if iteration >= max_iter {
-            return Ok(done(perm));
+            return Ok((rotation, distance));
         }
         rotate_into(rotated, &rotation, s, target);
         assign_into(reference, rotated, groups, assignment, next, true)?;
         if next == perm {
-            return Ok(done(perm));
+            return Ok((rotation, distance));
         }
         std::mem::swap(perm, next);
     }
