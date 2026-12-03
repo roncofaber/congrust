@@ -40,7 +40,7 @@ pub struct BranchBoundAlign {
     seed: Seed,
     strict: bool,
     iterative: IterativeAlign,
-    spherical: Option<SphericalAlign>,
+    spherical: Result<SphericalAlign>,
 }
 
 impl BranchBoundAlign {
@@ -52,7 +52,7 @@ impl BranchBoundAlign {
             seed: Seed::Spherical,
             strict: false,
             iterative: IterativeAlign::new(groups.clone()),
-            spherical: SphericalAlign::new(groups.clone(), SEED_SCALE, SEED_LMAX).ok(),
+            spherical: SphericalAlign::new(groups.clone(), SEED_SCALE, SEED_LMAX),
             groups,
         }
     }
@@ -98,7 +98,7 @@ impl BranchBoundAlign {
             ));
         }
         self.iterative.max_iter = max_iter;
-        self.spherical = self.spherical.and_then(|s| s.with_max_iter(max_iter).ok());
+        self.spherical = self.spherical.and_then(|s| s.with_max_iter(max_iter));
         Ok(self)
     }
 
@@ -259,7 +259,7 @@ pub struct BranchBoundPrepared {
     centred: Vec<Point>,
     centroid: Point,
     norms: Vec<f64>,
-    iterative: IterativePrepared,
+    iterative: Option<IterativePrepared>,
     spherical: Option<SphericalPrepared>,
 }
 
@@ -292,17 +292,15 @@ impl Aligner for BranchBoundAlign {
         let (centred, centroid) = centered(structure);
         check_magnitude(&centred, &centroid)?;
         let spherical = match (self.seed, &self.spherical) {
-            (Seed::Spherical, Some(method)) => Some(method.prepare(structure)?),
-            (Seed::Spherical, None) => {
-                return Err(Error::InvalidParameter(
-                    "the spherical seed is unavailable".into(),
-                ))
-            }
+            (Seed::Spherical, Ok(method)) => Some(method.prepare(structure)?),
+            (Seed::Spherical, Err(e)) => return Err(e.clone()),
             _ => None,
         };
         Ok(BranchBoundPrepared {
             norms: norms(&centred),
-            iterative: self.iterative.prepare(structure)?,
+            iterative: (self.seed != Seed::None)
+                .then(|| self.iterative.prepare(structure))
+                .transpose()?,
             spherical,
             centred,
             centroid,
@@ -313,7 +311,7 @@ impl Aligner for BranchBoundAlign {
         BranchBoundWorkspace {
             bounds: bnb_bounds::Workspace::default(),
             refine: refine::Workspace::default(),
-            spherical: self.spherical.as_ref().map(|m| m.workspace()),
+            spherical: self.spherical.as_ref().ok().map(|m| m.workspace()),
         }
     }
 
@@ -332,14 +330,15 @@ impl Aligner for BranchBoundAlign {
         )?;
         let mut incumbent: Option<Alignment> = None;
         if self.seed != Seed::None {
-            incumbent = Some(self.iterative.align_prepared(
-                &reference.iterative,
-                &target.iterative,
-                &mut ws.refine,
-            )?);
+            let (Some(r), Some(t)) = (&reference.iterative, &target.iterative) else {
+                return Err(Error::InvalidParameter(
+                    "structures were prepared for a different seed".into(),
+                ));
+            };
+            incumbent = Some(self.iterative.align_prepared(r, t, &mut ws.refine)?);
         }
         if self.seed == Seed::Spherical {
-            if let (Some(method), Some(r), Some(t), Some(sws)) = (
+            if let (Ok(method), Some(r), Some(t), Some(sws)) = (
                 &self.spherical,
                 &reference.spherical,
                 &target.spherical,
@@ -386,7 +385,7 @@ impl Aligner for BranchBoundAlign {
         while let Some(&top) = heap.peek() {
             let distance = incumbent.as_ref().map_or(f64::INFINITY, |a| a.distance);
             if top.lb.max(0.0).sqrt() >= distance - self.tolerance(distance)
-                || false
+                || computed >= self.max_cubes
             {
                 break;
             }

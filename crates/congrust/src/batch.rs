@@ -388,14 +388,24 @@ pub fn all_pairs<A: Aligner>(
                 let forward = m.align_prepared(&prepared[i], &prepared[j], ws)?;
                 if !symmetric {
                     let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
-                    if reverse.distance < forward.distance {
-                        if slot.is_full() {
-                            slot.write(&m.transposed(&reverse, set.get(i))?);
-                        } else {
-                            slot.write_summary(&reverse);
-                        }
-                        return Ok(());
+                    let use_reverse = reverse.distance < forward.distance;
+                    let (mut kept, other) = if use_reverse {
+                        (reverse, forward)
+                    } else {
+                        (forward, reverse)
+                    };
+                    if let (Some(a), Some(b)) = (kept.lower_bound, other.lower_bound) {
+                        kept.lower_bound = Some(a.max(b).min(kept.distance));
+                        kept.certified |= other.certified;
                     }
+                    if use_reverse && slot.is_full() {
+                        slot.write(&m.transposed(&kept, set.get(i))?);
+                    } else if use_reverse {
+                        slot.write_summary(&kept);
+                    } else {
+                        slot.write(&kept);
+                    }
+                    return Ok(());
                 }
                 slot.write(&forward);
                 Ok(())
