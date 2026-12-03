@@ -137,6 +137,7 @@ impl Layout {
         self.dims == other.dims
             && self.sigma == other.sigma
             && self.volume == other.volume
+            && self.inverse == other.inverse
             && self.modes.len() == other.modes.len()
     }
 }
@@ -364,7 +365,7 @@ pub fn overlap_grid(
 }
 
 /// Periodic 3D local maxima of the grid, largest first. Ties are broken towards the lower flat
-/// index, so a plateau yields one peak.
+/// index: of two equal neighbouring values only the lower-index one is a peak.
 pub fn peaks(grid: &Grid3, n: usize) -> Vec<([usize; 3], f64)> {
     let [n0, n1, n2] = grid.dims;
     let v = &grid.values;
@@ -470,14 +471,24 @@ mod tests {
 
     #[test]
     fn rotated_factors_match_transformed_structure() {
-        let l = [6.0; 3];
-        let cell = ortho(l);
+        let h = 3f64.sqrt() / 2.0;
+        let hex = Cell::new([[6.0, 0.0, 0.0], [-3.0, 6.0 * h, 0.0], [0.0, 0.0, 7.0]]).unwrap();
+        for cell in [ortho([6.0; 3]), hex] {
+            check_rotated(&cell);
+        }
+    }
+
+    fn check_rotated(cell: &Cell) {
         let mut rng = ChaCha8Rng::seed_from_u64(3);
         let groups = Groups::new(vec![(0..5).collect(), (5..9).collect()], 9).unwrap();
-        let b = random_points(&mut rng, 9, l);
-        let layout = Layout::new(&cell, 0.8).unwrap();
+        let lat = cell.lattice();
+        let b: Vec<Point> = random_points(&mut rng, 9, [1.0; 3])
+            .iter()
+            .map(|f| [0, 1, 2].map(|c| (0..3).map(|a| f[a] * lat[a][c]).sum()))
+            .collect();
+        let layout = Layout::new(cell, 0.8).unwrap();
         let fb = Factors::new(&layout, &b, &groups).unwrap();
-        for op in lattice_ops(&cell, true) {
+        for op in lattice_ops(cell, true) {
             let moved: Vec<Point> = b
                 .iter()
                 .map(|p| {
@@ -494,6 +505,20 @@ mod tests {
                 assert!((x - y).norm() < 1e-9, "{x} vs {y}");
             }
         }
+    }
+
+    #[test]
+    fn peak_ties_go_to_the_lower_index() {
+        let layout = Layout::new(&ortho([11.0; 3]), 1.5).unwrap();
+        let mut grid = Grid3::new(&layout);
+        let [n0, n1, n2] = grid.dims();
+        let at = |i: usize, j: usize, k: usize| (i * n1 + j) * n2 + k;
+        assert!(n0 > 3 && n1 > 3 && n2 > 3);
+        grid.values[at(1, 1, 1)] = 1.0;
+        grid.values[at(1, 1, 2)] = 1.0;
+        grid.values[at(3, 3, 3)] = 0.5;
+        let found = peaks(&grid, 5);
+        assert_eq!(found, vec![([1, 1, 1], 1.0), ([3, 3, 3], 0.5)]);
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn determinant(m: &IntMatrix) -> i32 {
 }
 
 /// Integer matrices with entries in {-1, 0, 1} that preserve the row metric, identity first,
-/// then in lexicographic order of the entries (0, 1, -1). Inversions (s = -1) only if `invert`.
+/// then in increasing base-3 code of the entries (digits 0, 1, -1; the first entry varies fastest). Inversions (s = -1) only if `invert`.
 pub(crate) fn lattice_ops(cell: &Cell, invert: bool) -> Vec<LatticeOp> {
     let l = *cell.lattice();
     let linv = inverse(&l);
@@ -143,6 +143,14 @@ mod tests {
             }
             assert!(s.abs() == 1.0);
         }
+    }
+
+    #[test]
+    fn hexagonal_has_24_ops() {
+        let h = 3f64.sqrt() / 2.0;
+        let c = Cell::new([[4.0, 0.0, 0.0], [-2.0, 4.0 * h, 0.0], [0.0, 0.0, 6.0]]).unwrap();
+        assert_eq!(symmetry_ops(&c, true).len(), 24);
+        assert_eq!(symmetry_ops(&c, false).len(), 12);
     }
 
     #[test]
