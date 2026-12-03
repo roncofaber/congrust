@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 
-use crate::blocks::geometry::centroid;
+use crate::blocks::cell::Cell;
 use crate::{Aligner, Alignment, Error, Permutation, Point, Result, Source};
 
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +51,10 @@ pub struct BatchResult {
     pub shape: (usize, usize),
     pub n_atoms: usize,
     pub distance: Vec<f64>,
+    /// `distance / sqrt(n_atoms)` per cell, filled in every output mode.
+    pub rmsd: Vec<f64>,
+    /// The largest single-atom deviation per cell, filled in every output mode.
+    pub max_deviation: Vec<f64>,
     pub rotation: Vec<[[f64; 3]; 3]>,
     pub translation: Vec<Point>,
     pub inverted: Vec<bool>,
@@ -61,8 +65,8 @@ pub struct BatchResult {
     pub lower_bound: Vec<f64>,
     /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
     pub certified: Vec<bool>,
-    /// Whether the alignments follow the periodic convention.
-    pub periodic: bool,
+    /// The cell of periodic results.
+    pub cell: Option<Cell>,
 }
 
 pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
@@ -75,10 +79,12 @@ pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
 }
 
 impl BatchResult {
-    fn new(shape: (usize, usize), n_atoms: usize, out: Output, periodic: bool) -> Result<Self> {
+    fn new(shape: (usize, usize), n_atoms: usize, out: Output, cell: Option<Cell>) -> Result<Self> {
         let too_large = Error::OutOfMemory { bytes: usize::MAX };
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
+        let rmsd = zeroed(cells, 0.0)?;
+        let max_deviation = zeroed(cells, 0.0)?;
         let sources = zeroed(cells, 0u8)?;
         let lower_bound = zeroed(cells, f64::NAN)?;
         let certified = zeroed(cells, false)?;
@@ -87,6 +93,8 @@ impl BatchResult {
                 shape,
                 n_atoms,
                 distance,
+                rmsd,
+                max_deviation,
                 rotation: Vec::new(),
                 translation: Vec::new(),
                 inverted: Vec::new(),
@@ -94,7 +102,7 @@ impl BatchResult {
                 sources,
                 lower_bound,
                 certified,
-                periodic,
+                cell,
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
@@ -102,6 +110,8 @@ impl BatchResult {
             shape,
             n_atoms,
             distance,
+            rmsd,
+            max_deviation,
             rotation: zeroed(cells, [[0.0; 3]; 3])?,
             translation: zeroed(cells, [0.0; 3])?,
             inverted: zeroed(cells, false)?,
@@ -109,8 +119,12 @@ impl BatchResult {
             sources,
             lower_bound,
             certified,
-            periodic,
+            cell,
         })
+    }
+
+    pub fn periodic(&self) -> bool {
+        self.cell.is_some()
     }
 
     fn alignment(&self, k: usize) -> Alignment {
@@ -122,8 +136,10 @@ impl BatchResult {
             self.inverted[k],
             Permutation(self.permutation[k * n..(k + 1) * n].to_vec()),
         );
+        a.rmsd = self.rmsd[k];
+        a.max_deviation = self.max_deviation[k];
         a.certified = self.certified[k];
-        a.periodic = self.periodic;
+        a.cell.clone_from(&self.cell);
         if !self.lower_bound[k].is_nan() {
             a.lower_bound = Some(self.lower_bound[k]);
         }
@@ -136,11 +152,13 @@ impl PartialEq for BatchResult {
         self.shape == other.shape
             && self.n_atoms == other.n_atoms
             && self.distance == other.distance
+            && self.rmsd == other.rmsd
+            && self.max_deviation == other.max_deviation
             && self.rotation == other.rotation
             && self.translation == other.translation
             && self.inverted == other.inverted
             && self.permutation == other.permutation
-            && self.periodic == other.periodic
+            && self.cell == other.cell
             && self.sources == other.sources
             && self.certified == other.certified
             && self.lower_bound.len() == other.lower_bound.len()
@@ -161,6 +179,8 @@ type FullSlot<'a> = (
 
 struct Slot<'a> {
     distance: &'a mut f64,
+    rmsd: &'a mut f64,
+    max_deviation: &'a mut f64,
     source: &'a mut u8,
     lower_bound: &'a mut f64,
     certified: &'a mut bool,
@@ -178,6 +198,8 @@ impl Slot<'_> {
 
     fn write_with_code(self, a: &Alignment, code: u8) {
         *self.distance = a.distance;
+        *self.rmsd = a.rmsd;
+        *self.max_deviation = a.max_deviation;
         *self.source = code;
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
@@ -191,19 +213,23 @@ impl Slot<'_> {
 
     fn write_summary(self, a: &Alignment) {
         *self.distance = a.distance;
+        *self.rmsd = a.rmsd;
+        *self.max_deviation = a.max_deviation;
         *self.source = a.source.code();
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
     }
 
-    fn write_identity(self, centre: Point) {
+    fn write_identity(self) {
         *self.distance = 0.0;
+        *self.rmsd = 0.0;
+        *self.max_deviation = 0.0;
         *self.source = Source::Identity.code();
         *self.lower_bound = 0.0;
         *self.certified = true;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
             *rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            *translation = centre;
+            *translation = [0.0; 3];
             *inverted = false;
             for (k, p) in permutation.iter_mut().enumerate() {
                 *p = k as u32;
@@ -213,6 +239,8 @@ impl Slot<'_> {
 
     fn write_copy(self, source: &BatchResult, k: usize) {
         *self.distance = source.distance[k];
+        *self.rmsd = source.rmsd[k];
+        *self.max_deviation = source.max_deviation[k];
         *self.source = source.sources[k];
         *self.lower_bound = source.lower_bound[k];
         *self.certified = source.certified[k];
@@ -234,6 +262,8 @@ fn fill<W: Send>(
     let n = result.n_atoms;
     let BatchResult {
         distance,
+        rmsd,
+        max_deviation,
         rotation,
         translation,
         inverted,
@@ -260,16 +290,20 @@ fn fill<W: Send>(
     if rotation.is_empty() {
         distance
             .par_iter_mut()
+            .zip(rmsd.par_iter_mut())
+            .zip(max_deviation.par_iter_mut())
             .zip(sources.par_iter_mut())
             .zip(lower_bound.par_iter_mut())
             .zip(certified.par_iter_mut())
             .enumerate()
-            .for_each_init(init, |w, (cell, (((d, src), lb), cert))| {
+            .for_each_init(init, |w, (cell, (((((d, rm), md), src), lb), cert))| {
                 run(
                     cell,
                     w,
                     Slot {
                         distance: d,
+                        rmsd: rm,
+                        max_deviation: md,
                         source: src,
                         lower_bound: lb,
                         certified: cert,
@@ -280,6 +314,8 @@ fn fill<W: Send>(
     } else {
         distance
             .par_iter_mut()
+            .zip(rmsd.par_iter_mut())
+            .zip(max_deviation.par_iter_mut())
             .zip(rotation.par_iter_mut())
             .zip(translation.par_iter_mut())
             .zip(inverted.par_iter_mut())
@@ -290,12 +326,14 @@ fn fill<W: Send>(
             .enumerate()
             .for_each_init(
                 init,
-                |w, (cell, (((((((d, r), t), i), p), src), lb), cert))| {
+                |w, (cell, (((((((((d, rm), md), r), t), i), p), src), lb), cert))| {
                     run(
                         cell,
                         w,
                         Slot {
                             distance: d,
+                            rmsd: rm,
+                            max_deviation: md,
                             source: src,
                             lower_bound: lb,
                             certified: cert,
@@ -423,7 +461,7 @@ fn run_grid<A: Aligner>(
         (references.len(), n_cols),
         m.groups().n_atoms(),
         out,
-        m.periodic(),
+        m.periodic_cell().cloned(),
     )?;
     fill(
         &mut result,
@@ -482,7 +520,8 @@ pub fn all_pairs<A: Aligner>(
         let symmetric = m.symmetric();
         let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
         let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
-        let mut triangle = BatchResult::new((1, starts[n]), n_atoms, out, m.periodic())?;
+        let mut triangle =
+            BatchResult::new((1, starts[n]), n_atoms, out, m.periodic_cell().cloned())?;
         fill(
             &mut triangle,
             || m.workspace(),
@@ -503,7 +542,7 @@ pub fn all_pairs<A: Aligner>(
                         kept.certified |= other.certified;
                     }
                     if use_reverse && slot.is_full() {
-                        slot.write(&m.transposed(&kept, set.get(i))?);
+                        slot.write(&m.transposed(&kept)?);
                     } else if use_reverse {
                         slot.write_summary(&kept);
                     } else {
@@ -515,23 +554,19 @@ pub fn all_pairs<A: Aligner>(
                 Ok(())
             },
         )?;
-        let mut result = BatchResult::new((n, n), n_atoms, out, m.periodic())?;
+        let mut result = BatchResult::new((n, n), n_atoms, out, m.periodic_cell().cloned())?;
         fill(
             &mut result,
             || (),
             |cell, _, slot| {
                 let (i, j) = (cell / n, cell % n);
                 match i.cmp(&j) {
-                    std::cmp::Ordering::Equal => slot.write_identity(if m.periodic() {
-                        [0.0; 3]
-                    } else {
-                        centroid(set.get(i))
-                    }),
+                    std::cmp::Ordering::Equal => slot.write_identity(),
                     std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
                     std::cmp::Ordering::Greater => {
                         let k = tri_index(j, i);
                         if slot.is_full() {
-                            let transposed = m.transposed(&triangle.alignment(k), set.get(i))?;
+                            let transposed = m.transposed(&triangle.alignment(k))?;
                             slot.write_with_code(&transposed, triangle.sources[k]);
                         } else {
                             slot.write_copy(&triangle, k);
@@ -629,15 +664,15 @@ mod tests {
     #[test]
     fn oversized_results_report_out_of_memory() {
         assert!(matches!(
-            BatchResult::new((usize::MAX, 2), 1, Output::Full, false),
+            BatchResult::new((usize::MAX, 2), 1, Output::Full, None),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly, false),
+            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly, None),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full, false),
+            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full, None),
             Err(Error::OutOfMemory { .. })
         ));
     }

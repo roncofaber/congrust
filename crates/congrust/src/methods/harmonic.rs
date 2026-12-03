@@ -233,7 +233,7 @@ impl Aligner for HarmonicAlign {
             &target.projection,
             &mut ws.search.coefficients,
         );
-        let mut best = search(
+        let best = search(
             &self.settings,
             &self.grid,
             &self.groups,
@@ -241,8 +241,12 @@ impl Aligner for HarmonicAlign {
             &target.centred,
             &mut ws.search,
         )?;
-        best.translation = reference.centroid;
-        Ok(best)
+        Ok(best.finish_centred(
+            &reference.centred,
+            &target.centred,
+            reference.centroid,
+            target.centroid,
+        ))
     }
 }
 

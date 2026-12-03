@@ -1,6 +1,4 @@
-use crate::alignment::periodic_transposed;
 use crate::blocks::cell::Cell;
-use crate::blocks::geometry::centroid;
 use crate::blocks::groups::Groups;
 use crate::{Alignment, Point, Result};
 
@@ -15,7 +13,7 @@ pub trait Aligner: Sync {
         true
     }
 
-    /// Whether the alignments follow the periodic convention, where the translation is not a centroid and the diagonal of `all_pairs` has translation zero.
+    /// Whether the alignments follow the periodic convention, whose results store their cell.
     fn periodic(&self) -> bool {
         self.periodic_cell().is_some()
     }
@@ -40,24 +38,8 @@ pub trait Aligner: Sync {
         self.align_prepared(&reference, &target, &mut ws)
     }
 
-    /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`;
-    /// `reference` is the raw coordinates of `B`, the reference of the returned alignment.
-    fn transposed(&self, forward: &Alignment, reference: &[Point]) -> Result<Alignment> {
-        if let Some(cell) = self.periodic_cell() {
-            return periodic_transposed(forward, cell);
-        }
-        let r = &forward.rotation;
-        let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
-        let mut transposed = Alignment::new(
-            forward.distance,
-            rotation,
-            centroid(reference),
-            forward.inverted,
-            forward.permutation.inverse()?,
-        )
-        .with_source(forward.source);
-        transposed.lower_bound = forward.lower_bound;
-        transposed.certified = forward.certified;
-        Ok(transposed)
+    /// Turns the result of aligning `B` onto `A` into the result of aligning `A` onto `B`.
+    fn transposed(&self, forward: &Alignment) -> Result<Alignment> {
+        forward.inverse()
     }
 }

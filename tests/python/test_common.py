@@ -105,7 +105,7 @@ def test_periodic_common_part_across_boundary(rng):
     assert result.periodic == "b"
     sign = -1.0 if result.inverted else 1.0
     unwrapped = b[result.pairs_b] + result.images @ CELL
-    moved = sign * (unwrapped - result.matched_centroid) @ result.rotation.T + result.translation
+    moved = sign * unwrapped @ result.rotation.T + result.translation
     np.testing.assert_allclose(moved, a[result.pairs_a], atol=1e-8)
     with pytest.raises(ValueError, match="periodic"):
         result.apply(b)
@@ -124,7 +124,7 @@ def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
     sign = -1.0 if result.inverted else 1.0
     unwrapped = big[result.pairs_a] + result.images @ CELL
-    moved = sign * (cluster[result.pairs_b] - result.matched_centroid) @ result.rotation.T
+    moved = sign * cluster[result.pairs_b] @ result.rotation.T
     np.testing.assert_allclose(moved + result.translation, unwrapped, atol=1e-8)
     np.testing.assert_allclose(result.apply(cluster)[result.pairs_b], unwrapped, atol=1e-8)
     assert congrust.CommonSearch(TOL).align(cluster, cluster, SYMBOLS, SYMBOLS).periodic is None

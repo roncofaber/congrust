@@ -3,23 +3,63 @@ use crate::{Error, Point, Result, Source};
 
 /// Result of matching a smaller structure (the reference) inside a larger one (the target).
 ///
-/// `aligned[i] = s * R @ (target_u[permutation[i]] - matched_centroid) + translation`, where `target_u` are the target positions unwrapped around the winning centre.
+/// `aligned[i] = s * R @ target_u[permutation[i]] + translation`, where `target_u` are the target positions unwrapped around the winning centre; `matched_centroid` is the centroid of the matched target atoms, kept for reference.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SubAlignment {
-    pub distance: f64,
-    pub rotation: [[f64; 3]; 3],
-    pub inverted: bool,
-    pub translation: Point,
-    pub matched_centroid: Point,
-    pub permutation: Vec<u32>,
-    pub unmatched: Vec<u32>,
-    pub images: Option<Vec<[i32; 3]>>,
-    pub swapped: bool,
-    pub source: Source,
+    pub(crate) distance: f64,
+    pub(crate) rotation: [[f64; 3]; 3],
+    pub(crate) inverted: bool,
+    pub(crate) translation: Point,
+    pub(crate) matched_centroid: Point,
+    pub(crate) permutation: Vec<u32>,
+    pub(crate) unmatched: Vec<u32>,
+    pub(crate) images: Option<Vec<[i32; 3]>>,
+    pub(crate) swapped: bool,
+    pub(crate) source: Source,
 }
 
 impl SubAlignment {
+    pub fn distance(&self) -> f64 {
+        self.distance
+    }
+
+    pub fn rotation(&self) -> &[[f64; 3]; 3] {
+        &self.rotation
+    }
+
+    pub fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    pub fn translation(&self) -> Point {
+        self.translation
+    }
+
+    pub fn matched_centroid(&self) -> Point {
+        self.matched_centroid
+    }
+
+    pub fn permutation(&self) -> &[u32] {
+        &self.permutation
+    }
+
+    pub fn unmatched(&self) -> &[u32] {
+        &self.unmatched
+    }
+
+    pub fn images(&self) -> Option<&[[i32; 3]]> {
+        self.images.as_deref()
+    }
+
+    pub fn swapped(&self) -> bool {
+        self.swapped
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
     pub fn rmsd(&self) -> f64 {
         self.distance / (self.permutation.len() as f64).sqrt()
     }
@@ -73,14 +113,9 @@ impl SubAlignment {
     fn transform(&self, p: Point) -> Point {
         let s = if self.inverted { -1.0 } else { 1.0 };
         let r = &self.rotation;
-        let d = [
-            p[0] - self.matched_centroid[0],
-            p[1] - self.matched_centroid[1],
-            p[2] - self.matched_centroid[2],
-        ];
         let mut out = [0.0; 3];
         for (k, o) in out.iter_mut().enumerate() {
-            *o = s * (r[k][0] * d[0] + r[k][1] * d[1] + r[k][2] * d[2]) + self.translation[k];
+            *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]) + self.translation[k];
         }
         out
     }
@@ -113,12 +148,15 @@ mod tests {
         target[2] = [-4.0, 7.0, 2.0];
         target[5] = [0.0, 8.0, -6.0];
         let matched: Vec<Point> = perm.iter().map(|&j| target[j as usize]).collect();
+        let mc = centroid(&matched);
+        let shift: Point =
+            std::array::from_fn(|k| s * (RZ[k][0] * mc[0] + RZ[k][1] * mc[1] + RZ[k][2] * mc[2]));
         let sub = SubAlignment {
             distance: 0.0,
             rotation: RZ,
             inverted,
-            translation: c_ref,
-            matched_centroid: centroid(&matched),
+            translation: std::array::from_fn(|k| c_ref[k] - shift[k]),
+            matched_centroid: mc,
             permutation: perm,
             unmatched: vec![1, 2, 5],
             images: None,

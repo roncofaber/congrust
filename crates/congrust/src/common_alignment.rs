@@ -7,33 +7,98 @@ pub enum Side {
     B,
 }
 
-/// Largest-common-part result: matched atom pairs of structures A and B, with the rigid motion that brings the B atoms onto the A atoms.
+/// Largest-common-part result: matched atom pairs of structures A and B, with the rigid motion that brings the B atoms onto the A atoms. `matched_centroid` is the centroid of the matched B atoms (unwrapped), kept for reference.
 ///
-/// With `a_u` and `b_u` the atoms of A and B, those of the periodic side (`periodic`) unwrapped by `images` as `unwrapped[pairs[k]] = original[pairs[k]] + images[k] @ lattice` and the other side unchanged, `aligned_b[k] = s * R @ (b_u[pairs_b[k]] - matched_centroid) + translation` lies within `tolerance` of `a_u[pairs_a[k]]`, with `s = -1` when `inverted`. Only the periodic side needs unwrapping: the other side is a cluster.
+/// With `a_u` and `b_u` the atoms of A and B, those of the periodic side (`periodic`) unwrapped by `images` as `unwrapped[pairs[k]] = original[pairs[k]] + images[k] @ lattice` and the other side unchanged, `aligned_b[k] = s * R @ b_u[pairs_b[k]] + translation` lies within `tolerance` of `a_u[pairs_a[k]]`, with `s = -1` when `inverted`. Only the periodic side needs unwrapping: the other side is a cluster.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CommonAlignment {
-    pub distance: f64,
-    pub rotation: [[f64; 3]; 3],
-    pub inverted: bool,
-    pub translation: Point,
-    pub matched_centroid: Point,
-    pub pairs_a: Vec<u32>,
-    pub pairs_b: Vec<u32>,
-    pub unmatched_a: Vec<u32>,
-    pub unmatched_b: Vec<u32>,
-    pub images: Option<Vec<[i32; 3]>>,
+    pub(crate) distance: f64,
+    pub(crate) rotation: [[f64; 3]; 3],
+    pub(crate) inverted: bool,
+    pub(crate) translation: Point,
+    pub(crate) matched_centroid: Point,
+    pub(crate) pairs_a: Vec<u32>,
+    pub(crate) pairs_b: Vec<u32>,
+    pub(crate) unmatched_a: Vec<u32>,
+    pub(crate) unmatched_b: Vec<u32>,
+    pub(crate) images: Option<Vec<[i32; 3]>>,
     /// The structure `images` belong to, `None` for a cluster match.
-    pub periodic: Option<Side>,
-    pub tolerance: f64,
-    pub source: Source,
-    pub upper_bound: Option<usize>,
-    pub exact_completed: bool,
+    pub(crate) periodic: Option<Side>,
+    pub(crate) tolerance: f64,
+    pub(crate) source: Source,
+    pub(crate) upper_bound: Option<usize>,
+    pub(crate) exact_completed: bool,
     /// False when the frames search stopped at `max_work` and refined the best candidates found so far; the result may then be smaller than the best common part.
-    pub search_complete: bool,
+    pub(crate) search_complete: bool,
 }
 
 impl CommonAlignment {
+    pub fn distance(&self) -> f64 {
+        self.distance
+    }
+
+    pub fn rotation(&self) -> &[[f64; 3]; 3] {
+        &self.rotation
+    }
+
+    pub fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    pub fn translation(&self) -> Point {
+        self.translation
+    }
+
+    pub fn matched_centroid(&self) -> Point {
+        self.matched_centroid
+    }
+
+    pub fn pairs_a(&self) -> &[u32] {
+        &self.pairs_a
+    }
+
+    pub fn pairs_b(&self) -> &[u32] {
+        &self.pairs_b
+    }
+
+    pub fn unmatched_a(&self) -> &[u32] {
+        &self.unmatched_a
+    }
+
+    pub fn unmatched_b(&self) -> &[u32] {
+        &self.unmatched_b
+    }
+
+    pub fn images(&self) -> Option<&[[i32; 3]]> {
+        self.images.as_deref()
+    }
+
+    /// The structure `images` belong to, `None` for a cluster match.
+    pub fn periodic(&self) -> Option<Side> {
+        self.periodic
+    }
+
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    pub fn upper_bound(&self) -> Option<usize> {
+        self.upper_bound
+    }
+
+    pub fn exact_completed(&self) -> bool {
+        self.exact_completed
+    }
+
+    pub fn search_complete(&self) -> bool {
+        self.search_complete
+    }
+
     pub fn n_matched(&self) -> usize {
         self.pairs_a.len()
     }
@@ -58,14 +123,9 @@ impl CommonAlignment {
         let r = &self.rotation;
         Ok(b.iter()
             .map(|p| {
-                let d = [
-                    p[0] - self.matched_centroid[0],
-                    p[1] - self.matched_centroid[1],
-                    p[2] - self.matched_centroid[2],
-                ];
                 let mut out = [0.0; 3];
                 for (k, o) in out.iter_mut().enumerate() {
-                    *o = s * (r[k][0] * d[0] + r[k][1] * d[1] + r[k][2] * d[2])
+                    *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
                         + self.translation[k];
                 }
                 out
@@ -107,12 +167,15 @@ mod tests {
             b[0] = [9.0, -3.0, 0.5];
             b[2] = [-4.0, 7.0, 2.0];
             let matched_b: Vec<Point> = pairs_b.iter().map(|&j| b[j as usize]).collect();
+            let mc = centroid(&matched_b);
             let mut common = CommonAlignment {
                 distance: 0.0,
                 rotation: RZ,
                 inverted,
-                translation: c_a,
-                matched_centroid: centroid(&matched_b),
+                translation: std::array::from_fn(|k| {
+                    c_a[k] - s * (RZ[k][0] * mc[0] + RZ[k][1] * mc[1] + RZ[k][2] * mc[2])
+                }),
+                matched_centroid: mc,
                 pairs_a: pairs_a.clone(),
                 pairs_b: pairs_b.clone(),
                 unmatched_a: vec![3],

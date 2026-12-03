@@ -530,11 +530,16 @@ impl Run<'_> {
         let mut matched = found.permutation.clone();
         matched.sort_unstable();
         unmatched.retain(|j| matched.binary_search(j).is_err());
+        let s = if found.inverted { -1.0 } else { 1.0 };
+        let (r, mc) = (&found.rotation, &found.matched_centroid);
+        let translation = std::array::from_fn(|k| {
+            self.motif.centroid[k] - s * (r[k][0] * mc[0] + r[k][1] * mc[1] + r[k][2] * mc[2])
+        });
         SubAlignment {
             distance: found.distance,
             rotation: found.rotation,
             inverted: found.inverted,
-            translation: self.motif.centroid,
+            translation,
             matched_centroid: found.matched_centroid,
             permutation: found.permutation,
             unmatched,

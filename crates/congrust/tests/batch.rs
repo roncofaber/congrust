@@ -40,13 +40,15 @@ fn many_to_many_equals_single_calls() {
         for j in 0..7 {
             let k = i * 7 + j;
             let a = m.align(rs.get(i), ts.get(j)).unwrap();
-            assert_eq!(res.distance[k], a.distance);
-            assert_eq!(res.rotation[k], a.rotation);
-            assert_eq!(res.translation[k], a.translation);
-            assert_eq!(res.inverted[k], a.inverted);
+            assert_eq!(res.distance[k], a.distance());
+            assert_eq!(res.rotation[k], *a.rotation());
+            assert_eq!(res.translation[k], a.translation());
+            assert_eq!(res.rmsd[k], a.rmsd());
+            assert_eq!(res.max_deviation[k], a.max_deviation());
+            assert_eq!(res.inverted[k], a.inverted());
             assert_eq!(
                 &res.permutation[k * N_ATOMS..(k + 1) * N_ATOMS],
-                &a.permutation.0[..]
+                &a.permutation().0[..]
             );
         }
     }
@@ -61,7 +63,7 @@ fn one_to_many_has_single_row() {
     let res = one_to_many(&m, &refs, &ts, Output::Full, None).unwrap();
     assert_eq!(res.shape, (1, 5));
     let a = m.align(&refs, ts.get(3)).unwrap();
-    assert_eq!(res.distance[3], a.distance);
+    assert_eq!(res.distance[3], a.distance());
 }
 
 #[test]
@@ -168,9 +170,9 @@ fn batch_reports_bounds() {
                 } else {
                     bound.align(set.get(j), set.get(i)).unwrap()
                 };
-                assert_eq!(full.lower_bound[k], single.lower_bound.unwrap());
-                assert_eq!(full.certified[k], single.certified);
-                assert!(!single.certified);
+                assert_eq!(full.lower_bound[k], single.lower_bound().unwrap());
+                assert_eq!(full.certified[k], single.certified());
+                assert!(!single.certified());
             }
         }
     }
@@ -450,9 +452,9 @@ fn best_of_never_worse_than_members() {
         let got = best.align(&a, &b).unwrap();
         let mut lowest = f64::INFINITY;
         for m in &members {
-            lowest = lowest.min(m.align(&a, &b).unwrap().distance);
+            lowest = lowest.min(m.align(&a, &b).unwrap().distance());
         }
-        assert_eq!(got.distance, lowest);
+        assert_eq!(got.distance(), lowest);
     }
 }
 

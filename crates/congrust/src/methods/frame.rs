@@ -422,7 +422,7 @@ impl Aligner for FrameAlign {
             }));
         }
 
-        let mut best = best_of_starts(
+        let best = best_of_starts(
             &reference.centred,
             &target.centred,
             &self.groups,
@@ -430,8 +430,12 @@ impl Aligner for FrameAlign {
             self.max_iter,
             refine,
         )?;
-        best.translation = reference.centroid;
-        Ok(best)
+        Ok(best.finish_centred(
+            &reference.centred,
+            &target.centred,
+            reference.centroid,
+            target.centroid,
+        ))
     }
 }
 

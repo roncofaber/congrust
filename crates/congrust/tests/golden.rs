@@ -1,5 +1,7 @@
 use congrust::blocks::groups::Groups;
-use congrust::{Aligner, Alignment, IterativeAlign, Point, SphericalAlign};
+use congrust::{
+    Aligner, Alignment, BranchBoundAlign, FrameAlign, IterativeAlign, Point, SphericalAlign,
+};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -125,19 +127,16 @@ fn record(out: &mut String, label: &str, a: &Alignment) {
     write!(
         out,
         "{label} {:016x} {}",
-        a.distance.to_bits(),
-        a.inverted as u8
+        a.distance().to_bits(),
+        a.inverted() as u8
     )
     .unwrap();
-    for row in &a.rotation {
+    for row in a.rotation() {
         for x in row {
             write!(out, " {:016x}", x.to_bits()).unwrap();
         }
     }
-    for x in &a.translation {
-        write!(out, " {:016x}", x.to_bits()).unwrap();
-    }
-    for j in &a.permutation.0 {
+    for j in &a.permutation().0 {
         write!(out, " {j}").unwrap();
     }
     out.push('\n');
@@ -179,5 +178,80 @@ fn golden_snapshot_is_stable() {
     assert_eq!(expected.lines().count(), actual.lines().count());
     for (e, a) in expected.lines().zip(actual.lines()) {
         assert_eq!(e, a);
+    }
+}
+
+fn deviations(reference: &[Point], aligned: &[Point]) -> (f64, f64) {
+    let norms: Vec<f64> = reference
+        .iter()
+        .zip(aligned)
+        .map(|(r, a)| (0..3).map(|k| (r[k] - a[k]).powi(2)).sum::<f64>().sqrt())
+        .collect();
+    let distance = norms.iter().map(|d| d * d).sum::<f64>().sqrt();
+    (distance, norms.into_iter().fold(0.0, f64::max))
+}
+
+fn results() -> Vec<(Vec<Point>, Vec<Point>, Alignment)> {
+    let mut out = Vec::new();
+    for (i, (reference, target, groups)) in pairs().into_iter().enumerate() {
+        let spherical = SphericalAlign::new(groups.clone(), 1.0, 8).unwrap();
+        let mut found = vec![
+            IterativeAlign::new(groups.clone())
+                .align(&reference, &target)
+                .unwrap(),
+            spherical.align(&reference, &target).unwrap(),
+            FrameAlign::new(groups.clone())
+                .align(&reference, &target)
+                .unwrap(),
+        ];
+        if i < 2 {
+            found.push(
+                BranchBoundAlign::new(groups)
+                    .align(&reference, &target)
+                    .unwrap(),
+            );
+        }
+        out.extend(
+            found
+                .into_iter()
+                .map(|a| (reference.clone(), target.clone(), a)),
+        );
+    }
+    out
+}
+
+#[test]
+fn apply_matches_reported_metrics() {
+    let all = results();
+    assert!(all.iter().any(|(_, _, a)| a.inverted()));
+    for (reference, target, a) in &all {
+        let (distance, max) = deviations(reference, &a.apply(target).unwrap());
+        assert!(
+            (distance - a.distance()).abs() < 1e-12,
+            "{distance} {}",
+            a.distance()
+        );
+        assert!((a.rmsd() - distance / (reference.len() as f64).sqrt()).abs() < 1e-12);
+        assert!(
+            (a.max_deviation() - max).abs() < 1e-12,
+            "{max} {}",
+            a.max_deviation()
+        );
+    }
+}
+
+#[test]
+fn inverse_round_trips() {
+    let all = results();
+    assert!(all.iter().any(|(_, _, a)| !a.inverted()));
+    for (_, target, a) in &all {
+        let inverse = a.inverse().unwrap();
+        assert_eq!(inverse.distance(), a.distance());
+        let back = inverse.apply(&a.apply(target).unwrap()).unwrap();
+        for (b, t) in back.iter().zip(target) {
+            for k in 0..3 {
+                assert!((b[k] - t[k]).abs() < 1e-12);
+            }
+        }
     }
 }

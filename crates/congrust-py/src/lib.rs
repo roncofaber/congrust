@@ -30,6 +30,8 @@ type Arrays<'py> = (
     i64,
     Option<f64>,
     bool,
+    f64,
+    f64,
 );
 
 type BatchArrays<'py> = (
@@ -41,6 +43,8 @@ type BatchArrays<'py> = (
     Bound<'py, PyArray1<u8>>,
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
 );
 
 fn value_error(e: impl ToString) -> PyErr {
@@ -84,17 +88,19 @@ fn aligner(
 }
 
 fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>> {
-    let rotation: Vec<Vec<f64>> = a.rotation.iter().map(|row| row.to_vec()).collect();
+    let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
     Ok((
-        a.distance,
+        a.distance(),
         PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-        PyArray1::from_slice(py, &a.translation),
-        a.inverted,
-        PyArray1::from_vec(py, a.permutation.0),
-        a.source.code(),
-        a.source.rank().map_or(-1, i64::from),
-        a.lower_bound,
-        a.certified,
+        PyArray1::from_slice(py, &a.translation()),
+        a.inverted(),
+        PyArray1::from_slice(py, &a.permutation().0),
+        a.source().code(),
+        a.source().rank().map_or(-1, i64::from),
+        a.lower_bound(),
+        a.certified(),
+        a.rmsd(),
+        a.max_deviation(),
     ))
 }
 
@@ -103,6 +109,8 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
     let source = PyArray1::from_vec(py, r.sources);
     let lower_bound = PyArray1::from_vec(py, r.lower_bound);
     let certified = PyArray1::from_vec(py, r.certified);
+    let rmsd = PyArray1::from_vec(py, r.rmsd);
+    let max_deviation = PyArray1::from_vec(py, r.max_deviation);
     if out == Output::DistancesOnly {
         return (
             distance,
@@ -113,6 +121,8 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
             source,
             lower_bound,
             certified,
+            rmsd,
+            max_deviation,
         );
     }
     let rotation = r.rotation.into_flattened().into_flattened();
@@ -126,6 +136,8 @@ fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArray
         source,
         lower_bound,
         certified,
+        rmsd,
+        max_deviation,
     )
 }
 
@@ -908,7 +920,6 @@ method_api!(Periodic, {
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let rotation = rotation_matrix(&rotation)?;
         let target = points(&target)?;
-        let method = self.method(permutation.len())?;
         let alignment = Alignment::new(
             0.0,
             rotation,
@@ -916,10 +927,8 @@ method_api!(Periodic, {
             inverted,
             Permutation(permutation),
         )
-        .with_periodic(true);
-        let moved = py
-            .detach(|| method.apply(&alignment, target))
-            .map_err(core_error)?;
+        .with_cell(Cell::new(self.lattice).map_err(core_error)?);
+        let moved = py.detach(|| alignment.apply(target)).map_err(core_error)?;
         let rows: Vec<Vec<f64>> = moved.iter().map(|p| p.to_vec()).collect();
         PyArray2::from_vec2(py, &rows).map_err(value_error)
     }
@@ -1093,8 +1102,8 @@ type SubArrays<'py> = (
 );
 
 fn sub_arrays<'py>(py: Python<'py>, a: SubAlignment) -> PyResult<SubArrays<'py>> {
-    let rotation: Vec<Vec<f64>> = a.rotation.iter().map(|row| row.to_vec()).collect();
-    let images = match &a.images {
+    let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
+    let images = match a.images() {
         None => None,
         Some(images) => {
             let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
@@ -1102,17 +1111,17 @@ fn sub_arrays<'py>(py: Python<'py>, a: SubAlignment) -> PyResult<SubArrays<'py>>
         }
     };
     Ok((
-        a.distance,
+        a.distance(),
         PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-        PyArray1::from_slice(py, &a.translation),
-        PyArray1::from_slice(py, &a.matched_centroid),
-        a.inverted,
-        PyArray1::from_vec(py, a.permutation),
-        PyArray1::from_vec(py, a.unmatched),
+        PyArray1::from_slice(py, &a.translation()),
+        PyArray1::from_slice(py, &a.matched_centroid()),
+        a.inverted(),
+        PyArray1::from_slice(py, a.permutation()),
+        PyArray1::from_slice(py, a.unmatched()),
         images,
-        a.swapped,
-        a.source.code(),
-        a.source.rank().map_or(-1, i64::from),
+        a.swapped(),
+        a.source().code(),
+        a.source().rank().map_or(-1, i64::from),
     ))
 }
 
@@ -1309,8 +1318,8 @@ fn common_arrays<'py>(
     let Some(a) = a else {
         return Ok(None);
     };
-    let rotation: Vec<Vec<f64>> = a.rotation.iter().map(|row| row.to_vec()).collect();
-    let images = match &a.images {
+    let rotation: Vec<Vec<f64>> = a.rotation().iter().map(|row| row.to_vec()).collect();
+    let images = match a.images() {
         None => None,
         Some(images) => {
             let rows: Vec<Vec<i32>> = images.iter().map(|i| i.to_vec()).collect();
@@ -1319,30 +1328,30 @@ fn common_arrays<'py>(
     };
     Ok(Some((
         (
-            a.distance,
+            a.distance(),
             PyArray2::from_vec2(py, &rotation).map_err(value_error)?,
-            PyArray1::from_slice(py, &a.translation),
-            PyArray1::from_slice(py, &a.matched_centroid),
-            a.inverted,
-            a.tolerance,
+            PyArray1::from_slice(py, &a.translation()),
+            PyArray1::from_slice(py, &a.matched_centroid()),
+            a.inverted(),
+            a.tolerance(),
         ),
         (
-            PyArray1::from_vec(py, a.pairs_a),
-            PyArray1::from_vec(py, a.pairs_b),
-            PyArray1::from_vec(py, a.unmatched_a),
-            PyArray1::from_vec(py, a.unmatched_b),
+            PyArray1::from_slice(py, a.pairs_a()),
+            PyArray1::from_slice(py, a.pairs_b()),
+            PyArray1::from_slice(py, a.unmatched_a()),
+            PyArray1::from_slice(py, a.unmatched_b()),
             images,
-            a.periodic.map(|side| match side {
+            a.periodic().map(|side| match side {
                 Side::A => "a",
                 Side::B => "b",
             }),
         ),
         (
-            a.source.code(),
-            a.source.rank().map_or(-1, i64::from),
-            a.upper_bound,
-            a.exact_completed,
-            a.search_complete,
+            a.source().code(),
+            a.source().rank().map_or(-1, i64::from),
+            a.upper_bound(),
+            a.exact_completed(),
+            a.search_complete(),
         ),
     )))
 }

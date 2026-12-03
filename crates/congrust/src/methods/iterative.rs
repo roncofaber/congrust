@@ -81,7 +81,7 @@ impl Aligner for IterativeAlign {
                 ..s
             }));
         }
-        let mut best = best_of_starts(
+        let best = best_of_starts(
             &reference.centred,
             &target.centred,
             &self.groups,
@@ -89,15 +89,18 @@ impl Aligner for IterativeAlign {
             self.max_iter,
             ws,
         )?;
-        best.translation = reference.centroid;
-        Ok(best)
+        Ok(best.finish_centred(
+            &reference.centred,
+            &target.centred,
+            reference.centroid,
+            target.centroid,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blocks::geometry::centroid;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
@@ -265,7 +268,14 @@ mod tests {
                 - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
                 + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
             assert!((det - 1.0).abs() < 1e-9, "{det}");
-            assert_eq!(result.translation, centroid(&shape));
+            let moved = result.apply(&other).unwrap();
+            let residual = moved
+                .iter()
+                .zip(&shape)
+                .map(|(m, s)| (0..3).map(|k| (m[k] - s[k]).powi(2)).sum::<f64>())
+                .sum::<f64>()
+                .sqrt();
+            assert!((residual - result.distance).abs() < 1e-9, "{residual}");
         }
     }
 

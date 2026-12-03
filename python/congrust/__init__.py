@@ -111,8 +111,7 @@ def _apply_periodic(method, rotation, translation, inverted, permutation, target
 
 
 def _apply(rotation, translation, inverted, permutation, target):
-    centred = target - target.mean(axis=-2, keepdims=True)
-    picked = np.take_along_axis(centred, permutation[..., None], axis=-2)
+    picked = np.take_along_axis(target, permutation[..., None], axis=-2)
     sign = np.where(inverted, -1.0, 1.0)[..., None, None]
     return sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
 
@@ -120,8 +119,10 @@ def _apply(rotation, translation, inverted, permutation, target):
 class Alignment:
     """Result of aligning one target onto one reference.
 
-    ``aligned[i] = s * rotation @ (target[permutation[i]] - centroid(target)) + translation``,
-    with ``s = -1`` if ``inverted`` else ``1``.
+    ``aligned[i] = s * rotation @ target[permutation[i]] + translation``, with ``s = -1`` if
+    ``inverted`` else ``1``. ``distance`` is the Euclidean norm of the per-atom deviations from the
+    reference, ``rmsd = distance / sqrt(n_atoms)`` and ``max_deviation`` the largest single-atom
+    deviation (minimum image for periodic results).
 
     ``source`` names where the winning start came from (one of ``SOURCES``) and
     ``source_rank`` is its rank among the candidates of that kind, or -1 when not applicable.
@@ -139,12 +140,12 @@ class Alignment:
 
     __slots__ = (
         "distance", "rotation", "translation", "inverted", "permutation", "source", "source_rank",
-        "lower_bound", "certified", "_periodic",
+        "lower_bound", "certified", "rmsd", "max_deviation", "_periodic",
     )
 
     def __init__(self, distance, rotation, translation, inverted, permutation,
                  source="identity", source_rank=-1, lower_bound=None, certified=False,
-                 _periodic=None):
+                 rmsd=None, max_deviation=None, _periodic=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -154,6 +155,8 @@ class Alignment:
         self.source_rank = source_rank
         self.lower_bound = lower_bound
         self.certified = certified
+        self.rmsd = distance / np.sqrt(len(permutation)) if rmsd is None else rmsd
+        self.max_deviation = np.nan if max_deviation is None else max_deviation
         self._periodic = _periodic
 
     @property
@@ -164,10 +167,6 @@ class Alignment:
     def cell(self):
         """The cell of a periodic result (a (3, 3) array), otherwise ``None``."""
         return None if self._periodic is None else self._periodic.cell
-
-    @property
-    def rmsd(self) -> float:
-        return self.distance / np.sqrt(len(self.permutation))
 
     def apply(self, target) -> np.ndarray:
         target = _points(target, "target")
@@ -190,8 +189,8 @@ class BatchAlignment:
     """Results of aligning many targets onto many references.
 
     Arrays have leading shape ``(A, B)`` (references by targets), or ``(B,)`` for
-    ``one_to_many``. Everything but ``distance`` and ``source`` is ``None`` for distance-only
-    runs. ``source`` is a uint8 array of the winning start's code (indices into ``SOURCES``).
+    ``one_to_many``. Everything but ``distance``, ``rmsd``, ``max_deviation`` and ``source`` is
+    ``None`` for distance-only runs. ``source`` is a uint8 array of the winning start's code (indices into ``SOURCES``).
 
     ``lower_bound`` is a float array of proven lower bounds on the best distances and
     ``certified`` a bool array saying which cells are within the method's tolerance of their
@@ -210,11 +209,12 @@ class BatchAlignment:
 
     __slots__ = (
         "distance", "rotation", "translation", "inverted", "permutation", "source",
-        "lower_bound", "certified", "_periodic",
+        "lower_bound", "certified", "rmsd", "max_deviation", "_periodic",
     )
 
     def __init__(self, distance, rotation, translation, inverted, permutation, source,
-                 lower_bound=None, certified=None, _periodic=None):
+                 lower_bound=None, certified=None, rmsd=None, max_deviation=None,
+                 _periodic=None):
         self.distance = distance
         self.rotation = rotation
         self.translation = translation
@@ -223,6 +223,8 @@ class BatchAlignment:
         self.source = source
         self.lower_bound = lower_bound
         self.certified = certified
+        self.rmsd = rmsd
+        self.max_deviation = max_deviation
         self._periodic = _periodic
 
     @property
@@ -273,22 +275,25 @@ class BatchAlignment:
 
 def _alignment(raw, periodic=None) -> Alignment:
     distance, rotation, translation, inverted, permutation, source, source_rank = raw[:7]
-    lower_bound, certified = raw[7:]
+    lower_bound, certified, rmsd, max_deviation = raw[7:]
     return Alignment(
         distance, rotation, translation, inverted, permutation.view(np.int32),
-        SOURCES[source], source_rank, lower_bound, certified, periodic,
+        SOURCES[source], source_rank, lower_bound, certified, rmsd, max_deviation, periodic,
     )
 
 
 def _batch(raw, shape, n_atoms, periodic=None) -> BatchAlignment:
-    distance, rotation, translation, inverted, permutation, source, lower_bound, certified = raw
+    (distance, rotation, translation, inverted, permutation, source, lower_bound, certified,
+     rmsd, max_deviation) = raw
+    rmsd = rmsd.reshape(shape)
+    max_deviation = max_deviation.reshape(shape)
     source = source.reshape(shape)
     certified = certified.reshape(shape)
     lower_bound = lower_bound.reshape(shape)
     if rotation is None:
         return BatchAlignment(
             distance.reshape(shape), None, None, None, None, source, lower_bound, certified,
-            periodic,
+            rmsd, max_deviation, periodic,
         )
     return BatchAlignment(
         distance.reshape(shape),
@@ -299,6 +304,8 @@ def _batch(raw, shape, n_atoms, periodic=None) -> BatchAlignment:
         source,
         lower_bound,
         certified,
+        rmsd,
+        max_deviation,
         periodic,
     )
 
@@ -846,9 +853,9 @@ class SubAlignment:
     The smaller structure is the reference and the larger is moved onto it, whichever order the
     arguments came in; `swapped` is true when the first argument was the larger one. With
     `target_u` the target positions unwrapped around the winning centre (the raw positions for
-    a cluster) and `c = matched_centroid`, the aligned matched atoms are
-    `aligned[i] = s * rotation @ (target_u[permutation[i]] - c) + translation`, with `s = -1` if
-    `inverted` else 1 and `translation` the centroid of the motif.
+    a cluster), the aligned matched atoms are
+    `aligned[i] = s * rotation @ target_u[permutation[i]] + translation`, with `s = -1` if
+    `inverted` else 1; `matched_centroid` is the centroid of the matched target atoms.
 
     `permutation` holds, for every motif atom, the index of its match in the larger structure;
     `unmatched` lists the other atoms of the larger structure. `images` is `None` for a
@@ -881,7 +888,7 @@ class SubAlignment:
 
     def _transform(self, points):
         sign = -1.0 if self.inverted else 1.0
-        return sign * ((points - self.matched_centroid) @ self.rotation.T) + self.translation
+        return sign * (points @ self.rotation.T) + self.translation
 
     def apply(self, structure) -> np.ndarray:
         """Moves every atom of the larger structure; not available for periodic matches."""
@@ -1037,9 +1044,9 @@ class CommonAlignment:
     `pairs_a[k]` and `pairs_b[k]` are the matched atoms (`pairs_a` is sorted); `unmatched_a` and
     `unmatched_b` list the others. With `a_u` and `b_u` the atoms of A and B, those of the
     periodic structure (`periodic`) unwrapped as `x_u[pairs[k]] = x[pairs[k]] + images[k] @ cell`
-    and those of a cluster unchanged, and `c = matched_centroid`, the matched atoms of B move onto
-    those of A as `aligned[k] = s * rotation @ (b_u[pairs_b[k]] - c) + translation`, with
-    `s = -1` if `inverted` else 1 and `translation` the centroid of the matched atoms of A.
+    and those of a cluster unchanged, the matched atoms of B move onto those of A as
+    `aligned[k] = s * rotation @ b_u[pairs_b[k]] + translation`, with `s = -1` if `inverted` else 1;
+    `matched_centroid` is the centroid of the matched atoms of B.
     Every matched pair lies within `tolerance` after the motion; `distance` is the Euclidean norm
     of the pair distances and `rmsd = distance / sqrt(n_matched)`.
 
@@ -1100,7 +1107,7 @@ class CommonAlignment:
             raise ValueError("apply is not defined when b is the periodic structure, unwrap its atoms with images")
         sign = -1.0 if self.inverted else 1.0
         b = _points(b, "b")
-        return sign * ((b - self.matched_centroid) @ self.rotation.T) + self.translation
+        return sign * (b @ self.rotation.T) + self.translation
 
     def __getstate__(self):
         return tuple(getattr(self, name) for name in self.__slots__)

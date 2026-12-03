@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::aligner::Aligner;
-use crate::alignment::{periodic_transposed, Alignment, Permutation, Source};
+use crate::alignment::{Alignment, Permutation, Source};
 use crate::blocks::assignment;
 use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds;
@@ -29,7 +29,7 @@ pub enum PeriodicMethod {
     BranchBound,
 }
 
-/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within groups, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target + t)[perm]` and is applied with [`PeriodicAlign::apply`], which needs the cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
+/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within groups, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 ///
 /// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per group at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. Allocation failures are reported as [`Error::OutOfMemory`].
 ///
@@ -242,43 +242,6 @@ impl PeriodicAlign {
     /// Whether the searched operations include inversions.
     pub(crate) fn inverts(&self) -> bool {
         self.symmetries && self.invert
-    }
-
-    /// The target moved into the reference frame by `alignment`: `wrap(s R target + t)[perm]`.
-    pub fn apply(&self, alignment: &Alignment, target: &[Point]) -> Result<Vec<Point>> {
-        if !alignment.periodic {
-            return Err(Error::InvalidParameter(
-                "not a periodic alignment; use Alignment::apply".into(),
-            ));
-        }
-        let n = alignment.permutation.0.len();
-        if target.len() != n {
-            return Err(Error::ShapeMismatch {
-                expected: n,
-                found: target.len(),
-            });
-        }
-        check_finite(target)?;
-        let s = if alignment.inverted { -1.0 } else { 1.0 };
-        let r = &alignment.rotation;
-        alignment
-            .permutation
-            .0
-            .iter()
-            .map(|&j| {
-                let Some(p) = target.get(j as usize) else {
-                    return Err(Error::InvalidParameter(format!(
-                        "permutation index {j} is outside the {} target atoms",
-                        target.len()
-                    )));
-                };
-                let moved: Point = std::array::from_fn(|k| {
-                    s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
-                        + alignment.translation[k]
-                });
-                Ok(self.cell.wrap(moved))
-            })
-            .collect()
     }
 
     fn check_range(&self, structure: &[Point]) -> Result<()> {
@@ -514,8 +477,7 @@ impl PeriodicAlign {
             {
                 best = Some((
                     Alignment::new(distance, op.rotation, t, op.s < 0.0, Permutation(perm))
-                        .with_source(Source::TranslationPeak { rank: rank as u32 })
-                        .with_periodic(true),
+                        .with_source(Source::TranslationPeak { rank: rank as u32 }),
                     key,
                 ));
             }
@@ -624,8 +586,7 @@ impl Space for TranslationSpace<'_> {
             let op = &self.method.ops[usize::from(domain)];
             self.incumbent =
                 Alignment::new(distance, op.rotation, t, op.s < 0.0, Permutation(perm))
-                    .with_source(Source::BranchBound)
-                    .with_periodic(true);
+                    .with_source(Source::BranchBound);
         }
         Ok(())
     }
@@ -701,19 +662,14 @@ impl Aligner for PeriodicAlign {
         target: &PeriodicPrepared,
         ws: &mut PeriodicWorkspace,
     ) -> Result<Alignment> {
-        let mut alignment = match self.method {
+        let alignment = match self.method {
             PeriodicMethod::Fourier => self.fourier(reference, target, ws)?,
             PeriodicMethod::BranchBound => {
                 let seed = self.fourier(reference, target, ws)?;
                 self.search(reference, target, seed, ws)?
             }
         };
-        alignment.translation = self.cell.wrap_centered(alignment.translation);
-        Ok(alignment)
-    }
-
-    fn transposed(&self, forward: &Alignment, _reference: &[Point]) -> Result<Alignment> {
-        periodic_transposed(forward, &self.cell)
+        Ok(alignment.finish_periodic(&self.cell, &reference.points, &target.points))
     }
 }
 
@@ -807,7 +763,7 @@ mod tests {
         }
         let method = PeriodicAlign::new(cell.clone(), groups).unwrap();
         let result = method.align(&reference, &target).unwrap();
-        assert!(result.periodic);
+        assert!(result.cell().is_some());
         assert_eq!(result.permutation, Permutation(perm));
         assert!(
             result.distance <= noise_norm.sqrt() + 1e-9,
@@ -815,7 +771,7 @@ mod tests {
             result.distance
         );
         assert!(!result.inverted);
-        let applied = method.apply(&result, &target).unwrap();
+        let applied = result.apply(&target).unwrap();
         assert!((residual(&cell, &reference, &applied) - result.distance).abs() < 1e-9);
         if noise == 0.0 {
             assert!(result.distance < 1e-9, "{}", result.distance);
@@ -837,7 +793,7 @@ mod tests {
         let exact = fourier.clone().with_method(PeriodicMethod::BranchBound);
         for method in [&fourier, &exact] {
             let result = method.align(&reference, &target).unwrap();
-            let back = method.transposed(&result, &target).unwrap();
+            let back = result.inverse().unwrap();
             for k in 0..3 {
                 assert!((result.translation[k] - expected[k]).abs() < 1e-6, "{k}");
                 assert!(back.translation[k] >= -0.5 * l[k] && back.translation[k] < 0.5 * l[k]);
@@ -966,7 +922,7 @@ mod tests {
         let one = all_pairs(m, &set, Output::Full, Some(1)).unwrap();
         let many = all_pairs(m, &set, Output::Full, Some(4)).unwrap();
         assert_eq!(one, many);
-        assert!(one.periodic);
+        assert!(one.periodic());
         let n = set.len();
         for i in 0..n {
             assert_eq!(one.translation[i * n + i], [0.0; 3]);
@@ -979,8 +935,8 @@ mod tests {
                     one.inverted[k],
                     Permutation(one.permutation[k * 32..(k + 1) * 32].to_vec()),
                 )
-                .with_periodic(one.periodic);
-                let applied = method.apply(&alignment, set.get(j)).unwrap();
+                .with_cell(method.cell().clone());
+                let applied = alignment.apply(set.get(j)).unwrap();
                 let direct = residual(method.cell(), set.get(i), &applied);
                 assert!((direct - one.distance[k]).abs() < 1e-8, "{i} {j}");
                 assert!(one.distance[k] < 0.5, "{i} {j} {}", one.distance[k]);
@@ -1008,24 +964,41 @@ mod tests {
     }
 
     #[test]
-    fn generic_apply_on_a_periodic_result_errors() {
-        let (method, all) = batch(9);
-        let result = method.align(&all[..32], &all[32..64]).unwrap();
-        assert!(matches!(
-            result.apply(&all[32..64]),
-            Err(Error::InvalidParameter(_))
-        ));
-        let plain = Alignment::new(
-            0.0,
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            [0.0; 3],
-            false,
-            Permutation::identity(32),
-        );
-        assert!(matches!(
-            method.apply(&plain, &all[..32]),
-            Err(Error::InvalidParameter(_))
-        ));
+    fn apply_matches_reported_metrics_and_inverse_round_trips_modulo_the_cell() {
+        let (method, all) = batch_with(8, true);
+        let set = StructureSet::new(&all, 32).unwrap();
+        let cell = method.cell();
+        let mut inverted = [false; 2];
+        for i in 0..set.len() {
+            for j in 0..set.len() {
+                if i == j {
+                    continue;
+                }
+                let (reference, target) = (set.get(i), set.get(j));
+                let a = method.align(reference, target).unwrap();
+                inverted[usize::from(a.inverted())] = true;
+                let moved = a.apply(target).unwrap();
+                let norms: Vec<f64> = reference
+                    .iter()
+                    .zip(&moved)
+                    .map(|(r, m)| {
+                        let (d, _) = cell.min_image([r[0] - m[0], r[1] - m[1], r[2] - m[2]]);
+                        dot(d, d).sqrt()
+                    })
+                    .collect();
+                let distance = norms.iter().map(|d| d * d).sum::<f64>().sqrt();
+                let max = norms.iter().copied().fold(0.0, f64::max);
+                assert!((distance - a.distance()).abs() < 1e-12, "{i} {j}");
+                assert!((a.rmsd() - distance / 32f64.sqrt()).abs() < 1e-12);
+                assert!((a.max_deviation() - max).abs() < 1e-12, "{i} {j}");
+                let back = a.inverse().unwrap().apply(&moved).unwrap();
+                for (b, t) in back.iter().zip(target) {
+                    let (d, _) = cell.min_image([b[0] - t[0], b[1] - t[1], b[2] - t[2]]);
+                    assert!(dot(d, d).sqrt() < 1e-12, "{i} {j}");
+                }
+            }
+        }
+        assert_eq!(inverted, [true, true]);
     }
 
     #[test]
@@ -1163,8 +1136,7 @@ mod tests {
             translation,
             false,
             Permutation(permutation),
-        )
-        .with_periodic(true);
+        );
         let found = method.search(&r, &t, seed, &mut ws).unwrap();
         assert!(found.certified);
         assert!(found.distance < 1e-8, "{}", found.distance);
@@ -1186,7 +1158,7 @@ mod tests {
             let base = fourier.align(&reference, &target).unwrap();
             let result = method.align(&reference, &target).unwrap();
             assert!(result.distance <= base.distance);
-            assert!(result.periodic);
+            assert!(result.cell().is_some());
             assert!(result.lower_bound.unwrap() <= result.distance);
         }
     }

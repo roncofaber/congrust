@@ -5,7 +5,7 @@ __version__: str
 
 _Alignment = tuple[
     float, NDArray[np.float64], NDArray[np.float64], bool, NDArray[np.uint32], int, int,
-    float | None, bool,
+    float | None, bool, float, float,
 ]
 _Batch = tuple[
     NDArray[np.float64],
@@ -16,6 +16,8 @@ _Batch = tuple[
     NDArray[np.uint8],
     NDArray[np.float64],
     NDArray[np.bool_],
+    NDArray[np.float64],
+    NDArray[np.float64],
 ]
 _Groups = list[list[int]] | None
 

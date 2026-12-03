@@ -27,6 +27,8 @@ def test_apply_reproduces_distance(rng):
     direct = np.linalg.norm(result.apply(target) - reference)
     assert abs(direct - result.distance) < 1e-9
     assert result.rmsd == pytest.approx(result.distance / np.sqrt(20))
+    deviation = np.linalg.norm(result.apply(target) - reference, axis=1)
+    assert result.max_deviation == pytest.approx(deviation.max(), abs=1e-12)
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,5 @@
 use crate::blocks::cell::Cell;
-use crate::blocks::geometry::centered;
+use crate::blocks::geometry::check_finite;
 use crate::{Error, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,24 +72,39 @@ impl Source {
     }
 }
 
+/// The result of aligning a target onto a reference.
+///
+/// `aligned[i] = s * R @ target[permutation[i]] + translation` with `s = -1` when `inverted`; a periodic result also wraps each aligned atom into its cell. `distance` is the Euclidean norm of the deviations, `rmsd` is `distance / sqrt(n)` and `max_deviation` is the largest single-atom deviation (minimum image for periodic results).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Alignment {
-    pub distance: f64,
-    pub rotation: [[f64; 3]; 3],
-    pub translation: Point,
-    pub inverted: bool,
-    pub permutation: Permutation,
-    pub source: Source,
-    /// A proven lower bound on the distance of the best alignment, when the method computes one.
-    pub lower_bound: Option<f64>,
-    /// Whether `lower_bound` is within the method's tolerance of `distance`, so `distance` is the global minimum up to that tolerance.
-    pub certified: bool,
-    /// Whether the alignment follows the periodic convention `wrap(s R target + t)[perm]` compared by minimum image, applied with `PeriodicAlign::apply` because it needs the cell.
-    pub periodic: bool,
+    pub(crate) distance: f64,
+    pub(crate) rmsd: f64,
+    pub(crate) max_deviation: f64,
+    pub(crate) rotation: [[f64; 3]; 3],
+    pub(crate) translation: Point,
+    pub(crate) inverted: bool,
+    pub(crate) permutation: Permutation,
+    pub(crate) source: Source,
+    pub(crate) lower_bound: Option<f64>,
+    pub(crate) certified: bool,
+    pub(crate) cell: Option<Cell>,
+}
+
+fn rms(distance: f64, n: usize) -> f64 {
+    if n == 0 {
+        0.0
+    } else {
+        distance / (n as f64).sqrt()
+    }
+}
+
+fn rotate(r: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
+    std::array::from_fn(|k| s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]))
 }
 
 impl Alignment {
+    /// `max_deviation` is NaN until set with [`Alignment::with_max_deviation`].
     pub fn new(
         distance: f64,
         rotation: [[f64; 3]; 3],
@@ -99,6 +114,8 @@ impl Alignment {
     ) -> Self {
         Alignment {
             distance,
+            rmsd: rms(distance, permutation.0.len()),
+            max_deviation: f64::NAN,
             rotation,
             translation,
             inverted,
@@ -106,12 +123,64 @@ impl Alignment {
             source: Source::Identity,
             lower_bound: None,
             certified: false,
-            periodic: false,
+            cell: None,
         }
     }
 
-    pub fn with_periodic(mut self, periodic: bool) -> Self {
-        self.periodic = periodic;
+    pub fn distance(&self) -> f64 {
+        self.distance
+    }
+
+    pub fn rmsd(&self) -> f64 {
+        self.rmsd
+    }
+
+    pub fn max_deviation(&self) -> f64 {
+        self.max_deviation
+    }
+
+    pub fn rotation(&self) -> &[[f64; 3]; 3] {
+        &self.rotation
+    }
+
+    pub fn translation(&self) -> Point {
+        self.translation
+    }
+
+    pub fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    pub fn permutation(&self) -> &Permutation {
+        &self.permutation
+    }
+
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// A proven lower bound on the distance of the best alignment, when the method computes one.
+    pub fn lower_bound(&self) -> Option<f64> {
+        self.lower_bound
+    }
+
+    /// Whether `lower_bound` is within the method's tolerance of `distance`, so `distance` is the global minimum up to that tolerance.
+    pub fn certified(&self) -> bool {
+        self.certified
+    }
+
+    /// The cell of a periodic result.
+    pub fn cell(&self) -> Option<&Cell> {
+        self.cell.as_ref()
+    }
+
+    pub fn with_cell(mut self, cell: Cell) -> Self {
+        self.cell = Some(cell);
+        self
+    }
+
+    pub fn with_max_deviation(mut self, max_deviation: f64) -> Self {
+        self.max_deviation = max_deviation;
         self
     }
 
@@ -126,73 +195,103 @@ impl Alignment {
         self
     }
 
-    pub fn apply(&self, target: &[Point]) -> Result<Vec<Point>> {
-        if self.periodic {
-            return Err(Error::InvalidParameter(
-                "a periodic alignment needs the cell; use PeriodicAlign::apply".into(),
-            ));
+    /// Converts a result found on centred structures, where `aligned = s R (target - c_t) + c_r`, to the absolute convention and records the largest deviation. `reference` and `target` are the centred coordinates.
+    pub(crate) fn finish_centred(
+        mut self,
+        reference: &[Point],
+        target: &[Point],
+        reference_centroid: Point,
+        target_centroid: Point,
+    ) -> Self {
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let shift = rotate(&self.rotation, s, target_centroid);
+        self.translation = std::array::from_fn(|k| reference_centroid[k] - shift[k]);
+        let mut worst = 0.0f64;
+        for (r, &j) in reference.iter().zip(&self.permutation.0) {
+            let m = rotate(&self.rotation, s, target[j as usize]);
+            let d = (0..3).map(|k| (m[k] - r[k]).powi(2)).sum::<f64>().sqrt();
+            worst = worst.max(d);
         }
+        self.max_deviation = worst;
+        self
+    }
+
+    /// Stores the cell, wraps the translation into it and records the largest minimum-image deviation. `reference` and `target` are the raw coordinates.
+    pub(crate) fn finish_periodic(
+        mut self,
+        cell: &Cell,
+        reference: &[Point],
+        target: &[Point],
+    ) -> Self {
+        self.translation = cell.wrap_centered(self.translation);
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let mut worst = 0.0f64;
+        for (r, &j) in reference.iter().zip(&self.permutation.0) {
+            let m = rotate(&self.rotation, s, target[j as usize]);
+            let d: Point = std::array::from_fn(|k| m[k] + self.translation[k] - r[k]);
+            let (d, _) = cell.min_image(d);
+            worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
+        }
+        self.max_deviation = worst;
+        self.cell = Some(cell.clone());
+        self
+    }
+
+    /// Moves `target` onto the reference frame; periodic results wrap the atoms into their cell.
+    pub fn apply(&self, target: &[Point]) -> Result<Vec<Point>> {
         if target.len() != self.permutation.0.len() {
             return Err(Error::ShapeMismatch {
                 expected: self.permutation.0.len(),
                 found: target.len(),
             });
         }
-        let (centred, _) = centered(target);
+        if self.cell.is_some() {
+            check_finite(target)?;
+        }
         let s = if self.inverted { -1.0 } else { 1.0 };
-        let r = &self.rotation;
         self.permutation
             .0
             .iter()
             .map(|&j| {
-                let Some(p) = centred.get(j as usize) else {
+                let Some(&p) = target.get(j as usize) else {
                     return Err(Error::InvalidParameter(format!(
                         "permutation index {j} is outside the {} target atoms",
                         target.len()
                     )));
                 };
-                let mut out = [0.0; 3];
-                for (k, o) in out.iter_mut().enumerate() {
-                    *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
-                        + self.translation[k];
-                }
-                Ok(out)
+                let m = rotate(&self.rotation, s, p);
+                let moved = std::array::from_fn(|k| m[k] + self.translation[k]);
+                Ok(match &self.cell {
+                    Some(cell) => cell.wrap(moved),
+                    None => moved,
+                })
             })
             .collect()
     }
 
-    pub fn rmsd(&self, n_atoms: usize) -> f64 {
-        self.distance / (n_atoms as f64).sqrt()
+    /// The alignment of the reference onto the target that undoes this one: `R^T`, the same inversion, `t' = -s R^T t` (wrapped to [-L/2, L/2) for a periodic result) and the inverse permutation.
+    pub fn inverse(&self) -> Result<Alignment> {
+        let r = &self.rotation;
+        let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let t = self.translation;
+        let mut translation: Point =
+            std::array::from_fn(|i| -s * (r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2]));
+        if let Some(cell) = &self.cell {
+            translation = cell.wrap_centered(translation);
+        }
+        Ok(Alignment {
+            rotation,
+            translation,
+            permutation: self.permutation.inverse()?,
+            ..self.clone()
+        })
     }
-}
-
-/// The alignment of the reference onto the target that undoes `forward`: `R^T`, `s`, `t' = -s R^T t` wrapped to [-L/2, L/2) in `cell`, and the inverse permutation.
-pub(crate) fn periodic_transposed(forward: &Alignment, cell: &Cell) -> Result<Alignment> {
-    let r = &forward.rotation;
-    let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));
-    let s = if forward.inverted { -1.0 } else { 1.0 };
-    let t = forward.translation;
-    let translation = cell.wrap_centered(std::array::from_fn(|i| {
-        -s * (r[0][i] * t[0] + r[1][i] * t[1] + r[2][i] * t[2])
-    }));
-    let mut transposed = Alignment::new(
-        forward.distance,
-        rotation,
-        translation,
-        forward.inverted,
-        forward.permutation.inverse()?,
-    )
-    .with_source(forward.source)
-    .with_periodic(true);
-    transposed.lower_bound = forward.lower_bound;
-    transposed.certified = forward.certified;
-    Ok(transposed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blocks::geometry::centroid;
     use approx::assert_abs_diff_eq;
     use rand::seq::SliceRandom;
     use rand::SeedableRng;
@@ -208,28 +307,16 @@ mod tests {
     fn check_roundtrip(inverted: bool) {
         let s = if inverted { -1.0 } else { 1.0 };
         let perm = Permutation(vec![1, 2, 0, 3]);
-        let c_ref = centroid(&REFERENCE);
-        let offset = [5.0, 5.0, 5.0];
+        let offset = [5.0, -2.0, 1.0];
         let mut target = vec![[0.0; 3]; 4];
         for (i, p) in REFERENCE.iter().enumerate() {
-            let d = [p[0] - c_ref[0], p[1] - c_ref[1], p[2] - c_ref[2]];
-            let mut t = [0.0; 3];
-            for (k, tk) in t.iter_mut().enumerate() {
-                *tk = s * (RZ[0][k] * d[0] + RZ[1][k] * d[1] + RZ[2][k] * d[2]) + offset[k];
+            let d = [p[0] - offset[0], p[1] - offset[1], p[2] - offset[2]];
+            for k in 0..3 {
+                target[perm.0[i] as usize][k] =
+                    s * (RZ[0][k] * d[0] + RZ[1][k] * d[1] + RZ[2][k] * d[2]);
             }
-            target[perm.0[i] as usize] = t;
         }
-        let alignment = Alignment {
-            distance: 0.0,
-            rotation: RZ,
-            translation: c_ref,
-            inverted,
-            permutation: perm,
-            source: Source::Identity,
-            lower_bound: None,
-            certified: false,
-            periodic: false,
-        };
+        let alignment = Alignment::new(0.0, RZ, offset, inverted, perm);
         let aligned = alignment.apply(&target).unwrap();
         for (a, r) in aligned.iter().zip(REFERENCE.iter()) {
             for k in 0..3 {
@@ -304,13 +391,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_rejects_periodic_alignments() {
-        let periodic =
-            Alignment::new(0.0, RZ, [0.0; 3], false, Permutation::identity(4)).with_periodic(true);
-        assert!(matches!(
-            periodic.apply(&REFERENCE),
-            Err(Error::InvalidParameter(_))
-        ));
+    fn periodic_apply_wraps_into_the_cell() {
+        let cell = Cell::new([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]).unwrap();
+        let periodic = Alignment::new(0.0, RZ, [9.0, 0.0, 0.0], false, Permutation::identity(4))
+            .with_cell(cell);
+        let moved = periodic.apply(&REFERENCE).unwrap();
+        assert!(moved.iter().flatten().all(|&x| (0.0..10.0).contains(&x)));
     }
 
     #[test]

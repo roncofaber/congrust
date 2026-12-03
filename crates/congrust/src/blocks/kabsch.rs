@@ -238,7 +238,8 @@ pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alig
         inverted,
         Permutation::identity(reference.len()),
     )
-    .with_source(Source::Direct))
+    .with_source(Source::Direct)
+    .finish_centred(&ref_centred, &target_centred, ref_centroid, target_centroid))
 }
 
 #[cfg(test)]

@@ -1057,6 +1057,13 @@ impl<'a> Run<'a> {
         } else {
             (fit.rotation, ref_centroid, fit.matched_centroid)
         };
+        let s = if fit.inverted { -1.0 } else { 1.0 };
+        let translation: Point = std::array::from_fn(|k| {
+            translation[k]
+                - s * (rotation[k][0] * matched_centroid[0]
+                    + rotation[k][1] * matched_centroid[1]
+                    + rotation[k][2] * matched_centroid[2])
+        });
         rows.sort_unstable_by_key(|row| row.0);
         let (len_a, len_b) = if swapped {
             (self.target_len, self.ref_len)
@@ -1465,7 +1472,7 @@ mod tests {
                             .map(|m| images[k][m] as f64 * lattice[m][c])
                             .sum::<f64>()
                 });
-                let d = sub(unwrapped, r.matched_centroid);
+                let d = unwrapped;
                 let moved: Point = std::array::from_fn(|c| {
                     let sgn = if r.inverted { -1.0 } else { 1.0 };
                     sgn * (0..3).map(|m| r.rotation[c][m] * d[m]).sum::<f64>() + r.translation[c]
@@ -1649,7 +1656,7 @@ mod tests {
             };
             let s = if r.inverted { -1.0 } else { 1.0 };
             for (k, (pa, pb)) in a_u.iter().zip(&b_u).enumerate() {
-                let d = sub(*pb, r.matched_centroid);
+                let d = *pb;
                 let moved: Point = std::array::from_fn(|c| {
                     s * (0..3).map(|m| r.rotation[c][m] * d[m]).sum::<f64>() + r.translation[c]
                 });

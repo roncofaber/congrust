@@ -387,9 +387,14 @@ impl Aligner for BranchBoundAlign {
         )?;
         let incumbent = space.incumbent;
 
-        let mut best =
+        let best =
             incumbent.ok_or_else(|| Error::Degenerate("the search found no alignment".into()))?;
-        best.translation = reference.centroid;
+        let best = best.finish_centred(
+            &reference.centred,
+            &target.centred,
+            reference.centroid,
+            target.centroid,
+        );
         let (lower, certified) = best_first::certify(
             &outcome,
             best.distance,
