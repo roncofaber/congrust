@@ -85,7 +85,9 @@ def test_batch_bounds_and_threads(rng, distances_only):
     np.testing.assert_array_equal(one.distance, four.distance)
     assert (one.lower_bound <= one.distance).all()
     assert one.certified.diagonal().all()
-    assert set(np.unique(one.source)) <= {1, 8} | {0, 2, 3}
+    names = ("principal_axes", "identity", "grid_peak", "grid_peak_refined", "branch_bound")
+    allowed = {congrust.SOURCES.index(name) for name in names}
+    assert set(np.unique(one.source)) <= allowed
 
 
 def test_pickle_and_settings():
@@ -110,3 +112,27 @@ def test_pickle_and_settings():
 def test_validation(kwargs):
     with pytest.raises(ValueError):
         congrust.BranchBoundAlign(**kwargs)
+
+
+def test_best_of_with_branch_bound_pickles(rng):
+    best = congrust.BestOf([congrust.SphericalAlign(lmax=6), congrust.BranchBoundAlign(max_cubes=77)])
+    clone = pickle.loads(pickle.dumps(best))
+    assert [type(m) for m in clone.methods] == [congrust.SphericalAlign, congrust.BranchBoundAlign]
+    assert clone.methods[1].max_cubes == 77
+    reference = random_cluster(rng, 8)
+    target = reference @ random_rotation(rng).T
+    a, b = best.align(reference, target), clone.align(reference, target)
+    assert (a.distance, a.lower_bound, a.certified) == (b.distance, b.lower_bound, b.certified)
+    assert clone.one_to_many(reference, target[None]).certified.all() == a.certified
+
+
+def test_best_of_ignores_bound_that_misses_mirror_images(rng):
+    reference = random_cluster(rng, 8)
+    target = -reference
+    best = congrust.BestOf(
+        [congrust.BranchBoundAlign(invert=False), congrust.SphericalAlign(lmax=6, invert=True)]
+    )
+    result = best.align(reference, target)
+    assert result.distance < 1e-6
+    assert result.certified is False
+    assert result.lower_bound is None

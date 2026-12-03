@@ -537,8 +537,10 @@ class BestOf(_Method):
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`, `FrameAlign` or
     `BranchBoundAlign` objects. Exact ties go to the earlier method. `source` is that of the
     winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
-    (the largest among such members) whichever member wins, and is `certified` when a bounding
-    member's tolerance covers the gap to the winning distance.
+    (the largest among such members) whichever member wins, and is `certified` when that
+    bound is within the tolerance of any bounding member at the winning distance. A
+    `BranchBoundAlign` with `invert=False` does not search mirror images, so its bound is
+    ignored (no bound, not certified) when any member of the `BestOf` has `invert=True`.
     All members must partition the atoms the same way, otherwise a match of one member could
     cross the groups of another. Members with explicit groups must all have the same
     partition (the order of groups and of atoms within them does not matter), or

@@ -142,6 +142,15 @@ impl AnyAligner {
         }
     }
 
+    fn inverts(&self) -> bool {
+        match self {
+            AnyAligner::Iterative(m) => m.invert,
+            AnyAligner::Spherical(m) => m.invert(),
+            AnyAligner::Frame(m) => m.invert(),
+            AnyAligner::BranchBound(m) => m.invert(),
+        }
+    }
+
     /// The certificate tolerance `abs_tol + rel_tol * distance` of a member that proves lower bounds.
     fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
         match self {
@@ -151,7 +160,7 @@ impl AnyAligner {
     }
 }
 
-/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for the best distance of every member, so the result keeps the largest one and is certified when a bounding member's own tolerance covers its gap to the winning distance. All members must partition the atoms into the same groups.
+/// Runs every member in order and keeps the lowest distance, the earlier member on exact ties. A lower bound proven by a member holds for every member's alignments only if its search covers them, so a bound of a member that does not search mirror images is ignored when any member inverts. The result keeps the largest valid bound and is certified when that bound is within the tolerance of any member that proved a valid bound, measured at the winning distance. All members must partition the atoms into the same groups.
 #[derive(Debug, Clone)]
 pub struct BestOf {
     members: Vec<AnyAligner>,
@@ -220,20 +229,23 @@ impl Aligner for BestOf {
             ));
         }
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
+        let mirrored = self.members.iter().any(AnyAligner::inverts);
         let mut bounds = Vec::new();
         for (i, m) in self.members.iter().enumerate() {
             if i > 0 {
                 let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
-                if let Some(lb) = a.lower_bound {
+                if let Some(lb) = a.lower_bound.filter(|_| m.inverts() || !mirrored) {
                     bounds.push((i, lb));
                 }
                 if a.distance < best.distance {
                     best = a;
                 }
-            } else if let Some(lb) = best.lower_bound {
+            } else if let Some(lb) = best.lower_bound.filter(|_| m.inverts() || !mirrored) {
                 bounds.push((0, lb));
             }
         }
+        best.lower_bound = None;
+        best.certified = false;
         if let Some(lower) = bounds.iter().map(|&(_, lb)| lb).max_by(f64::total_cmp) {
             let distance = best.distance;
             let lower = lower.min(distance);
@@ -286,5 +298,34 @@ mod tests {
         assert_ne!(result.source, crate::alignment::Source::BranchBound);
         assert!(result.certified);
         assert!(result.lower_bound.is_some_and(|lb| lb <= result.distance));
+    }
+
+    #[test]
+    fn bound_of_a_non_inverting_member_is_ignored_when_another_member_inverts() {
+        let mut reference = octahedron();
+        reference[0] = [2.0, 0.5, 0.3];
+        reference[2] = [0.2, 1.0, 0.7];
+        let target: Vec<Point> = reference.iter().map(|p| [-p[0], -p[1], -p[2]]).collect();
+        let groups = Groups::single(6);
+        let bound = BranchBoundAlign::new(groups.clone()).with_invert(false);
+        let spherical = SphericalAlign::new(groups.clone(), 0.8, 8).unwrap();
+        let both: Vec<AnyAligner> = vec![bound.clone().into(), spherical.into()];
+        let result = BestOf::new(both)
+            .unwrap()
+            .align(&reference, &target)
+            .unwrap();
+        assert!(!result.certified);
+        assert!(result.lower_bound.is_none());
+        let plain = BestOf::new(vec![
+            bound.into(),
+            SphericalAlign::new(groups, 0.8, 8)
+                .unwrap()
+                .with_invert(false)
+                .into(),
+        ])
+        .unwrap()
+        .align(&reference, &target)
+        .unwrap();
+        assert!(plain.lower_bound.is_some());
     }
 }
