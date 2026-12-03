@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::blocks::cell::Cell;
-use crate::blocks::groups::Groups;
 use crate::{Alignment, Error, Point, Result};
 
 const CELL_RTOL: f64 = 1e-5;
@@ -177,7 +176,7 @@ pub(crate) struct Canonical<'a> {
     /// The reference's label id per atom, in order of first appearance; the group layout.
     pub ids: Vec<u32>,
     pub cell: Option<Cell>,
-    target_order: Option<Vec<u32>>,
+    pub(crate) target_order: Option<Vec<u32>>,
 }
 
 impl<'a> Canonical<'a> {
@@ -287,10 +286,6 @@ impl<'a> Canonical<'a> {
             cell,
             target_order,
         })
-    }
-
-    pub fn groups(&self) -> Groups {
-        Groups::from_labels(&self.ids)
     }
 
     /// Rewrites the permutation of a result found on the reordered target so that it indexes the caller's target.

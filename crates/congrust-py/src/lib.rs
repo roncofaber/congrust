@@ -1,5 +1,5 @@
 use congrust::aligner::{GroupAligner, Labelled, Recompose};
-use congrust::batch::{self, BatchResult, Output, StructureSet};
+use congrust::batch::{self, Output, StructureSet};
 use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
 use congrust::blocks::real_wigner::{check_degrees, real_d_ordered, rotate_l_rows, RealOrder};
@@ -14,8 +14,8 @@ use congrust::methods::{
 };
 use congrust::methods::{CommonMethod, CommonSearch, CommonSearchWorkspace};
 use congrust::{
-    Aligner, Alignment, CommonAlignment, Error, MotifSearch, MotifWorkspace, PeriodicMethod,
-    Permutation, Point, Side, Structure, SubAlignment,
+    Aligner, Alignment, Alignments, BatchOptions, CommonAlignment, Error, MotifSearch,
+    MotifWorkspace, PeriodicMethod, Permutation, Point, Side, Structure, SubAlignment,
 };
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyMemoryError, PyValueError};
@@ -107,9 +107,9 @@ fn alignment_arrays<'py>(py: Python<'py>, a: Alignment) -> PyResult<Arrays<'py>>
     ))
 }
 
-fn batch_arrays<'py>(py: Python<'py>, r: BatchResult, out: Output) -> BatchArrays<'py> {
+fn batch_arrays<'py>(py: Python<'py>, r: Alignments, out: Output) -> BatchArrays<'py> {
     let distance = PyArray1::from_vec(py, r.distance);
-    let source = PyArray1::from_vec(py, r.sources);
+    let source = PyArray1::from_vec(py, r.sources.iter().map(|s| s.code()).collect());
     let lower_bound = PyArray1::from_vec(py, r.lower_bound);
     let certified = PyArray1::from_vec(py, r.certified);
     let rmsd = PyArray1::from_vec(py, r.rmsd);
@@ -191,7 +191,45 @@ fn run_align<'py, A: GroupAligner + Recompose>(
     alignment_arrays(py, result)
 }
 
-fn run_one_to_many<'py, A: GroupAligner>(
+/// One structure per `n_atoms` coordinates, labelled by the method's groups.
+fn labelled_set<'a>(
+    set: &StructureSet<'a>,
+    labels: &[u32],
+    cell: Option<&Cell>,
+) -> Result<Vec<Structure<'a>>, Error> {
+    (0..set.len())
+        .map(|i| labelled(set.get(i), labels, cell))
+        .collect()
+}
+
+fn labelled<'a>(
+    points: &'a [Point],
+    labels: &[u32],
+    cell: Option<&Cell>,
+) -> Result<Structure<'a>, Error> {
+    let structure = Structure::new(points).with_labels(labels)?;
+    Ok(match cell {
+        Some(cell) => structure.with_cell(cell.clone()),
+        None => structure,
+    })
+}
+
+fn check_atoms<A: GroupAligner>(method: &A, n_atoms: usize) -> Result<(), Error> {
+    let expected = method.groups().n_atoms();
+    if n_atoms != expected {
+        return Err(Error::ShapeMismatch {
+            expected,
+            found: n_atoms,
+        });
+    }
+    Ok(())
+}
+
+fn in_label_order<A: GroupAligner>(method: &A, labels: &[u32]) -> bool {
+    Groups::from_labels(labels) == *method.groups()
+}
+
+fn run_one_to_many<'py, A: GroupAligner + Recompose>(
     py: Python<'py>,
     method: &A,
     reference: &PyReadonlyArray2<'py, f64>,
@@ -203,13 +241,27 @@ fn run_one_to_many<'py, A: GroupAligner>(
     let (reference, targets) = (points(reference)?, points(targets)?);
     let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
+    let labels = labels_of(method.groups());
+    let cell = method.periodic_cell().cloned();
     let result = py
-        .detach(|| batch::one_to_many(method, reference, &targets, out, threads))
+        .detach(|| {
+            if !in_label_order(method, &labels) {
+                return batch::one_to_many(method, reference, &targets, out, threads);
+            }
+            check_atoms(method, n_atoms)?;
+            let reference = labelled(reference, &labels, cell.as_ref())?;
+            let targets = labelled_set(&targets, &labels, cell.as_ref())?;
+            let opts = BatchOptions {
+                threads,
+                distances_only,
+            };
+            Labelled::from_kernel(method.clone()).align_many(&reference, &targets, &opts)
+        })
         .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }
 
-fn run_many_to_many<'py, A: GroupAligner>(
+fn run_many_to_many<'py, A: GroupAligner + Recompose>(
     py: Python<'py>,
     method: &A,
     references: &PyReadonlyArray2<'py, f64>,
@@ -222,13 +274,27 @@ fn run_many_to_many<'py, A: GroupAligner>(
     let references = StructureSet::new(references, n_atoms).map_err(core_error)?;
     let targets = StructureSet::new(targets, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
+    let labels = labels_of(method.groups());
+    let cell = method.periodic_cell().cloned();
     let result = py
-        .detach(|| batch::many_to_many(method, &references, &targets, out, threads))
+        .detach(|| {
+            if !in_label_order(method, &labels) {
+                return batch::many_to_many(method, &references, &targets, out, threads);
+            }
+            check_atoms(method, n_atoms)?;
+            let references = labelled_set(&references, &labels, cell.as_ref())?;
+            let targets = labelled_set(&targets, &labels, cell.as_ref())?;
+            let opts = BatchOptions {
+                threads,
+                distances_only,
+            };
+            Labelled::from_kernel(method.clone()).pairwise(&references, Some(&targets), &opts)
+        })
         .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }
 
-fn run_all_pairs<'py, A: GroupAligner>(
+fn run_all_pairs<'py, A: GroupAligner + Recompose>(
     py: Python<'py>,
     method: &A,
     structures: &PyReadonlyArray2<'py, f64>,
@@ -238,8 +304,21 @@ fn run_all_pairs<'py, A: GroupAligner>(
 ) -> PyResult<BatchArrays<'py>> {
     let set = StructureSet::new(points(structures)?, n_atoms).map_err(core_error)?;
     let out = output(distances_only);
+    let labels = labels_of(method.groups());
+    let cell = method.periodic_cell().cloned();
     let result = py
-        .detach(|| batch::all_pairs(method, &set, out, threads))
+        .detach(|| {
+            if !in_label_order(method, &labels) {
+                return batch::all_pairs(method, &set, out, threads);
+            }
+            check_atoms(method, n_atoms)?;
+            let structures = labelled_set(&set, &labels, cell.as_ref())?;
+            let opts = BatchOptions {
+                threads,
+                distances_only,
+            };
+            Labelled::from_kernel(method.clone()).pairwise(&structures, None, &opts)
+        })
         .map_err(core_error)?;
     Ok(batch_arrays(py, result, out))
 }

@@ -1,10 +1,14 @@
 use congrust::aligner::GroupAligner;
 use congrust::batch::{all_pairs, many_to_many, one_to_many, Output, StructureSet};
+use congrust::blocks::cell::Cell;
 use congrust::blocks::groups::Groups;
 use congrust::methods::{
     BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, SphericalKernel,
 };
-use congrust::{Alignment, Error, Permutation, Point};
+use congrust::{
+    Aligner, Alignment, BatchOptions, Error, FrameAlign, IterativeAlign, Permutation, Point,
+    Structure,
+};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -597,4 +601,218 @@ fn best_of_batch_is_thread_independent() {
     let four = many_to_many(&m, &rs, &ts, Output::Full, Some(4)).unwrap();
     assert_eq!(one.shape, (5, 4));
     assert_eq!(one, four);
+}
+
+const LABELS: [&str; N_ATOMS] = ["A", "A", "A", "A", "A", "B", "B", "B", "B", "C", "C", "C"];
+
+type Labelled = (Vec<Point>, Vec<&'static str>);
+
+fn labelled_structures(count: usize, seed: u64) -> Vec<Labelled> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    (0..count)
+        .map(|_| {
+            let mut order: Vec<usize> = (0..N_ATOMS).collect();
+            order.shuffle(&mut rng);
+            let points = clusters(1, rng.gen());
+            (
+                order.iter().map(|&k| points[k]).collect(),
+                order.iter().map(|&k| LABELS[k]).collect(),
+            )
+        })
+        .collect()
+}
+
+fn view(set: &[Labelled]) -> Vec<Structure<'_>> {
+    set.iter()
+        .map(|(p, l)| Structure::new(p).with_labels(l).unwrap())
+        .collect()
+}
+
+fn with_threads(threads: usize) -> BatchOptions {
+    BatchOptions {
+        threads: Some(threads),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn align_many_matches_loop() {
+    let set = labelled_structures(9, 40);
+    let structures = view(&set);
+    let aligner = IterativeAlign::new();
+    for threads in [1, 24] {
+        let found = aligner
+            .align_many(&structures[0], &structures[1..], &with_threads(threads))
+            .unwrap();
+        assert_eq!(found.shape(), (1, 8));
+        for (j, target) in structures[1..].iter().enumerate() {
+            assert_eq!(
+                found.get(j).unwrap(),
+                aligner.align(&structures[0], target).unwrap()
+            );
+        }
+    }
+}
+
+fn distance_after(alignment: &Alignment, target: &[Point], reference: &[Point]) -> f64 {
+    alignment
+        .apply(target)
+        .unwrap()
+        .iter()
+        .zip(reference)
+        .flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).powi(2)))
+        .sum::<f64>()
+        .sqrt()
+}
+
+#[test]
+fn pairwise_matches_loop() {
+    let set = labelled_structures(7, 41);
+    let structures = view(&set);
+    let aligners: [&dyn Aligner; 2] = [&IterativeAlign::new(), &FrameAlign::new()];
+    for (which, aligner) in aligners.into_iter().enumerate() {
+        let one = aligner
+            .pairwise(&structures, None, &with_threads(1))
+            .unwrap();
+        let many = aligner
+            .pairwise(&structures, None, &with_threads(24))
+            .unwrap();
+        assert_eq!(one, many);
+        for i in 0..7 {
+            for j in 0..7 {
+                let cell = one.get(i * 7 + j).unwrap();
+                if i == j {
+                    assert_eq!(cell.distance(), 0.0);
+                    assert_eq!(
+                        cell.permutation().0,
+                        (0..N_ATOMS as u32).collect::<Vec<_>>()
+                    );
+                    continue;
+                }
+                let d = distance_after(&cell, &set[j].0, &set[i].0);
+                assert!((d - cell.distance()).abs() < 1e-9, "({i},{j}) {d}");
+                if which == 0 {
+                    let looped = aligner.align(&structures[i], &structures[j]).unwrap();
+                    assert!((looped.distance() - cell.distance()).abs() < 1e-9);
+                    if i < j {
+                        assert_eq!(looped.permutation(), cell.permutation(), "({i},{j})");
+                        let (a, b) = (looped.rotation(), cell.rotation());
+                        assert!(a
+                            .iter()
+                            .flatten()
+                            .zip(b.iter().flatten())
+                            .all(|(x, y)| (x - y).abs() < 1e-9));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pairwise_within_set_shape() {
+    let set = labelled_structures(5, 42);
+    let others = labelled_structures(3, 43);
+    let (a, b) = (view(&set), view(&others));
+    let aligner = IterativeAlign::new();
+    let square = aligner
+        .pairwise(&a, None, &BatchOptions::default())
+        .unwrap();
+    assert_eq!(square.shape(), (5, 5));
+    assert_eq!(square.len(), 25);
+    assert!((0..5).all(|i| square.distance()[i * 6] == 0.0));
+    let grid = aligner
+        .pairwise(&a, Some(&b), &BatchOptions::default())
+        .unwrap();
+    assert_eq!(grid.shape(), (5, 3));
+    let cell = grid.get(2 * 3 + 1).unwrap();
+    assert_eq!(cell.permutation().0.len(), N_ATOMS);
+    assert!(aligner
+        .pairwise(&[], None, &BatchOptions::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn batch_errors_name_the_structure() {
+    let mut set = labelled_structures(4, 44);
+    set[3].1[0] = "Z";
+    let structures = view(&set);
+    let aligner = IterativeAlign::new();
+    let opts = BatchOptions::default();
+    for err in [
+        aligner
+            .align_many(&structures[0], &structures[1..], &opts)
+            .unwrap_err(),
+        aligner.pairwise(&structures, None, &opts).unwrap_err(),
+    ] {
+        assert!(matches!(&err, Error::Structure { index, .. } if *index == 2 || *index == 3));
+        assert!(err.to_string().contains("different label counts"), "{err}");
+    }
+
+    let plain = labelled_structures(3, 45);
+    let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+    let mut mixed = view(&plain);
+    mixed[2] = mixed[2].clone().with_cell(cell);
+    let err = aligner
+        .align_many(&mixed[0], &mixed[1..], &opts)
+        .unwrap_err();
+    assert!(matches!(&err, Error::Structure { index: 1, .. }), "{err}");
+    assert!(err.to_string().contains("only one"), "{err}");
+    assert!(aligner.pairwise(&mixed, None, &opts).is_err());
+}
+
+#[test]
+fn new_batch_is_thread_independent_for_tied_optima() {
+    let octahedron: [Point; 6] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let mut rng = ChaCha8Rng::seed_from_u64(13);
+    let coords: Vec<Vec<Point>> = (0..8)
+        .map(|_| {
+            let mut shuffled = octahedron;
+            shuffled.shuffle(&mut rng);
+            shuffled.iter().map(|p| [p[1], -p[0], p[2]]).collect()
+        })
+        .collect();
+    let structures: Vec<Structure> = coords.iter().map(|c| Structure::new(c)).collect();
+    let aligner = IterativeAlign::new();
+    let run = |threads| {
+        (
+            aligner
+                .align_many(&structures[0], &structures, &with_threads(threads))
+                .unwrap(),
+            aligner
+                .pairwise(&structures, None, &with_threads(threads))
+                .unwrap(),
+        )
+    };
+    let (one, four) = (run(1), run(4));
+    assert_eq!(one, four);
+    assert!(one.0.distance().iter().all(|&d| d < 1e-9));
+    assert!(one.1.distance().iter().all(|&d| d < 1e-9));
+}
+
+#[test]
+fn distances_only_keeps_no_transforms() {
+    let set = labelled_structures(4, 46);
+    let structures = view(&set);
+    let aligner = IterativeAlign::new();
+    let lean = BatchOptions {
+        distances_only: true,
+        ..Default::default()
+    };
+    let full = aligner
+        .pairwise(&structures, None, &BatchOptions::default())
+        .unwrap();
+    let only = aligner.pairwise(&structures, None, &lean).unwrap();
+    assert_eq!(only.distance(), full.distance());
+    assert_eq!(only.sources(), full.sources());
+    assert!(only.rotation().is_empty() && only.permutation().is_empty());
+    assert!(only.get(0).is_none() && full.get(0).is_some() && full.get(16).is_none());
 }

@@ -47,8 +47,29 @@ pub enum Output {
     DistancesOnly,
 }
 
+/// Settings shared by the batch calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BatchOptions {
+    /// Worker threads; `None` uses the global pool.
+    pub threads: Option<usize>,
+    /// Keep only distances, metrics and certificates, and not the transforms or permutations.
+    pub distances_only: bool,
+}
+
+impl BatchOptions {
+    pub(crate) fn output(&self) -> Output {
+        if self.distances_only {
+            Output::DistancesOnly
+        } else {
+            Output::Full
+        }
+    }
+}
+
+/// The alignments of a batch call in row-major order: one row for `align_many`, one row per structure for `pairwise`.
 #[derive(Debug, Clone)]
-pub struct BatchResult {
+#[non_exhaustive]
+pub struct Alignments {
     pub shape: (usize, usize),
     pub n_atoms: usize,
     pub distance: Vec<f64>,
@@ -60,8 +81,8 @@ pub struct BatchResult {
     pub translation: Vec<Point>,
     pub inverted: Vec<bool>,
     pub permutation: Vec<u32>,
-    /// One `Source::code` per cell, filled in every output mode.
-    pub sources: Vec<u8>,
+    /// The `Source` of each cell, filled in every output mode.
+    pub sources: Vec<Source>,
     /// The proven lower bound on each cell's distance; NaN where the method computes none (the diagonal of `all_pairs` is an exact 0). Filled in every output mode.
     pub lower_bound: Vec<f64>,
     /// Whether each cell's distance is certified against its lower bound; the diagonal of `all_pairs` is always certified.
@@ -79,18 +100,23 @@ pub(crate) fn zeroed<T: Clone>(len: usize, value: T) -> Result<Vec<T>> {
     Ok(v)
 }
 
-impl BatchResult {
-    fn new(shape: (usize, usize), n_atoms: usize, out: Output, cell: Option<Cell>) -> Result<Self> {
+impl Alignments {
+    pub(crate) fn new(
+        shape: (usize, usize),
+        n_atoms: usize,
+        out: Output,
+        cell: Option<Cell>,
+    ) -> Result<Self> {
         let too_large = Error::OutOfMemory { bytes: usize::MAX };
         let cells = shape.0.checked_mul(shape.1).ok_or(too_large.clone())?;
         let distance = zeroed(cells, 0.0)?;
         let rmsd = zeroed(cells, 0.0)?;
         let max_deviation = zeroed(cells, 0.0)?;
-        let sources = zeroed(cells, 0u8)?;
+        let sources = zeroed(cells, Source::Identity)?;
         let lower_bound = zeroed(cells, f64::NAN)?;
         let certified = zeroed(cells, false)?;
         if out == Output::DistancesOnly {
-            return Ok(BatchResult {
+            return Ok(Alignments {
                 shape,
                 n_atoms,
                 distance,
@@ -107,7 +133,7 @@ impl BatchResult {
             });
         }
         let permutation_len = cells.checked_mul(n_atoms).ok_or(too_large)?;
-        Ok(BatchResult {
+        Ok(Alignments {
             shape,
             n_atoms,
             distance,
@@ -128,6 +154,78 @@ impl BatchResult {
         self.cell.is_some()
     }
 
+    /// The number of rows and columns.
+    pub fn shape(&self) -> (usize, usize) {
+        self.shape
+    }
+
+    /// The number of cells.
+    pub fn len(&self) -> usize {
+        self.distance.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.distance.is_empty()
+    }
+
+    pub fn n_atoms(&self) -> usize {
+        self.n_atoms
+    }
+
+    pub fn distance(&self) -> &[f64] {
+        &self.distance
+    }
+
+    pub fn rmsd(&self) -> &[f64] {
+        &self.rmsd
+    }
+
+    pub fn max_deviation(&self) -> &[f64] {
+        &self.max_deviation
+    }
+
+    /// Empty when only distances were kept.
+    pub fn rotation(&self) -> &[[[f64; 3]; 3]] {
+        &self.rotation
+    }
+
+    /// Empty when only distances were kept.
+    pub fn translation(&self) -> &[Point] {
+        &self.translation
+    }
+
+    /// Empty when only distances were kept.
+    pub fn inverted(&self) -> &[bool] {
+        &self.inverted
+    }
+
+    /// `n_atoms` indices per cell, empty when only distances were kept.
+    pub fn permutation(&self) -> &[u32] {
+        &self.permutation
+    }
+
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    /// NaN where the method computes no bound.
+    pub fn lower_bound(&self) -> &[f64] {
+        &self.lower_bound
+    }
+
+    pub fn certified(&self) -> &[bool] {
+        &self.certified
+    }
+
+    pub fn cell(&self) -> Option<&Cell> {
+        self.cell.as_ref()
+    }
+
+    /// The alignment at row-major cell `i`; `None` past the end or when only distances were kept.
+    pub fn get(&self, i: usize) -> Option<Alignment> {
+        (i < self.len() && !self.rotation.is_empty()).then(|| self.alignment(i))
+    }
+
     fn alignment(&self, k: usize) -> Alignment {
         let n = self.n_atoms;
         let mut a = Alignment::new(
@@ -140,6 +238,7 @@ impl BatchResult {
         a.rmsd = self.rmsd[k];
         a.max_deviation = self.max_deviation[k];
         a.certified = self.certified[k];
+        a.source = self.sources[k];
         a.cell.clone_from(&self.cell);
         if !self.lower_bound[k].is_nan() {
             a.lower_bound = Some(self.lower_bound[k]);
@@ -152,7 +251,7 @@ fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-impl PartialEq for BatchResult {
+impl PartialEq for Alignments {
     fn eq(&self, other: &Self) -> bool {
         self.shape == other.shape
             && self.n_atoms == other.n_atoms
@@ -186,7 +285,7 @@ struct Slot<'a> {
     distance: &'a mut f64,
     rmsd: &'a mut f64,
     max_deviation: &'a mut f64,
-    source: &'a mut u8,
+    source: &'a mut Source,
     lower_bound: &'a mut f64,
     certified: &'a mut bool,
     full: Option<FullSlot<'a>>,
@@ -198,14 +297,14 @@ impl Slot<'_> {
     }
 
     fn write(self, a: &Alignment) {
-        self.write_with_code(a, a.source.code());
+        self.write_with_source(a, a.source);
     }
 
-    fn write_with_code(self, a: &Alignment, code: u8) {
+    fn write_with_source(self, a: &Alignment, source: Source) {
         *self.distance = a.distance;
         *self.rmsd = a.rmsd;
         *self.max_deviation = a.max_deviation;
-        *self.source = code;
+        *self.source = source;
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
@@ -220,7 +319,7 @@ impl Slot<'_> {
         *self.distance = a.distance;
         *self.rmsd = a.rmsd;
         *self.max_deviation = a.max_deviation;
-        *self.source = a.source.code();
+        *self.source = a.source;
         *self.lower_bound = a.lower_bound.unwrap_or(f64::NAN);
         *self.certified = a.certified;
     }
@@ -229,7 +328,7 @@ impl Slot<'_> {
         *self.distance = 0.0;
         *self.rmsd = 0.0;
         *self.max_deviation = 0.0;
-        *self.source = Source::Identity.code();
+        *self.source = Source::Identity;
         *self.lower_bound = 0.0;
         *self.certified = true;
         if let Some((rotation, translation, inverted, permutation)) = self.full {
@@ -242,7 +341,7 @@ impl Slot<'_> {
         }
     }
 
-    fn write_copy(self, source: &BatchResult, k: usize) {
+    fn write_copy(self, source: &Alignments, k: usize) {
         *self.distance = source.distance[k];
         *self.rmsd = source.rmsd[k];
         *self.max_deviation = source.max_deviation[k];
@@ -260,12 +359,12 @@ impl Slot<'_> {
 }
 
 fn fill<W: Send>(
-    result: &mut BatchResult,
+    result: &mut Alignments,
     init: impl Fn() -> W + Sync + Send,
     f: impl Fn(usize, &mut W, Slot) -> Result<()> + Sync + Send,
 ) -> Result<()> {
     let n = result.n_atoms;
-    let BatchResult {
+    let Alignments {
         distance,
         rmsd,
         max_deviation,
@@ -448,21 +547,34 @@ fn check_set<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<()> {
 }
 
 fn prepare_all<A: GroupAligner>(m: &A, set: &StructureSet) -> Result<Vec<A::Prepared>> {
-    let prepared: Vec<Result<A::Prepared>> = (0..set.len())
-        .into_par_iter()
-        .map(|i| m.prepare(set.get(i)))
-        .collect();
-    prepared.into_iter().collect()
+    prepare_with(m, set.len(), |i| set.get(i)).map_err(|(_, e)| e)
 }
 
-fn run_grid<A: GroupAligner>(
+/// Prepares `count` structures in parallel; on failure returns the lowest failing index with its error.
+pub(crate) fn prepare_with<'s, A: GroupAligner>(
+    m: &A,
+    count: usize,
+    get: impl Fn(usize) -> &'s [Point] + Sync,
+) -> std::result::Result<Vec<A::Prepared>, (usize, Error)> {
+    let prepared: Vec<Result<A::Prepared>> = (0..count)
+        .into_par_iter()
+        .map(|i| m.prepare(get(i)))
+        .collect();
+    prepared
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| p.map_err(|e| (i, e)))
+        .collect()
+}
+
+pub(crate) fn run_grid<A: GroupAligner>(
     m: &A,
     references: &[A::Prepared],
     targets: &[A::Prepared],
     out: Output,
-) -> Result<BatchResult> {
+) -> Result<Alignments> {
     let n_cols = targets.len();
-    let mut result = BatchResult::new(
+    let mut result = Alignments::new(
         (references.len(), n_cols),
         m.groups().n_atoms(),
         out,
@@ -486,7 +598,7 @@ pub fn one_to_many<A: GroupAligner>(
     targets: &StructureSet,
     out: Output,
     threads: Option<usize>,
-) -> Result<BatchResult> {
+) -> Result<Alignments> {
     check_set(m, targets)?;
     let reference = m.prepare(reference)?;
     in_pool(threads, || {
@@ -501,7 +613,7 @@ pub fn many_to_many<A: GroupAligner>(
     targets: &StructureSet,
     out: Output,
     threads: Option<usize>,
-) -> Result<BatchResult> {
+) -> Result<Alignments> {
     check_set(m, references)?;
     check_set(m, targets)?;
     in_pool(threads, || {
@@ -516,73 +628,81 @@ pub fn all_pairs<A: GroupAligner>(
     set: &StructureSet,
     out: Output,
     threads: Option<usize>,
-) -> Result<BatchResult> {
+) -> Result<Alignments> {
     check_set(m, set)?;
     in_pool(threads, || {
         let prepared = prepare_all(m, set)?;
-        let n = prepared.len();
-        let n_atoms = m.groups().n_atoms();
-        let symmetric = m.symmetric();
-        let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
-        let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
-        let mut triangle =
-            BatchResult::new((1, starts[n]), n_atoms, out, m.periodic_cell().cloned())?;
-        fill(
-            &mut triangle,
-            || m.workspace(),
-            |k, ws, slot| {
-                let i = starts.partition_point(|&s| s <= k) - 1;
-                let j = i + 1 + (k - starts[i]);
-                let forward = m.align_prepared(&prepared[i], &prepared[j], ws)?;
-                if !symmetric {
-                    let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
-                    let use_reverse = reverse.distance < forward.distance;
-                    let (mut kept, other) = if use_reverse {
-                        (reverse, forward)
-                    } else {
-                        (forward, reverse)
-                    };
-                    if let (Some(a), Some(b)) = (kept.lower_bound, other.lower_bound) {
-                        kept.lower_bound = Some(a.max(b).min(kept.distance));
-                        kept.certified |= other.certified;
-                    }
-                    if use_reverse && slot.is_full() {
-                        slot.write(&m.transposed(&kept)?);
-                    } else if use_reverse {
-                        slot.write_summary(&kept);
-                    } else {
-                        slot.write(&kept);
-                    }
-                    return Ok(());
-                }
-                slot.write(&forward);
-                Ok(())
-            },
-        )?;
-        let mut result = BatchResult::new((n, n), n_atoms, out, m.periodic_cell().cloned())?;
-        fill(
-            &mut result,
-            || (),
-            |cell, _, slot| {
-                let (i, j) = (cell / n, cell % n);
-                match i.cmp(&j) {
-                    std::cmp::Ordering::Equal => slot.write_identity(),
-                    std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
-                    std::cmp::Ordering::Greater => {
-                        let k = tri_index(j, i);
-                        if slot.is_full() {
-                            let transposed = m.transposed(&triangle.alignment(k))?;
-                            slot.write_with_code(&transposed, triangle.sources[k]);
-                        } else {
-                            slot.write_copy(&triangle, k);
-                        }
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        Ok(result)
+        run_pairs(m, &prepared, out)
     })?
+}
+
+/// The square matrix of every structure against every other, each pair aligned once for symmetric methods and in both directions otherwise; the diagonal is an exact zero.
+pub(crate) fn run_pairs<A: GroupAligner>(
+    m: &A,
+    prepared: &[A::Prepared],
+    out: Output,
+) -> Result<Alignments> {
+    let n = prepared.len();
+    let n_atoms = m.groups().n_atoms();
+    let symmetric = m.symmetric();
+    let starts: Vec<usize> = (0..=n).map(|i| i * n - i * (i + 1) / 2).collect();
+    let tri_index = |i: usize, j: usize| starts[i] + (j - i - 1);
+    let mut triangle = Alignments::new((1, starts[n]), n_atoms, out, m.periodic_cell().cloned())?;
+    fill(
+        &mut triangle,
+        || m.workspace(),
+        |k, ws, slot| {
+            let i = starts.partition_point(|&s| s <= k) - 1;
+            let j = i + 1 + (k - starts[i]);
+            let forward = m.align_prepared(&prepared[i], &prepared[j], ws)?;
+            if !symmetric {
+                let reverse = m.align_prepared(&prepared[j], &prepared[i], ws)?;
+                let use_reverse = reverse.distance < forward.distance;
+                let (mut kept, other) = if use_reverse {
+                    (reverse, forward)
+                } else {
+                    (forward, reverse)
+                };
+                if let (Some(a), Some(b)) = (kept.lower_bound, other.lower_bound) {
+                    kept.lower_bound = Some(a.max(b).min(kept.distance));
+                    kept.certified |= other.certified;
+                }
+                if use_reverse && slot.is_full() {
+                    slot.write(&m.transposed(&kept)?);
+                } else if use_reverse {
+                    slot.write_summary(&kept);
+                } else {
+                    slot.write(&kept);
+                }
+                return Ok(());
+            }
+            slot.write(&forward);
+            Ok(())
+        },
+    )?;
+    let mut result = Alignments::new((n, n), n_atoms, out, m.periodic_cell().cloned())?;
+    fill(
+        &mut result,
+        || (),
+        |cell, _, slot| {
+            let (i, j) = (cell / n, cell % n);
+            match i.cmp(&j) {
+                std::cmp::Ordering::Equal => slot.write_identity(),
+                std::cmp::Ordering::Less => slot.write_copy(&triangle, tri_index(i, j)),
+                std::cmp::Ordering::Greater => {
+                    let k = tri_index(j, i);
+                    if slot.is_full() {
+                        let transposed = m.transposed(&triangle.alignment(k))?;
+                        slot.write_with_source(&transposed, triangle.sources[k]);
+                    } else {
+                        slot.write_copy(&triangle, k);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -604,9 +724,9 @@ mod tests {
         let only = all_pairs(&m, &set, Output::DistancesOnly, Some(1)).unwrap();
         assert_eq!(full.sources.len(), 25);
         assert_eq!(full.sources, only.sources);
-        let principal = [Source::PrincipalAxes.code(), Source::Identity.code()];
+        let principal = [Source::PrincipalAxes, Source::Identity];
         for i in 0..5 {
-            assert_eq!(full.sources[i * 5 + i], Source::Identity.code());
+            assert_eq!(full.sources[i * 5 + i], Source::Identity);
             for j in 0..5 {
                 assert!(principal.contains(&full.sources[i * 5 + j]));
                 assert_eq!(full.sources[i * 5 + j], full.sources[j * 5 + i]);
@@ -669,15 +789,15 @@ mod tests {
     #[test]
     fn oversized_results_report_out_of_memory() {
         assert!(matches!(
-            BatchResult::new((usize::MAX, 2), 1, Output::Full, None),
+            Alignments::new((usize::MAX, 2), 1, Output::Full, None),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 60, 1), 1, Output::DistancesOnly, None),
+            Alignments::new((1 << 60, 1), 1, Output::DistancesOnly, None),
             Err(Error::OutOfMemory { .. })
         ));
         assert!(matches!(
-            BatchResult::new((1 << 40, 1 << 20), 28, Output::Full, None),
+            Alignments::new((1 << 40, 1 << 20), 28, Output::Full, None),
             Err(Error::OutOfMemory { .. })
         ));
     }

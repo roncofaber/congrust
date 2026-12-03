@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rayon::prelude::*;
+
+use crate::batch::{self, Alignments, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
 use crate::structure::Canonical;
@@ -9,6 +12,22 @@ use crate::{Alignment, Error, Point, Result, Structure};
 /// Aligns one structure onto another; atoms pair only within equal labels.
 pub trait Aligner: Sync {
     fn align(&self, reference: &Structure, target: &Structure) -> Result<Alignment>;
+
+    /// Aligns every target onto `reference`, giving a result of shape (1, targets.len()). Each target is laid out in the reference's label order separately and its permutations index the caller's arrays. An error names the index of the failing target.
+    fn align_many(
+        &self,
+        reference: &Structure,
+        targets: &[Structure],
+        opts: &BatchOptions,
+    ) -> Result<Alignments>;
+
+    /// Aligns structures against each other. Without `others` the result is (n, n) with an exact zero diagonal, the cell at (i, j) aligning structure j onto structure i. With `others` it is (structures.len(), others.len()) and the cell at (i, j) aligns `others[j]` onto `structures[i]`. The first structure of `structures` sets the label layout of the whole call, and each permutation indexes the caller's atoms of its target structure. Errors name the failing index, in `others` for those structures.
+    fn pairwise(
+        &self,
+        structures: &[Structure],
+        others: Option<&[Structure]>,
+        opts: &BatchOptions,
+    ) -> Result<Alignments>;
 }
 
 /// The group-parameterised kernels that the batch functions drive; the public aligners wrap them.
@@ -124,15 +143,28 @@ impl<K: Recompose + GroupAligner> Labelled<K> {
         Ok(Labelled::from_kernel(f(self.template)?))
     }
 
-    fn kernel(&self, canonical: &Canonical) -> Result<Arc<K>> {
-        let cell_bits = canonical.cell.as_ref().map(|cell| {
+    fn check_cell(&self, has_cell: bool) -> Result<()> {
+        match (GroupAligner::periodic(&self.template), has_cell) {
+            (true, false) => Err(Error::InvalidParameter(
+                "a periodic method needs a cell on both structures".into(),
+            )),
+            (false, true) => Err(Error::InvalidParameter(
+                "this method does not use a cell; use a periodic method for structures with one"
+                    .into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn kernel(&self, ids: &[u32], cell: Option<&Cell>) -> Result<Arc<K>> {
+        let cell_bits = cell.map(|cell| {
             let mut bits = [0u64; 9];
             for (slot, x) in bits.iter_mut().zip(cell.lattice().iter().flatten()) {
                 *slot = x.to_bits();
             }
             bits
         });
-        let key = (canonical.ids.clone(), cell_bits);
+        let key = (ids.to_vec(), cell_bits);
         if let Some(found) = self
             .cache
             .lock()
@@ -141,10 +173,7 @@ impl<K: Recompose + GroupAligner> Labelled<K> {
         {
             return Ok(Arc::clone(found));
         }
-        let built = Arc::new(
-            self.template
-                .recompose(canonical.groups(), canonical.cell.as_ref())?,
-        );
+        let built = Arc::new(self.template.recompose(Groups::from_labels(ids), cell)?);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() >= CACHE_LIMIT {
             cache.clear();
@@ -154,26 +183,150 @@ impl<K: Recompose + GroupAligner> Labelled<K> {
     }
 }
 
+/// Lays every structure out in the order of `layout`, in parallel, naming the lowest failing index.
+fn lay_out<'a>(
+    layout: &Structure<'a>,
+    structures: &[Structure<'a>],
+    wrap: impl Fn(usize, Error) -> Error + Sync,
+) -> Result<Vec<Canonical<'a>>> {
+    let laid: Vec<Result<Canonical<'a>>> = structures
+        .par_iter()
+        .enumerate()
+        .map(|(i, s)| Canonical::new(layout, s).map_err(|e| wrap(i, e)))
+        .collect();
+    laid.into_iter().collect()
+}
+
+fn in_structure(index: usize, error: Error) -> Error {
+    Error::Structure {
+        index,
+        error: Box::new(error),
+    }
+}
+
+fn prepare_error((index, error): (usize, Error)) -> Error {
+    in_structure(index, error)
+}
+
+/// Rewrites each cell's permutation, which indexes the laid-out target of its column against the laid-out reference of its row, to index the caller's target in the order of the caller's reference.
+fn restore_permutations(
+    result: &mut Alignments,
+    row_orders: &[Option<&[u32]>],
+    column_orders: &[Option<&[u32]>],
+) {
+    let n = result.n_atoms;
+    let cols = result.shape.1;
+    let identity = |orders: &[Option<&[u32]>]| orders.iter().all(Option::is_none);
+    if result.permutation.is_empty() || n == 0 || (identity(row_orders) && identity(column_orders))
+    {
+        return;
+    }
+    result
+        .permutation
+        .par_chunks_mut(n)
+        .enumerate()
+        .for_each_init(
+            || vec![0u32; n],
+            |scratch, (k, chunk)| {
+                let (row, column) = (row_orders[k / cols], column_orders[k % cols]);
+                for (slot, &p) in chunk.iter().enumerate() {
+                    let at = row.map_or(slot, |o| o[slot] as usize);
+                    scratch[at] = column.map_or(p, |o| o[p as usize]);
+                }
+                chunk.copy_from_slice(scratch);
+            },
+        );
+}
+
+fn orders_of<'a>(laid: &'a [Canonical]) -> Vec<Option<&'a [u32]>> {
+    laid.iter().map(|c| c.target_order.as_deref()).collect()
+}
+
 impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
     fn align(&self, reference: &Structure, target: &Structure) -> Result<Alignment> {
         let canonical = Canonical::new(reference, target)?;
-        match (
-            GroupAligner::periodic(&self.template),
-            canonical.cell.is_some(),
-        ) {
-            (true, false) => {
-                return Err(Error::InvalidParameter(
-                    "a periodic method needs a cell on both structures".into(),
-                ))
-            }
-            (false, true) => return Err(Error::InvalidParameter(
-                "this method does not use a cell; use a periodic method for structures with one"
-                    .into(),
-            )),
-            _ => {}
-        }
-        let kernel = self.kernel(&canonical)?;
+        self.check_cell(canonical.cell.is_some())?;
+        let kernel = self.kernel(&canonical.ids, canonical.cell.as_ref())?;
         let found = kernel.align(canonical.reference, &canonical.target)?;
         Ok(canonical.restore(found))
+    }
+
+    fn align_many(
+        &self,
+        reference: &Structure,
+        targets: &[Structure],
+        opts: &BatchOptions,
+    ) -> Result<Alignments> {
+        let own = Canonical::new(reference, reference)?;
+        self.check_cell(own.cell.is_some())?;
+        if reference.is_empty() {
+            return Err(Error::Empty);
+        }
+        let out = opts.output();
+        batch::in_pool(opts.threads, || {
+            let laid = lay_out(reference, targets, in_structure)?;
+            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
+            let prepared_reference = kernel.prepare(own.reference)?;
+            let prepared = batch::prepare_with(&*kernel, laid.len(), |i| &laid[i].target)
+                .map_err(prepare_error)?;
+            let mut result = batch::run_grid(
+                &*kernel,
+                std::slice::from_ref(&prepared_reference),
+                &prepared,
+                out,
+            )?;
+            restore_permutations(&mut result, &[None], &orders_of(&laid));
+            Ok(result)
+        })?
+    }
+
+    fn pairwise(
+        &self,
+        structures: &[Structure],
+        others: Option<&[Structure]>,
+        opts: &BatchOptions,
+    ) -> Result<Alignments> {
+        let out = opts.output();
+        let Some(layout) = structures.first() else {
+            let cols = others.map_or(0, <[Structure]>::len);
+            return Alignments::new((0, cols), 0, out, None);
+        };
+        let own = Canonical::new(layout, layout)?;
+        self.check_cell(own.cell.is_some())?;
+        if layout.is_empty() {
+            return Err(Error::Empty);
+        }
+        batch::in_pool(opts.threads, || {
+            let rows = lay_out(layout, structures, in_structure)?;
+            let columns = match others {
+                Some(others) => Some(lay_out(layout, others, |i, e| {
+                    Error::InvalidParameter(format!("others[{i}]: {e}"))
+                })?),
+                None => None,
+            };
+            let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
+            let prepared_rows = batch::prepare_with(&*kernel, rows.len(), |i| &rows[i].target)
+                .map_err(prepare_error)?;
+            let row_orders = orders_of(&rows);
+            let (mut result, orders) = match &columns {
+                None => (
+                    batch::run_pairs(&*kernel, &prepared_rows, out)?,
+                    row_orders.clone(),
+                ),
+                Some(columns) => {
+                    let prepared =
+                        batch::prepare_with(&*kernel, columns.len(), |i| &columns[i].target)
+                            .map_err(|(i, e)| {
+                                Error::InvalidParameter(format!("others[{i}]: {e}"))
+                            })?;
+                    (
+                        batch::run_grid(&*kernel, &prepared_rows, &prepared, out)?,
+                        orders_of(columns),
+                    )
+                }
+            };
+            restore_permutations(&mut result, &row_orders, &orders);
+            Ok(result)
+        })?
     }
 }
