@@ -7,7 +7,7 @@ from dataclasses import MISSING, dataclass, fields
 import numpy as np
 
 from ._errors import Error
-from ._structure import Structure, _cell_array, _is_atoms, _readonly, _Reducible, as_structure
+from ._structure import Structure, _cell_array, _flag, _is_atoms, _readonly, _real_array, _Reducible, as_structure
 
 __all__ = ["Alignment", "Alignments", "CommonMatch", "MotifMatch", "SOURCES"]
 
@@ -19,10 +19,13 @@ FALLBACK = SOURCES.index("fallback")
 
 
 def _array(x, name, dtype, shape=None, trailing=None):
-    try:
-        a = np.array(x, dtype=dtype)
-    except (TypeError, ValueError, OverflowError) as e:
-        raise Error(f"{name} must be a {np.dtype(dtype).name} array: {e}") from None
+    if np.dtype(dtype) == np.float64:
+        a = _real_array(x, name, "a float64 array")
+    else:
+        try:
+            a = np.array(x, dtype=dtype)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise Error(f"{name} must be a {np.dtype(dtype).name} array: {e}") from None
     if shape is not None and a.shape != shape:
         raise Error(f"{name} must have shape {shape}, got {a.shape}")
     if trailing is not None and a.shape[a.ndim - len(trailing):] != trailing:
@@ -152,12 +155,12 @@ class Alignment(_Reducible):
             max_deviation=float(self.max_deviation),
             rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
             translation=_array(self.translation, "translation", np.float64, (3,)),
-            inverted=bool(self.inverted),
+            inverted=_flag(self.inverted, "inverted"),
             permutation=_indices(self.permutation, "permutation"),
             source=_source(self.source),
             source_rank=int(self.source_rank),
             lower_bound=None if self.lower_bound is None else float(self.lower_bound),
-            certified=bool(self.certified),
+            certified=_flag(self.certified, "certified"),
             method=str(self.method),
             cell=None if self.cell is None else _readonly(_cell_array(self.cell)),
         )
@@ -363,17 +366,26 @@ class Alignments(_Reducible):
             raise Error("apply needs a full result, not distances_only")
         n_targets = self.shape[-1]
         n_atoms = self.permutation.shape[-1]
-        try:
-            kinds = not isinstance(targets, np.ndarray) and any(
-                isinstance(t, Structure) or _is_atoms(t) for t in targets
-            )
-        except TypeError:
-            raise Error("targets must be an (m, n, 3) array or a sequence of structures") from None
-        if not kinds:
+        if not isinstance(targets, np.ndarray):
+            if isinstance(targets, (str, bytes)):
+                raise Error("targets must be an (m, n, 3) array or a sequence of structures")
             try:
-                stack = np.asarray(targets, dtype=np.float64)
-            except (TypeError, ValueError) as e:
-                raise Error(f"targets must be an (m, n, 3) array or a sequence of structures: {e}") from None
+                targets = list(targets)
+            except TypeError:
+                raise Error("targets must be an (m, n, 3) array or a sequence of structures") from None
+            if not targets:
+                if n_targets:
+                    raise Error(f"targets has 0 entries, expected {n_targets}")
+                if len(self.shape) == 1:
+                    return np.empty((0, n_atoms, 3))
+                return [[] for _ in range(self.shape[0])]
+        kinds = not isinstance(targets, np.ndarray) and any(
+            isinstance(t, Structure) or _is_atoms(t) for t in targets
+        )
+        if not kinds:
+            stack = _real_array(
+                targets, "targets", "an (m, n, 3) array or a sequence of structures", copy=False
+            )
             if stack.shape != (n_targets, n_atoms, 3):
                 raise Error(
                     f"targets must have shape ({n_targets}, {n_atoms}, 3), got {stack.shape}"
@@ -439,11 +451,11 @@ class MotifMatch(_Reducible):
             rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
             translation=_array(self.translation, "translation", np.float64, (3,)),
             matched_centroid=_array(self.matched_centroid, "matched_centroid", np.float64, (3,)),
-            inverted=bool(self.inverted),
+            inverted=_flag(self.inverted, "inverted"),
             permutation=_indices(self.permutation, "permutation"),
             unmatched=_indices(self.unmatched, "unmatched"),
             images=None if self.images is None else _array(self.images, "images", np.int32, trailing=(3,)),
-            swapped=bool(self.swapped),
+            swapped=_flag(self.swapped, "swapped"),
             periodic=_side(self.periodic),
             source=_source(self.source),
             source_rank=int(self.source_rank),
@@ -525,7 +537,7 @@ class CommonMatch(_Reducible):
             rotation=_array(self.rotation, "rotation", np.float64, (3, 3)),
             translation=_array(self.translation, "translation", np.float64, (3,)),
             matched_centroid=_array(self.matched_centroid, "matched_centroid", np.float64, (3,)),
-            inverted=bool(self.inverted),
+            inverted=_flag(self.inverted, "inverted"),
             pairs_a=_indices(self.pairs_a, "pairs_a"),
             pairs_b=_indices(self.pairs_b, "pairs_b"),
             unmatched_a=_indices(self.unmatched_a, "unmatched_a"),
@@ -536,8 +548,8 @@ class CommonMatch(_Reducible):
             source=_source(self.source),
             source_rank=int(self.source_rank),
             upper_bound=None if self.upper_bound is None else int(self.upper_bound),
-            exact_completed=bool(self.exact_completed),
-            search_complete=bool(self.search_complete),
+            exact_completed=_flag(self.exact_completed, "exact_completed"),
+            search_complete=_flag(self.search_complete, "search_complete"),
         )
         if len(self.pairs_a) != len(self.pairs_b):
             raise Error("pairs_a and pairs_b must have the same length")

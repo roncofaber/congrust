@@ -10,6 +10,8 @@ import operator
 import numpy as np
 
 from . import _core
+from ._errors import Error
+from ._structure import _flag, _real_array
 
 __all__ = ["from_euler_zyz", "rotate_l_resolved", "to_euler_zyz", "wigner_d"]
 
@@ -22,35 +24,34 @@ _ORTHO_TOL = 1e-6
 
 def _order(order):
     if not isinstance(order, str) or order not in ORDERS:
-        raise ValueError(f"order must be one of 'standard', 'pyscf' or 'qe', got {order!r}")
+        raise Error(f"order must be one of 'standard', 'pyscf' or 'qe', got {order!r}")
     return order
 
 
 def _degree(l, name="l"):
     try:
+        if isinstance(l, (bool, np.bool_)):
+            raise TypeError
         value = operator.index(l)
     except TypeError:
-        raise ValueError(f"{name} must be a non-negative integer, got {l!r}") from None
+        raise Error(f"{name} must be a non-negative integer, got {l!r}") from None
     if value < 0:
-        raise ValueError(f"{name} must be a non-negative integer, got {l!r}")
+        raise Error(f"{name} must be a non-negative integer, got {l!r}")
     if value > MAX_L:
-        raise ValueError(f"{name} must be at most {MAX_L}, got {l!r}")
+        raise Error(f"{name} must be at most {MAX_L}, got {l!r}")
     return value
 
 
 def _rotations(rotation):
-    try:
-        a = np.asarray(rotation, dtype=np.float64)
-    except (TypeError, ValueError):
-        raise ValueError("rotation must be a numeric array") from None
+    a = _real_array(rotation, "rotation", copy=False)
     if a.ndim not in (2, 3) or a.shape[-2:] != (3, 3):
-        raise ValueError(f"rotation must have shape (3, 3) or (n, 3, 3), got {a.shape}")
+        raise Error(f"rotation must have shape (3, 3) or (n, 3, 3), got {a.shape}")
     if not np.isfinite(a).all():
-        raise ValueError("rotation contains NaN or infinity")
+        raise Error("rotation contains NaN or infinity")
     if a.size:
         deviation = np.abs(a @ np.swapaxes(a, -1, -2) - np.eye(3)).max()
         if deviation > _ORTHO_TOL or (np.linalg.det(a) <= 0).any():
-            raise ValueError("rotation must be a proper rotation matrix (orthogonal, determinant 1)")
+            raise Error("rotation must be a proper rotation matrix (orthogonal, determinant 1)")
     return a
 
 
@@ -71,9 +72,9 @@ def wigner_d(l, rotation, basis="real", order="standard"):
     l = _degree(l)
     order = _order(order)
     if basis not in ("real", "complex"):
-        raise ValueError(f"basis must be 'real' or 'complex', got {basis!r}")
+        raise Error(f"basis must be 'real' or 'complex', got {basis!r}")
     if basis == "complex" and order != "standard":
-        raise ValueError("order applies to the real basis only; use basis='real' for it")
+        raise Error("order applies to the real basis only; use basis='real' for it")
     rotations = _rotations(rotation)
     single = rotations.ndim == 2
     stack = np.ascontiguousarray(rotations.reshape(-1, 3, 3))
@@ -96,41 +97,36 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
     `result.permutation` order, is brought into the reference frame by
     `rotate_l_resolved(data[result.permutation], ls, result.rotation, inverted=result.inverted)`.
     """
-    if np.iscomplexobj(data):
-        raise ValueError("data must be real; rotate the real and imaginary parts separately")
-    try:
-        data = np.asarray(data, dtype=np.float64)
-    except (TypeError, ValueError):
-        raise ValueError("data must be a numeric array") from None
+    data = _real_array(data, "data", copy=False)
     if data.ndim == 0:
-        raise ValueError("data must have at least one dimension")
+        raise Error("data must have at least one dimension")
     try:
         axis = operator.index(axis)
     except TypeError:
-        raise ValueError(f"axis must be an integer, got {axis!r}") from None
+        raise Error(f"axis must be an integer, got {axis!r}") from None
     if not -data.ndim <= axis < data.ndim:
-        raise ValueError(f"axis {axis} is out of range for data with {data.ndim} dimensions")
+        raise Error(f"axis {axis} is out of range for data with {data.ndim} dimensions")
     layout = np.asarray(ls)
     if layout.ndim != 1 or (layout.size and layout.dtype.kind not in "iu"):
-        raise ValueError("ls must be a 1-D sequence of non-negative integers")
+        raise Error("ls must be a 1-D sequence of non-negative integers")
     if layout.size and layout.min() < 0:
-        raise ValueError("ls must be a 1-D sequence of non-negative integers")
+        raise Error("ls must be a 1-D sequence of non-negative integers")
     if layout.size and layout.max() > MAX_L:
-        raise ValueError(f"ls must be at most {MAX_L}, got {int(layout.max())}")
+        raise Error(f"ls must be at most {MAX_L}, got {int(layout.max())}")
     layout = layout.astype(np.int64).tolist()
     order = _order(order)
     rotation = _rotations(rotation)
     if rotation.ndim != 2:
-        raise ValueError(f"rotation must have shape (3, 3), got {rotation.shape}")
+        raise Error(f"rotation must have shape (3, 3), got {rotation.shape}")
     total = sum(2 * l + 1 for l in layout)
     if data.shape[axis] != total:
-        raise ValueError(
+        raise Error(
             f"ls covers {total} coefficients but data has {data.shape[axis]} along axis {axis}"
         )
     moved = np.moveaxis(data, axis, -1)
     rows = int(np.prod(moved.shape[:-1], dtype=np.int64))
     flat = np.ascontiguousarray(moved).reshape(rows, total)
-    out = _core.rotate_l(flat, layout, np.ascontiguousarray(rotation), bool(inverted), order)
+    out = _core.rotate_l(flat, layout, np.ascontiguousarray(rotation), _flag(inverted, "inverted"), order)
     return np.ascontiguousarray(np.moveaxis(out.reshape(moved.shape), -1, axis))
 
 
@@ -139,14 +135,15 @@ def from_euler_zyz(alpha, beta, gamma):
 
     Returns (3, 3) for scalars, otherwise `(..., 3, 3)`.
     """
+    arrays = [_real_array(a, name, copy=False) for a, name in ((alpha, "alpha"), (beta, "beta"), (gamma, "gamma"))]
     try:
-        angles = np.broadcast_arrays(*(np.asarray(a, dtype=np.float64) for a in (alpha, beta, gamma)))
-    except (TypeError, ValueError):
-        raise ValueError("alpha, beta and gamma must be numeric arrays of compatible shapes") from None
+        angles = np.broadcast_arrays(*arrays)
+    except ValueError:
+        raise Error("alpha, beta and gamma must have compatible shapes") from None
     shape = angles[0].shape
     stacked = np.ascontiguousarray(np.stack(angles, axis=-1).reshape(-1, 3))
     if not np.isfinite(stacked).all():
-        raise ValueError("angles contain NaN or infinity")
+        raise Error("angles contain NaN or infinity")
     return _core.euler_to_rotations(stacked).reshape(*shape, 3, 3)
 
 

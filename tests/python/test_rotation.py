@@ -188,3 +188,17 @@ def test_validation_errors(rng):
         rot.rotate_l_resolved(np.zeros(3, dtype=complex), [1], R)
     with pytest.raises(ValueError, match="NaN"):
         rot.from_euler_zyz(np.nan, 0.0, 0.0)
+
+
+def test_rotation_errors_are_congrust_errors(rng):
+    R = random_rotation(rng)
+    with pytest.raises(congrust.Error):
+        rot.wigner_d(True, R)
+    with pytest.raises(congrust.Error):
+        rot.wigner_d(1, R.astype(complex))
+    with pytest.raises(congrust.Error):
+        rot.to_euler_zyz(R.astype(complex))
+    with pytest.raises(congrust.Error):
+        rot.from_euler_zyz(1j, 0.0, 0.0)
+    with pytest.raises(congrust.Error):
+        rot.wigner_d(-1, R)

@@ -287,3 +287,16 @@ def test_results_from_the_extension_are_read_only_views(rng):
         base = a.base if a.base is not None else a
         assert not a.flags.writeable and not base.flags.writeable
     assert not batch[1].rotation.flags.writeable
+
+
+def test_apply_accepts_generators_and_empty_batches(rng):
+    reference = rng.normal(size=(5, 3))
+    targets = [reference + rng.normal(size=3) for _ in range(3)]
+    batch = congrust.IterativeAlign().align_many(reference, targets)
+    expected = batch.apply(np.array(targets))
+    from_structures = batch.apply(congrust.Structure(t) for t in targets)
+    assert all(isinstance(s, congrust.Structure) for s in from_structures)
+    np.testing.assert_allclose(np.array([s.positions for s in from_structures]), expected)
+    np.testing.assert_allclose(np.array(batch.apply(t for t in targets)), expected)
+    empty = congrust.IterativeAlign().align_many(reference, []).apply([])
+    assert empty.shape == (0, 5, 3)

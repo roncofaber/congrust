@@ -124,3 +124,17 @@ def test_structure_has_slots_and_round_trips():
         assert t._codes[1] == ["a", "b"]
         assert not t.positions.flags.writeable
     assert congrust.Structure(POSITIONS)._codes is None
+
+
+@pytest.mark.parametrize("make", [
+    lambda: congrust.Structure([[1 + 2j, 0, 0], [0, 1, 0]]),
+    lambda: congrust.Structure(POSITIONS, weights=np.ones(4, dtype=complex)),
+    lambda: congrust.Structure(POSITIONS, cell=np.eye(3) * (1 + 1j)),
+    lambda: congrust.Structure([[2**1100, 0, 0], [0, 0, 0]]),
+    lambda: congrust.linear_assignment(np.eye(2, dtype=complex)),
+    lambda: congrust.IterativeAlign().align_many(POSITIONS, [POSITIONS + 1j]),
+    lambda: congrust.kabsch(POSITIONS, POSITIONS.astype(complex)),
+])
+def test_complex_and_overflowing_numbers_raise_error(make):
+    with pytest.raises(congrust.Error):
+        make()

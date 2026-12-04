@@ -223,3 +223,16 @@ def test_weights_reach_the_aligner(rng):
     )
     assert unit.distance == pytest.approx(plain.distance)
     assert weighted.distance != pytest.approx(plain.distance)
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_boolean_options_reject_non_bool(value):
+    with pytest.raises(congrust.Error, match="invert"):
+        congrust.IterativeAlign(invert=value)
+    with pytest.raises(congrust.Error, match="strict"):
+        congrust.FrameAlign(strict=value)
+    with pytest.raises(congrust.Error, match="inverted"):
+        congrust.kabsch(np.eye(3), np.eye(3), inverted=value)
+    with pytest.raises(congrust.Error, match="distances_only"):
+        congrust.IterativeAlign().align_many(np.eye(3), [np.eye(3)], distances_only=value)
+    assert congrust.IterativeAlign(invert=np.True_).invert is True

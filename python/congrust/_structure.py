@@ -17,11 +17,30 @@ def _readonly(a):
     return a
 
 
-def _positions(x, name="positions"):
+def _real_array(x, name, expected="a numeric array", copy=True):
+    """`x` as a float64 array; complex input and values too large for a float raise `Error`."""
     try:
-        a = np.array(x, dtype=np.float64)
+        complex_input = np.iscomplexobj(x)
+    except (TypeError, ValueError):
+        complex_input = False
+    if complex_input:
+        raise Error(f"{name} must be real, got complex values")
+    try:
+        return np.array(x, dtype=np.float64) if copy else np.asarray(x, dtype=np.float64)
+    except OverflowError:
+        raise Error(f"{name} contains a value too large for a float") from None
     except (TypeError, ValueError) as e:
-        raise Error(f"{name} must be a numeric array: {e}") from None
+        raise Error(f"{name} must be {expected}: {e}") from None
+
+
+def _flag(value, name):
+    if not isinstance(value, (bool, np.bool_)):
+        raise Error(f"{name} must be a bool, got {value!r}")
+    return bool(value)
+
+
+def _positions(x, name="positions"):
+    a = _real_array(x, name)
     if a.ndim != 2 or a.shape[1] != 3:
         raise Error(f"{name} must have shape (n, 3), got {a.shape}")
     if a.shape[0] == 0:
@@ -32,10 +51,7 @@ def _positions(x, name="positions"):
 
 
 def _cell_array(cell, name="cell"):
-    try:
-        a = np.array(cell, dtype=np.float64)
-    except (TypeError, ValueError) as e:
-        raise Error(f"{name} must be a numeric array: {e}") from None
+    a = _real_array(cell, name)
     if a.shape == (3,):
         a = np.diag(a)
     if a.shape != (3, 3):
@@ -79,10 +95,7 @@ def _encode_labels(labels):
 
 
 def _weight_array(weights, n):
-    try:
-        a = np.array(weights, dtype=np.float64)
-    except (TypeError, ValueError) as e:
-        raise Error(f"weights must be a numeric array: {e}") from None
+    a = _real_array(weights, "weights")
     if a.shape != (n,):
         raise Error(f"weights must have shape ({n},), got {a.shape}")
     if not (np.isfinite(a).all() and (a > 0).all()):

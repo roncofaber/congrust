@@ -12,7 +12,7 @@ import numpy as np
 from . import _core
 from ._errors import Error
 from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch, _frozen
-from ._structure import Structure, _is_atoms, as_structure
+from ._structure import Structure, _flag, _is_atoms, _real_array, as_structure
 
 __all__ = [
     "Alignment",
@@ -69,10 +69,9 @@ def _pack(x, name):
 
 
 def _stack(items, name):
-    try:
-        a = np.ascontiguousarray(items, dtype=np.float64)
-    except (TypeError, ValueError) as e:
-        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array: {e}") from None
+    a = np.ascontiguousarray(
+        _real_array(items, name, "a sequence of structures or an (m, n, 3) array", copy=False)
+    )
     if a.ndim != 3 or a.shape[2] != 3 or (a.shape[0] and a.shape[1] == 0):
         raise Error(f"{name} must be an (m, n, 3) array, got shape {a.shape}")
     bad = np.flatnonzero(~np.isfinite(a).all(axis=(1, 2)))
@@ -93,8 +92,8 @@ def _pack_many(items, name):
         raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array") from None
     if items and not any(isinstance(i, Structure) or _is_atoms(i) for i in items):
         try:
-            stacked = np.asarray(items, dtype=np.float64)
-        except (TypeError, ValueError):
+            stacked = _real_array(items, name, copy=False)
+        except Error:
             stacked = None
         if stacked is not None:
             return _stack(stacked, name)
@@ -162,9 +161,10 @@ class _Aligner:
         Arrays are read without holding the GIL, so they must not be modified from another thread
         while the call runs. Zero targets give empty results.
         """
+        distances_only = _flag(distances_only, "distances_only")
         packed = _pack(reference, "reference")
         raw = self._core.align_many(
-            packed, _pack_many(targets, "targets"), _threads(threads), bool(distances_only)
+            packed, _pack_many(targets, "targets"), _threads(threads), distances_only
         )
         shape = (len(raw[0][0]),)
         return _alignments(raw, shape, len(packed[0]), distances_only)
@@ -181,9 +181,10 @@ class _Aligner:
         structure raises `Error` naming its index (`others[j]` for the second set). Other
         arguments are as in `align_many`.
         """
+        distances_only = _flag(distances_only, "distances_only")
         rows = _pack_many(structures, "structures")
         columns = None if others is None else _pack_many(others, "others")
-        raw = self._core.pairwise(rows, columns, _threads(threads), bool(distances_only))
+        raw = self._core.pairwise(rows, columns, _threads(threads), distances_only)
         n = len(rows)
         shape = (n, n if columns is None else len(columns))
         return _alignments(raw, shape, len(rows[0][0]) if rows else 0, distances_only)
@@ -198,7 +199,7 @@ class IterativeAlign(_Aligner):
     """
 
     def __init__(self, invert: bool = False, max_iter: int = 50):
-        self._core = _core.Iterative(bool(invert), _count(max_iter, "max_iter", 1))
+        self._core = _core.Iterative(_flag(invert, "invert"), _count(max_iter, "max_iter", 1))
 
     def __reduce__(self):
         return (IterativeAlign, (self.invert, self.max_iter))
@@ -227,9 +228,9 @@ class SphericalAlign(_Aligner):
                  n_peaks: int = 10, n_refine_peaks: int = 1, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Spherical(
-            _real(scale, "scale"), _count(lmax, "lmax", 0), bool(invert),
+            _real(scale, "scale"), _count(lmax, "lmax", 0), _flag(invert, "invert"),
             _count(n_peaks, "n_peaks", 1), _count(n_refine_peaks, "n_refine_peaks", 0),
-            _count(max_iter, "max_iter", 1), bool(strict),
+            _count(max_iter, "max_iter", 1), _flag(strict, "strict"),
         )
 
     def __reduce__(self):
@@ -283,8 +284,8 @@ class FrameAlign(_Aligner):
                  n_frames: int = 8, max_iter: int = 50, strict: bool = False):
         self._core = _core.Frame(
             _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
-            _count(n_frames, "n_frames", 1), bool(invert), _count(max_iter, "max_iter", 1),
-            bool(strict),
+            _count(n_frames, "n_frames", 1), _flag(invert, "invert"), _count(max_iter, "max_iter", 1),
+            _flag(strict, "strict"),
         )
 
     def __reduce__(self):
@@ -327,9 +328,9 @@ class BranchBoundAlign(_Aligner):
         if not isinstance(seed, str):
             raise Error(f"seed must be a string, got {seed!r}")
         self._core = _core.BranchBound(
-            bool(invert), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
+            _flag(invert, "invert"), _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
             _count(max_cubes, "max_cubes", 1), seed, _count(max_iter, "max_iter", 1),
-            bool(strict),
+            _flag(strict, "strict"),
         )
 
     def __reduce__(self):
@@ -393,10 +394,10 @@ class PeriodicAlign(_Aligner):
         if not isinstance(method, str):
             raise Error(f"method must be a string, got {method!r}")
         self._core = _core.Periodic(
-            method, None if scale is None else _real(scale, "scale"), bool(symmetries),
-            bool(invert), _count(n_peaks, "n_peaks", 1), _count(max_iter, "max_iter", 1),
+            method, None if scale is None else _real(scale, "scale"), _flag(symmetries, "symmetries"),
+            _flag(invert, "invert"), _count(n_peaks, "n_peaks", 1), _count(max_iter, "max_iter", 1),
             _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
-            _count(max_cubes, "max_cubes", 1), bool(strict),
+            _count(max_cubes, "max_cubes", 1), _flag(strict, "strict"),
         )
 
     def __reduce__(self):
@@ -508,16 +509,13 @@ def kabsch(reference, target, inverted: bool = False) -> Alignment:
             f"reference has shape {reference.shape} but target has shape {target.shape}"
         )
     return _alignment(_core.kabsch_fit(
-        np.ascontiguousarray(reference), np.ascontiguousarray(target), bool(inverted)
+        np.ascontiguousarray(reference), np.ascontiguousarray(target), _flag(inverted, "inverted")
     ))
 
 
 def linear_assignment(cost):
     """Minimum-cost assignment, returning ``(rows, cols)`` like scipy's ``linear_sum_assignment``."""
-    try:
-        cost = np.ascontiguousarray(cost, dtype=np.float64)
-    except (TypeError, ValueError) as e:
-        raise Error(f"cost must be a numeric array: {e}") from None
+    cost = np.ascontiguousarray(_real_array(cost, "cost", copy=False))
     if cost.ndim != 2:
         raise Error(f"cost must be 2-D, got shape {cost.shape}")
     if not np.isfinite(cost).all():
@@ -577,9 +575,9 @@ class MotifSearch:
                  n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Motif(
-            bool(invert), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
+            _flag(invert, "invert"), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
             _count(n_frames, "n_frames", 1), _count(n_per_centre, "n_per_centre", 1),
-            _count(max_iter, "max_iter", 1), bool(strict),
+            _count(max_iter, "max_iter", 1), _flag(strict, "strict"),
         )
 
     def __reduce__(self):
@@ -712,11 +710,11 @@ class CommonSearch:
         if method not in ("frames", "exact"):
             raise Error(f"method must be 'frames' or 'exact', got {method!r}")
         self._core = _core.Common(
-            tolerance, method, bool(invert), _count(k_ref, "k_ref", 2),
+            tolerance, method, _flag(invert, "invert"), _count(k_ref, "k_ref", 2),
             _count(n_frames, "n_frames", 1), _count(max_pairs, "max_pairs", 1),
             _count(min_matched, "min_matched", 1), _count(max_iter, "max_iter", 1),
             _count(max_nodes, "max_nodes", 1), _count(max_expansions, "max_expansions", 1),
-            bool(strict), _work(max_work),
+            _flag(strict, "strict"), _work(max_work),
         )
 
     def __reduce__(self):
