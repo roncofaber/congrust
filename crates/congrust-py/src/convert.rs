@@ -1,3 +1,13 @@
+//! Positional tuples exchanged with the Python layer; each layout has exactly one consumer in `python/congrust/__init__.py`, which unpacks it by position.
+//!
+//! - `In` (Python to Rust): `(positions (n, 3), Option<(label codes, distinct labels)>, Option<weights>, Option<lattice rows>)`; `Many` is a list of these or one stacked (m, n, 3) array.
+//! - `Arrays` (one alignment, unpacked by `_alignment`): `((distance, rmsd, max_deviation, inverted, source, rank, lower_bound, certified), (rotation, translation, permutation), method, lattice)`.
+//! - `BatchArrays` (many alignments, unpacked by `_alignments`): `((distance, rmsd, max_deviation, source, lower_bound, certified, method codes), Option<(rotation, translation, inverted, permutation, rank)>, method table, lattice)`; the second element is `None` when only distances were requested.
+//! - `SubArrays` (motif match, in `motif.rs`, unpacked by `_motif_match`): `((distance, rmsd, max_deviation, inverted, swapped, source, rank), (rotation, translation, centroid), (permutation, unmatched, images), periodic side)`.
+//! - `CommonArrays` (common match, in `common.rs`, unpacked by `_common_match`): `(((distance, rmsd, max_deviation, inverted, tolerance), (rotation, translation, centroid)), (pairs_a, pairs_b, unmatched_a, unmatched_b, images, periodic side), (source, rank, upper_bound, completed, search_complete))`.
+//!
+//! Changing a layout means changing the matching Python helper in the same commit.
+
 use crate::errors::*;
 use congrust::{Alignment, Alignments, Cell, Error, Label, Point, Structure};
 use numpy::{
