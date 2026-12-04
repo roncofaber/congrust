@@ -43,7 +43,10 @@ def _array(x, name, dtype, shape=None, trailing=None):
 
 
 def _bools(x, name, shape):
-    raw = np.asarray(x)
+    try:
+        raw = np.asarray(x)
+    except (TypeError, ValueError) as e:
+        raise Error(f"{name} must be a bool array: {e}") from None
     if raw.size and raw.dtype != np.bool_:
         raise Error(f"{name} must be a bool array")
     return _array(raw if raw.size else raw.astype(bool), name, bool, shape)
