@@ -9,9 +9,9 @@ import numpy as np
 from ._errors import Error
 from ._structure import (
     Structure,
-    _cell_array,
     _flag,
     _is_atoms,
+    _lattice_array,
     _readonly,
     _real_array,
     _Reducible,
@@ -40,6 +40,13 @@ def _array(x, name, dtype, shape=None, trailing=None):
     if trailing is not None and a.shape[a.ndim - len(trailing):] != trailing:
         raise Error(f"{name} must end in shape {trailing}, got {a.shape}")
     return _readonly(a)
+
+
+def _bools(x, name, shape):
+    raw = np.asarray(x)
+    if raw.size and raw.dtype != np.bool_:
+        raise Error(f"{name} must be a bool array")
+    return _array(raw if raw.size else raw.astype(bool), name, bool, shape)
 
 
 def _indices(x, name, bound=None):
@@ -97,12 +104,22 @@ def _transform(rotation, translation, inverted, permutation, points, cell):
     sign = np.where(inverted, -1.0, 1.0)[..., None, None]
     out = sign * (picked @ np.swapaxes(rotation, -1, -2)) + translation[..., None, :]
     if cell is not None:
-        length = np.diagonal(cell)
-        f = out / length
-        f = f - np.floor(f)
-        f = np.where(f >= 1.0, 0.0, f)
-        out = f * length
+        if _is_positive_diagonal(cell):
+            length = np.diagonal(cell)
+            f = out / length
+            f = f - np.floor(f)
+            f = np.where(f >= 1.0, 0.0, f)
+            out = f * length
+        else:
+            f = out @ np.linalg.inv(cell)
+            f = f - np.floor(f)
+            f = np.where(f >= 1.0, 0.0, f)
+            out = f @ cell
     return out
+
+
+def _is_positive_diagonal(cell):
+    return not (cell - np.diag(np.diagonal(cell))).any() and (np.diagonal(cell) > 0).all()
 
 
 def _check_permutation(permutation):
@@ -171,7 +188,7 @@ class Alignment(_Reducible):
             lower_bound=None if self.lower_bound is None else float(self.lower_bound),
             certified=_flag(self.certified, "certified"),
             method=str(self.method),
-            cell=None if self.cell is None else _readonly(_cell_array(self.cell)),
+            cell=None if self.cell is None else _readonly(_lattice_array(self.cell)),
         )
         if self.permutation.ndim != 1:
             raise Error(f"permutation must be 1-D, got shape {self.permutation.shape}")
@@ -226,10 +243,17 @@ class Alignment(_Reducible):
         s = -1.0 if self.inverted else 1.0
         translation = -s * (r[0] * t[0] + r[1] * t[1] + r[2] * t[2])
         if self.cell is not None:
-            f = translation / np.diagonal(self.cell)
-            f = f - np.floor(f + 0.5)
-            f = np.where(f >= 0.5, f - 1.0, f)
-            translation = f * np.diagonal(self.cell)
+            if _is_positive_diagonal(self.cell):
+                length = np.diagonal(self.cell)
+                f = translation / length
+                f = f - np.floor(f + 0.5)
+                f = np.where(f >= 0.5, f - 1.0, f)
+                translation = f * length
+            else:
+                f = translation @ np.linalg.inv(self.cell)
+                f = f - np.floor(f + 0.5)
+                f = np.where(f >= 0.5, f - 1.0, f)
+                translation = f @ self.cell
         inverse = np.empty_like(self.permutation)
         inverse[self.permutation] = np.arange(self.permutation.size, dtype=np.uint32)
         return Alignment(
@@ -282,9 +306,9 @@ class Alignments(_Reducible):
             or raw_source.max() >= len(SOURCES)
         ):
             raise Error(f"source must hold integer codes 0 to {len(SOURCES) - 1}")
-        for name, dtype in (("rmsd", np.float64), ("max_deviation", np.float64),
-                            ("lower_bound", np.float64), ("certified", bool)):
-            vals[name] = _array(getattr(self, name), name, dtype, shape)
+        for name in ("rmsd", "max_deviation", "lower_bound"):
+            vals[name] = _array(getattr(self, name), name, np.float64, shape)
+        vals["certified"] = _bools(self.certified, "certified", shape)
         vals["source"] = _array(raw_source, "source", np.uint8, shape)
         if self.method is not None:
             vals["method"] = _array(self.method, "method", str, shape)
@@ -295,7 +319,7 @@ class Alignments(_Reducible):
         if full:
             vals["rotation"] = _array(self.rotation, "rotation", np.float64, shape + (3, 3))
             vals["translation"] = _array(self.translation, "translation", np.float64, shape + (3,))
-            vals["inverted"] = _array(self.inverted, "inverted", bool, shape)
+            vals["inverted"] = _bools(self.inverted, "inverted", shape)
             permutation = _indices(self.permutation, "permutation")
             if permutation.shape[:-1] != shape:
                 raise Error(f"permutation must have shape {shape} + (n,), got {permutation.shape}")
@@ -303,7 +327,7 @@ class Alignments(_Reducible):
         if self.source_rank is not None:
             vals["source_rank"] = _array(self.source_rank, "source_rank", np.int32, shape)
         if self.cell is not None:
-            vals["cell"] = _readonly(_cell_array(self.cell))
+            vals["cell"] = _readonly(_lattice_array(self.cell))
         _put(self, **vals)
 
     @classmethod

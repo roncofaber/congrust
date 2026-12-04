@@ -533,8 +533,8 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
         let out = opts.output();
         let Some(layout) = structures.first() else {
             let others = others.unwrap_or(&[]);
-            if let Some(first) = others.first() {
-                self.check_cell(first.cell().is_some())?;
+            for other in others {
+                self.check_cell(other.cell().is_some())?;
             }
             if others.iter().any(|s| s.weights().is_some()) {
                 self.check_weights()?;

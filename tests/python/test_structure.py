@@ -140,6 +140,7 @@ def test_structure_has_slots_and_round_trips():
     lambda: congrust.linear_assignment(np.eye(2, dtype=complex)),
     lambda: congrust.IterativeAlign().align_many(POSITIONS, [POSITIONS + 1j]),
     lambda: congrust.kabsch(POSITIONS, POSITIONS.astype(complex)),
+    lambda: congrust.SphericalAlign(scale=np.complex128(0.8 + 2j)),
 ])
 def test_complex_and_overflowing_numbers_raise_error(make):
     with pytest.raises(congrust.Error):

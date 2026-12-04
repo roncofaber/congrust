@@ -1,7 +1,8 @@
-from typing import Self, final
+from typing import final
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import Self
 
 __all__ = [
     "Best",

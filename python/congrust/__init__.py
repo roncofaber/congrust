@@ -366,8 +366,7 @@ class PeriodicAlign(_Aligner):
     `Error`) and both structures are wrapped into it. The alignment is a translation, with
     `symmetries=True` also one of the lattice symmetry operations (48 for a cubic cell, 16 for a
     tetragonal one, 8 for an orthorhombic one, mirror images only when `invert`), and a
-    permutation within equal labels. It minimises the
-    minimum-image distance, and the result satisfies
+    permutation within equal labels. It minimises the minimum-image distance, and the result satisfies
     ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. The result carries its cell and
     its `apply` wraps into it.
@@ -546,6 +545,8 @@ def linear_assignment(cost):
 def _real(value, name):
     if isinstance(value, (bool, np.bool_)):
         raise Error(f"{name} must be a number, got {value!r}")
+    if isinstance(value, (complex, np.complexfloating)):
+        raise Error(f"{name} must be real, got {value!r}")
     try:
         return float(value)
     except (TypeError, ValueError, OverflowError):

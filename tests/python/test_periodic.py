@@ -48,8 +48,54 @@ def test_recovers_translation_and_permutation(rng, method):
 def test_triclinic_cell_is_rejected():
     tri = np.array([[8.0, 0.0, 0.0], [2.0, 8.0, 0.0], [1.0, 1.0, 8.0]])
     pos = np.random.default_rng(0).uniform(0.0, 8.0, size=(N, 3))
+    reference, target = cs(pos, tri), cs(pos, tri)
     with pytest.raises(congrust.Error, match="orthorhombic"):
-        congrust.PeriodicAlign().align(cs(pos, tri), cs(pos, tri))
+        congrust.PeriodicAlign().align(reference, target)
+
+
+def _rotated_cubic():
+    a = 0.3
+    return 10.0 * np.array([[np.cos(a), np.sin(a), 0.0], [-np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+
+
+GENERAL_CELLS = {
+    "reordered": np.array([[0.0, 9.0, 0.0], [11.0, 0.0, 0.0], [0.0, 0.0, 13.0]]),
+    "rotated": _rotated_cubic(),
+    "negative": np.diag([-9.0, 10.0, 11.0]),
+}
+
+
+def lattice_error(a, b, cell):
+    f = (a - b) @ np.linalg.inv(cell)
+    return np.abs(f - np.round(f)).max()
+
+
+@pytest.mark.parametrize("name", list(GENERAL_CELLS))
+def test_orthogonal_cells_that_are_not_positive_diagonal(rng, name):
+    cell = GENERAL_CELLS[name]
+    reference = rng.uniform(0.0, 1.0, size=(N, 3)) @ cell
+    shift = np.array([0.3, -1.1, 3.9])
+    order = np.concatenate([rng.permutation(16), 16 + rng.permutation(16)])
+    target = (reference - shift)[order]
+    a, b = cs(reference, cell), cs(target, cell)
+    result = congrust.PeriodicAlign().align(a, b)
+    moved = result.apply(target)
+    assert np.isfinite(moved).all()
+    assert lattice_error(moved, reference, cell) < 1e-6
+    f = moved @ np.linalg.inv(cell)
+    assert f.min() >= 0.0 and f.max() < 1.0
+    d = (moved - reference) @ np.linalg.inv(cell)
+    d = (d - np.round(d)) @ cell
+    np.testing.assert_allclose(result.distance, np.sqrt((d**2).sum()), atol=1e-6)
+    clone = pickle.loads(pickle.dumps(result))
+    np.testing.assert_allclose(clone.apply(target), moved)
+    back = result.inverse()
+    assert lattice_error(back.apply(moved), target, cell) < 1e-6
+    assert np.abs(back.translation @ np.linalg.inv(cell)).max() <= 0.5
+    batch = congrust.PeriodicAlign().align_many(a, [b])
+    np.testing.assert_allclose(pickle.loads(pickle.dumps(batch)).apply([target])[0], moved, atol=1e-6)
+    atoms = pytest.importorskip("ase").Atoms("H32", positions=target, cell=cell, pbc=True)
+    np.testing.assert_allclose(result.apply(atoms).get_positions(), moved)
 
 
 def test_symmetry_image_needs_symmetries(rng):

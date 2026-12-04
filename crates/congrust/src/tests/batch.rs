@@ -798,6 +798,12 @@ fn empty_pairwise_runs_the_capability_checks() {
         iterative.pairwise(&[], Some(&celled), &opts).unwrap_err(),
         err
     );
+    let plain = [Structure::new(&points)];
+    let mixed = [plain[0].clone(), celled[0].clone()];
+    assert_eq!(
+        iterative.pairwise(&[], Some(&mixed), &opts).unwrap_err(),
+        err
+    );
 }
 
 #[test]

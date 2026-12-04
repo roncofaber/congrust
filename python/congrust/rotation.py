@@ -97,7 +97,7 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
     `result.permutation` order, is brought into the reference frame by
     `rotate_l_resolved(data[result.permutation], ls, result.rotation, inverted=result.inverted)`.
     """
-    data = _real_array(data, "data", copy=False)
+    data = _real_array(data, "data", copy=False, hint="; rotate the real and imaginary parts separately")
     if data.ndim == 0:
         raise Error("data must have at least one dimension")
     try:

@@ -184,7 +184,7 @@ def test_validation_errors(rng):
         rot.wigner_d(65, R)
     with pytest.raises(ValueError, match="at most 64"):
         rot.rotate_l_resolved(np.zeros(131), [65], R)
-    with pytest.raises(ValueError, match="real"):
+    with pytest.raises(ValueError, match="separately"):
         rot.rotate_l_resolved(np.zeros(3, dtype=complex), [1], R)
     with pytest.raises(ValueError, match="NaN"):
         rot.from_euler_zyz(np.nan, 0.0, 0.0)

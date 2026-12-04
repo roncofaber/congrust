@@ -17,16 +17,18 @@ def _readonly(a):
     return a
 
 
-def _real_array(x, name, expected="a numeric array", copy=True):
+def _real_array(x, name, expected="a numeric array", copy=True, hint=""):
     """`x` as a float64 array; complex input and values too large for a float raise `Error`."""
     try:
-        complex_input = np.iscomplexobj(x)
+        raw = np.asarray(x)
     except (TypeError, ValueError):
-        complex_input = False
-    if complex_input:
-        raise Error(f"{name} must be real, got complex values")
+        raw = None
+    if raw is not None and raw.dtype.kind == "c":
+        raise Error(f"{name} must be real, got complex values{hint}")
     try:
-        return np.array(x, dtype=np.float64) if copy else np.asarray(x, dtype=np.float64)
+        if raw is None:
+            raw = x
+        return np.array(raw, dtype=np.float64) if copy else np.asarray(raw, dtype=np.float64)
     except OverflowError:
         raise Error(f"{name} contains a value too large for a float") from None
     except (TypeError, ValueError) as e:
@@ -61,16 +63,6 @@ def _lattice_array(cell, name="cell"):
     lengths = np.linalg.norm(a, axis=1)
     if not (lengths > 0).all() or abs(np.linalg.det(a)) <= 1e-12 * lengths.prod():
         raise Error(f"{name} must be a non-singular lattice")
-    return a
-
-
-def _cell_array(cell, name="cell"):
-    a = _lattice_array(cell, name)
-    diagonal = np.diag(a)
-    if not (diagonal > 0).all():
-        raise Error(f"{name} must have positive lengths on its diagonal")
-    if np.abs(a - np.diag(diagonal)).max() > 1e-9 * diagonal.max():
-        raise Error(f"{name} must be orthorhombic (zero off-diagonal entries)")
     return a
 
 

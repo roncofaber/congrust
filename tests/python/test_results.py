@@ -245,6 +245,15 @@ def test_alignments_validates_source_and_targets():
         batch.apply(5)
 
 
+@pytest.mark.parametrize("field", ["inverted", "certified"])
+def test_alignments_flag_arrays_must_be_bool(field):
+    batch, _ = make_batch(np.random.default_rng(1), (2,))
+    values = {f: getattr(batch, f) for f in ("distance", "rmsd", "max_deviation", "inverted", "source", "lower_bound", "certified", "method", "rotation", "translation", "permutation")}
+    values[field] = [0, 2]
+    with pytest.raises(congrust.Error, match="bool"):
+        congrust.Alignments(**values)
+
+
 @pytest.mark.parametrize("cell", [None, np.diag([5.0, 6.0, 7.0])])
 @pytest.mark.parametrize("inverted", [False, True])
 def test_python_inverse_matches_the_rust_inverse(rng, cell, inverted):
@@ -300,3 +309,5 @@ def test_apply_accepts_generators_and_empty_batches(rng):
     np.testing.assert_allclose(np.array(batch.apply(t for t in targets)), expected)
     empty = congrust.IterativeAlign().align_many(reference, []).apply([])
     assert empty.shape == (0, 5, 3)
+    s = congrust.Structure(reference)
+    assert congrust.IterativeAlign().pairwise([s, s], others=[]).apply([]) == [[], []]
