@@ -44,6 +44,7 @@ impl Workspace {
     }
 }
 
+/// Minimum-cost assignment of every row to a distinct column. `cost` is row-major with `n_rows * n_cols` entries and `n_rows <= n_cols`. Returns the column chosen for each row and the total cost. Fails on a wrong length, more rows than columns, or entries that are not finite or too large.
 pub fn solve(cost: &[f64], n_rows: usize, n_cols: usize) -> Result<(Vec<u32>, f64)> {
     solve_with(&mut Workspace::default(), cost, n_rows, n_cols)
 }

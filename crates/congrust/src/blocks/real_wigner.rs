@@ -79,8 +79,8 @@ fn real_from_complex(l: usize) -> Vec<Complex64> {
     a
 }
 
-/// Real harmonics `O_m` (Condon-Shortley, `m = -l..l`) from the complex `Y_lm` of a direction, filled as `out[l * l + m + l]`.
 #[cfg(test)]
+/// Real harmonics `O_m` (Condon-Shortley, `m = -l..l`) from the complex `Y_lm` of a direction, filled as `out[l * l + m + l]`.
 fn real_harmonics_from_complex(lmax: usize, y: &[Complex64], out: &mut [f64]) {
     for l in 0..=lmax {
         let w = 2 * l + 1;
@@ -121,7 +121,7 @@ pub fn real_d(lmax: usize, r: &Rotation) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Like `real_d`, with rows and columns permuted and signed into `order`, that is `P S D S P^T`.
+/// Real Wigner D blocks for `l <= lmax`, row-major `(2l+1)^2` per degree, in the basis `order`. For `f(r) = sum_m c_m O_m(r)`, the function `f(R^T r)` has coefficients `D c`. Fails when `lmax` exceeds [`MAX_L`].
 pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec<Vec<f64>>> {
     check_degrees(&[lmax])?;
     let std = real_d(lmax, r);
@@ -145,8 +145,8 @@ pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec
         .collect()
 }
 
-#[cfg(test)]
 /// Rotates, in place, a vector made of consecutive l blocks (`layout` lists the l of each block) by the block-diagonal D, multiplying each block by `(-1)^l` when `inverted`.
+#[cfg(test)]
 pub fn rotate_l_blocks(
     data: &mut [f64],
     layout: &[usize],
@@ -165,7 +165,7 @@ pub fn rotate_l_blocks(
     rotate_l_rows(data, layout, r, inverted, order)
 }
 
-/// Like `rotate_l_blocks` for several vectors stored one after another, computing D once.
+/// Rotates, in place, several vectors stored one after another, each made of consecutive l blocks (`layout` lists the l of each block), by the block-diagonal real D of `r` in the basis `order`, multiplying each block by `(-1)^l` when `inverted`. D is computed once. Fails when a degree exceeds [`MAX_L`] or `data.len()` is not a multiple of the row length.
 pub fn rotate_l_rows(
     data: &mut [f64],
     layout: &[usize],

@@ -206,10 +206,10 @@ impl Factors {
         })
     }
 
-    #[cfg(test)]
     /// Factors of the structure transformed by the lattice operation with fractional integer
     /// matrix `m` (`f' = f M`): `S'(n) = S(M n)`, a signed permutation of the indices for
     /// orthorhombic cells.
+    #[cfg(test)]
     pub fn rotated(&self, m: &IntMatrix) -> Factors {
         let mut out = self.clone();
         self.rotated_into(m, &mut out);

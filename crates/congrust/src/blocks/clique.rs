@@ -47,7 +47,8 @@ impl Graph {
 /// What the caller wants after seeing a clique.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prune {
-    #[allow(dead_code)]
+    /// Nothing to prune.
+    #[cfg(test)]
     Keep,
     /// From now on only cliques larger than this many vertices are of interest.
     AtMost(usize),
@@ -200,8 +201,10 @@ impl<F: FnMut(&[usize]) -> Result<Prune>> Search<'_, F> {
         self.largest = self.largest.max(size);
         let mut vertices: Vec<usize> = self.clique.iter().map(|&v| self.original[v]).collect();
         vertices.sort_unstable();
-        if let Prune::AtMost(b) = (self.visit)(&vertices)? {
-            self.bound = self.bound.max(b);
+        match (self.visit)(&vertices)? {
+            Prune::AtMost(b) => self.bound = self.bound.max(b),
+            #[cfg(test)]
+            Prune::Keep => {}
         }
         self.expansions = self.expansions.saturating_add(self.visit_cost);
         if self.expansions > self.max_expansions {

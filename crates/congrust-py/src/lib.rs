@@ -97,7 +97,18 @@ fn core_error(e: Error) -> PyErr {
     }
 }
 
+fn require_c_order<D: numpy::ndarray::Dimension>(
+    array: &numpy::PyReadonlyArray<'_, f64, D>,
+) -> Result<(), String> {
+    if array.is_c_contiguous() {
+        Ok(())
+    } else {
+        Err("array must be C-contiguous".into())
+    }
+}
+
 fn points<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<&'a [Point]> {
+    require_c_order(array).map_err(value_error)?;
     let flat = array.as_slice().map_err(value_error)?;
     let (chunks, rest) = flat.as_chunks::<3>();
     if !rest.is_empty() || array.shape()[1] != 3 {
@@ -108,6 +119,7 @@ fn points<'a>(array: &'a PyReadonlyArray2<'_, f64>) -> PyResult<&'a [Point]> {
 
 fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
     let (positions, labels, weights, lattice) = input;
+    require_c_order(positions).map_err(Error::InvalidParameter)?;
     let flat = positions
         .as_slice()
         .map_err(|e| Error::InvalidParameter(e.to_string()))?;
@@ -165,6 +177,7 @@ fn structures<'a>(
                     "expected an array of shape (m, n, 3)".into(),
                 ));
             }
+            require_c_order(array).map_err(Error::InvalidParameter)?;
             let flat = array
                 .as_slice()
                 .map_err(|e| Error::InvalidParameter(e.to_string()))?;

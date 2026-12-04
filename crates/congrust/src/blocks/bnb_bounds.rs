@@ -15,8 +15,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    #[cfg(test)]
     /// The assignment found by the last `upper_bound` call: `permutation()[i]` is the atom of `b` matched to atom `i` of `a`.
+    #[cfg(test)]
     pub fn permutation(&self) -> &[u32] {
         &self.perm
     }
@@ -68,10 +68,10 @@ impl<'a> Problem<'a> {
     }
 }
 
-#[cfg(test)]
 /// Lower bound on `|a - s R b|^2` over every rotation `R` whose angle to `rotation` is at most `delta`, minimised over the within-group assignments. The angle between `a_i` and `s R b_j` shrinks by at most `delta`, and the distance of two vectors of fixed lengths grows with their angle; a zero-length atom has no angle, so its distance is exact.
 ///
 /// With `exact` false the bound per group is the larger of the row-minimum sum and the column-minimum sum, which is cheaper and weaker; with `exact` true it is the optimal assignment of the pairwise bounds.
+#[cfg(test)]
 pub fn lower_bound(
     problem: &Problem,
     rotation: &Rotation,
@@ -157,8 +157,8 @@ fn pair_bound(a: Point, b: Point, na: f64, nb: f64, delta: f64) -> f64 {
     (na * na + nb * nb - 2.0 * na * nb * cos).max(0.0)
 }
 
-#[cfg(test)]
 /// Optimal within-group assignment of the squared distances after rotating `b` by `s R`: the cost of a feasible alignment, hence an upper bound on the minimum. The assignment itself is left in `ws.permutation()`.
+#[cfg(test)]
 pub fn upper_bound(
     problem: &Problem,
     rotation: &Rotation,

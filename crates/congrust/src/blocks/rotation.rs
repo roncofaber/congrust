@@ -1,8 +1,10 @@
 use crate::blocks::geometry::norm;
 use crate::Point;
 
+/// A 3x3 rotation matrix, row-major, acting on column vectors.
 pub type Rotation = [[f64; 3]; 3];
 
+/// The rotation `Rz(a) Ry(b) Rz(g)` of the ZYZ Euler angles, in radians.
 pub fn from_euler_zyz(a: f64, b: f64, g: f64) -> Rotation {
     let (sa, ca) = a.sin_cos();
     let (sb, cb) = b.sin_cos();

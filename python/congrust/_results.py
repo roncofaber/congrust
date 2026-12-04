@@ -285,6 +285,9 @@ class Alignments(_Reducible):
     `max_deviation`, `source` and the certificate only; a full result costs about
     `(12 * 8 + 4 * n_atoms)` bytes per pair on top. Indexing with integers returns an
     `Alignment` (a row of a 2-D result is an `Alignments`), iteration runs over the first axis.
+    Integer and slice indices return read-only views that keep the parent's arrays alive; use
+    fancy indexing for an independent result. `method` builds the names array on every access, so
+    in a loop bind it once (`names = batch.method`).
     """
 
     distance: np.ndarray
@@ -305,8 +308,14 @@ class Alignments(_Reducible):
     def __init__(self, distance, rmsd, max_deviation, inverted, source, lower_bound, certified,
                  method=None, rotation=None, translation=None, permutation=None,
                  source_rank=None, cell=None, method_code=None, method_names=()):
-        if method is not None and method_code is not None:
+        named = len(method_names) > 0
+        if method is not None and (method_code is not None or named):
             raise Error("pass either method or method_code with method_names, not both")
+        if method is None and (
+            (named and method_code is None)
+            or (method_code is not None and not named and np.size(method_code))
+        ):
+            raise Error("method_code and method_names must be given together")
         _put(
             self, distance=distance, rmsd=rmsd, max_deviation=max_deviation, inverted=inverted,
             source=source, lower_bound=lower_bound, certified=certified, rotation=rotation,
@@ -381,7 +390,7 @@ class Alignments(_Reducible):
 
     @property
     def method(self) -> np.ndarray | None:
-        """Class name of the method behind each pair, built from `method_code` on access."""
+        """Class name of the method behind each pair, built from `method_code` on every access (bind it once in loops)."""
         if self.method_code is None:
             return None
         return _frozen(np.array(self.method_names, dtype=str)[self.method_code])

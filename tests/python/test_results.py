@@ -330,6 +330,7 @@ def test_method_is_stored_as_codes_and_names(rng):
     assert list(part.method) == ["IterativeAlign"] * 2
     clone = pickle.loads(pickle.dumps(batch))
     assert clone.method_names == batch.method_names
+    assert list(clone.method) == list(batch.method)
     np.testing.assert_array_equal(clone.method_code, batch.method_code)
     built = congrust.Alignments(
         distance=np.zeros(3), rmsd=np.zeros(3), max_deviation=np.zeros(3), inverted=None,
@@ -342,4 +343,21 @@ def test_method_is_stored_as_codes_and_names(rng):
             distance=np.zeros(1), rmsd=np.zeros(1), max_deviation=np.zeros(1), inverted=None,
             source=np.zeros(1, np.uint8), lower_bound=np.zeros(1), certified=np.zeros(1, bool),
             method=np.array(["a"]), method_code=np.zeros(1, np.uint8), method_names=("a",),
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"method": np.array(["a"]), "method_names": ("a",)},
+        {"method_names": ("a",)},
+        {"method_code": np.zeros(1, np.uint8)},
+    ],
+)
+def test_alignments_reject_contradictory_method_arguments(extra):
+    with pytest.raises(congrust.Error, match="method"):
+        congrust.Alignments(
+            distance=np.zeros(1), rmsd=np.zeros(1), max_deviation=np.zeros(1), inverted=None,
+            source=np.zeros(1, np.uint8), lower_bound=np.zeros(1), certified=np.zeros(1, bool),
+            **extra,
         )

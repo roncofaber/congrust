@@ -105,7 +105,8 @@ def _pack_many(items, name):
             stacked = None
         if stacked is not None:
             return _stack(stacked, name)
-    return [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
+    packed = [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
+    return [(p[0].copy() if p[0].base is not None else p[0], *p[1:]) for p in packed]
 
 
 def _atoms_of(rows):

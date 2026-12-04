@@ -180,6 +180,17 @@ def test_unlabelled_adapts_to_each_call(rng):
         assert aligner.align_many(a, a[None]).distance[0] < 1e-9
 
 
+def test_core_rejects_fortran_ordered_arrays(rng):
+    core = congrust.IterativeAlign()._core
+    reference = (rng.normal(size=(6, 3)), None, None, None)
+    stack = rng.normal(size=(4, 6, 3))
+    assert len(core.align_many(reference, stack, None, True)) > 0
+    with pytest.raises(congrust.Error, match="C-contiguous"):
+        core.align_many(reference, np.asfortranarray(stack), None, True)
+    with pytest.raises(congrust.Error, match="C-contiguous"):
+        core.align_many((np.asfortranarray(reference[0]), None, None, None), stack, None, True)
+
+
 def test_stacked_pairwise_matches_structures(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
@@ -201,6 +212,17 @@ def test_many_stacked_targets_do_not_slow_down_quadratically(rng):
     start = time.perf_counter()
     congrust.IterativeAlign().align_many(reference, stacked, distances_only=True)
     assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="timing is unreliable on shared CI runners")
+def test_many_ragged_views_of_one_buffer_do_not_slow_down_quadratically(rng):
+    count = 64000
+    buffer = rng.normal(size=(count * 4, 3))
+    views = [buffer[4 * i : 4 * i + 3 + i % 2] for i in range(count)]
+    motif = rng.normal(size=(2, 3))
+    start = time.perf_counter()
+    assert len(congrust.MotifSearch().align_many(motif, views)) == count
+    assert time.perf_counter() - start < 2.0
 
 
 @pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two cores")

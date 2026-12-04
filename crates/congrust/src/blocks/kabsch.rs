@@ -214,6 +214,7 @@ pub(crate) fn fit_centered_qcp(
     Some((rotation, direct_distance(reference, target, &rotation, s)))
 }
 
+/// Best rigid fit of `target` onto `reference`, atoms already in matching order (the permutation is the identity). The rotation is proper unless `inverted`, which forces the fit with inversion without comparing the two orientations. Fails when the lengths differ, a set is empty, or a coordinate is not finite or is too large.
 pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alignment> {
     if reference.len() != target.len() {
         return Err(Error::ShapeMismatch {
