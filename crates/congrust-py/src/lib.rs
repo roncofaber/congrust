@@ -1,15 +1,12 @@
-use congrust::blocks::cell::Cell;
-use congrust::blocks::real_wigner::{check_degrees, real_d_ordered, rotate_l_rows, RealOrder};
-use congrust::blocks::rotation::{
-    from_euler_zyz as euler_to_matrix, to_euler_zyz as matrix_to_euler,
+use congrust::rotation::{
+    check_degrees, from_euler_zyz as euler_to_matrix, rotate_l_resolved as rotate_l_rows,
+    to_euler_zyz as matrix_to_euler, wigner_d_complex as big_d, wigner_d_real as real_d_ordered,
+    RealOrder,
 };
-use congrust::blocks::wigner::big_d;
-use congrust::blocks::{assignment, kabsch};
-use congrust::methods::Seed;
 use congrust::{
-    Aligner, Alignment, Alignments, AnyAligner, BatchOptions, BestOf, BranchBoundAlign,
+    Aligner, Alignment, Alignments, AnyAligner, BatchOptions, BestOf, BranchBoundAlign, Cell,
     CommonMatch, CommonMethod, CommonSearch, Error, FrameAlign, IterativeAlign, Label, MotifMatch,
-    MotifSearch, PeriodicAlign, PeriodicMethod, Permutation, Point, Side, SphericalAlign,
+    MotifSearch, PeriodicAlign, PeriodicMethod, Permutation, Point, Seed, Side, SphericalAlign,
     Structure,
 };
 use numpy::{
@@ -331,7 +328,7 @@ fn kabsch_fit<'py>(
 ) -> PyResult<Arrays<'py>> {
     let (reference, target) = (points(&reference)?, points(&target)?);
     let result = py
-        .detach(|| kabsch::fit(reference, target, inverted))
+        .detach(|| congrust::kabsch(reference, target, inverted))
         .map_err(core_error)?;
     alignment_arrays(py, &result)
 }
@@ -368,7 +365,7 @@ fn assign<'py>(
     let (n_rows, n_cols) = (shape[0], shape[1]);
     let flat = cost.as_slice().map_err(value_error)?;
     let (cols, _) = py
-        .detach(|| assignment::solve(flat, n_rows, n_cols))
+        .detach(|| congrust::linear_assignment(flat, n_rows, n_cols))
         .map_err(core_error)?;
     Ok(PyArray1::from_iter(py, cols.iter().map(|&c| i64::from(c))))
 }

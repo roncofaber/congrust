@@ -11,16 +11,13 @@ pub struct Environment {
 }
 
 impl Environment {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 
     pub fn len(&self) -> usize {
         self.indices.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.indices.is_empty()
     }
 
     fn clear(&mut self) {

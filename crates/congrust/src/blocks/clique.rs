@@ -18,12 +18,9 @@ impl Graph {
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.n
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
     }
 
     /// Adds the edge `u - v`; loops are ignored.
@@ -50,6 +47,7 @@ impl Graph {
 /// What the caller wants after seeing a clique.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prune {
+    #[allow(dead_code)]
     Keep,
     /// From now on only cliques larger than this many vertices are of interest.
     AtMost(usize),

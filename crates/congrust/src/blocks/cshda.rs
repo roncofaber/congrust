@@ -1,5 +1,7 @@
 use crate::blocks::groups::Groups;
-use crate::{Error, Permutation, Point, Result};
+#[cfg(test)]
+use crate::Permutation;
+use crate::{Error, Point, Result};
 
 #[derive(Debug, Default, Clone)]
 pub struct Workspace {
@@ -8,6 +10,7 @@ pub struct Workspace {
     taken_target: Vec<bool>,
 }
 
+#[cfg(test)]
 pub fn assign(
     reference: &[Point],
     target: &[Point],

@@ -121,7 +121,7 @@ pub fn real_d(lmax: usize, r: &Rotation) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Like [`real_d`], with rows and columns permuted and signed into `order`, that is `P S D S P^T`.
+/// Like `real_d`, with rows and columns permuted and signed into `order`, that is `P S D S P^T`.
 pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec<Vec<f64>>> {
     check_degrees(&[lmax])?;
     let std = real_d(lmax, r);
@@ -145,6 +145,7 @@ pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec
         .collect()
 }
 
+#[cfg(test)]
 /// Rotates, in place, a vector made of consecutive l blocks (`layout` lists the l of each block) by the block-diagonal D, multiplying each block by `(-1)^l` when `inverted`.
 pub fn rotate_l_blocks(
     data: &mut [f64],
@@ -164,7 +165,7 @@ pub fn rotate_l_blocks(
     rotate_l_rows(data, layout, r, inverted, order)
 }
 
-/// Like [`rotate_l_blocks`] for several vectors stored one after another, computing D once.
+/// Like `rotate_l_blocks` for several vectors stored one after another, computing D once.
 pub fn rotate_l_rows(
     data: &mut [f64],
     layout: &[usize],

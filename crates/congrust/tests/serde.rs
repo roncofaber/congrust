@@ -1,6 +1,6 @@
 #![cfg(feature = "serde")]
 
-use congrust::blocks::cell::Cell;
+use congrust::Cell;
 use congrust::{Aligner, Alignment, Alignments, BatchOptions, Point, SphericalAlign, Structure};
 
 fn cloud() -> Vec<Point> {

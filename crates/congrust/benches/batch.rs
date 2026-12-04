@@ -1,4 +1,3 @@
-use congrust::blocks::{assignment, kabsch};
 use congrust::{
     Aligner, BatchOptions, FrameAlign, IterativeAlign, Point, SphericalAlign, Structure,
 };
@@ -23,12 +22,12 @@ fn bench(c: &mut Criterion) {
     let a = random_points(&mut rng, 28);
     let b = random_points(&mut rng, 28);
     c.bench_function("kabsch_28", |bench| {
-        bench.iter(|| kabsch::fit(&a, &b, false).unwrap())
+        bench.iter(|| congrust::kabsch(&a, &b, false).unwrap())
     });
 
     let cost: Vec<f64> = (0..225).map(|_| rng.gen_range(0.0..10.0)).collect();
     c.bench_function("assignment_15x15", |bench| {
-        bench.iter(|| assignment::solve(&cost, 15, 15).unwrap())
+        bench.iter(|| congrust::linear_assignment(&cost, 15, 15).unwrap())
     });
 
     let targets = random_points(&mut rng, 28 * 1000);

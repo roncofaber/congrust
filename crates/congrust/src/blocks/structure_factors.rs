@@ -128,12 +128,9 @@ impl Layout {
         }))
     }
 
+    #[cfg(test)]
     pub fn dims(&self) -> [usize; 3] {
         self.dims
-    }
-
-    pub fn n_modes(&self) -> usize {
-        self.modes.len()
     }
 
     fn dense(&self, n: [i32; 3]) -> Option<usize> {
@@ -209,10 +206,7 @@ impl Factors {
         })
     }
 
-    pub fn layout(&self) -> &Arc<Layout> {
-        &self.layout
-    }
-
+    #[cfg(test)]
     /// Factors of the structure transformed by the lattice operation with fractional integer
     /// matrix `m` (`f' = f M`): `S'(n) = S(M n)`, a signed permutation of the indices for
     /// orthorhombic cells.
@@ -259,14 +253,12 @@ impl Grid3 {
         })
     }
 
+    #[cfg(test)]
     pub fn dims(&self) -> [usize; 3] {
         self.dims
     }
 
-    pub fn values(&self) -> &[f64] {
-        &self.values
-    }
-
+    #[cfg(test)]
     pub fn get(&self, index: [usize; 3]) -> f64 {
         self.values[(index[0] * self.dims[1] + index[1]) * self.dims[2] + index[2]]
     }
