@@ -90,6 +90,10 @@ def _trusted(cls, **values):
     return obj
 
 
+def _restore(cls, values):
+    return cls(**values)
+
+
 def _frozen(a, shape=None):
     a.setflags(write=False)
     return a if shape is None else a.reshape(shape)
@@ -274,7 +278,8 @@ class Alignments(_Reducible):
     """Results of aligning many targets, one array per field with leading shape `shape`.
 
     `shape` is `(B,)` for `align_many` and `(A, B)` (references by targets) for `pairwise`.
-    `source` holds uint8 codes into `SOURCES`; `method` an array of class names;
+    `source` holds uint8 codes into `SOURCES`; `method_code` holds uint8 codes into `method_names` and
+    `method` builds the array of class names on access;
     `lower_bound` is NaN where no bound is proven. `rotation`, `translation`, `permutation` (uint32),
     and `source_rank` are None for distances-only runs, which hold `distance`, `rmsd`,
     `max_deviation`, `source` and the certificate only; a full result costs about
@@ -289,14 +294,31 @@ class Alignments(_Reducible):
     source: np.ndarray
     lower_bound: np.ndarray
     certified: np.ndarray
-    method: np.ndarray | None = None
     rotation: np.ndarray | None = None
     translation: np.ndarray | None = None
     permutation: np.ndarray | None = None
     source_rank: np.ndarray | None = None
     cell: np.ndarray | None = None
+    method_code: np.ndarray | None = None
+    method_names: tuple = ()
 
-    def __post_init__(self):
+    def __init__(self, distance, rmsd, max_deviation, inverted, source, lower_bound, certified,
+                 method=None, rotation=None, translation=None, permutation=None,
+                 source_rank=None, cell=None, method_code=None, method_names=()):
+        if method is not None and method_code is not None:
+            raise Error("pass either method or method_code with method_names, not both")
+        _put(
+            self, distance=distance, rmsd=rmsd, max_deviation=max_deviation, inverted=inverted,
+            source=source, lower_bound=lower_bound, certified=certified, rotation=rotation,
+            translation=translation, permutation=permutation, source_rank=source_rank,
+            cell=cell, method_code=method_code, method_names=method_names,
+        )
+        self._validate(method)
+
+    def __reduce__(self):
+        return (_restore, (type(self), {f.name: getattr(self, f.name) for f in fields(self)}))
+
+    def _validate(self, method):
         distance = _array(self.distance, "distance", np.float64)
         shape = distance.shape
         if not 1 <= len(shape) <= 2:
@@ -313,8 +335,23 @@ class Alignments(_Reducible):
             vals[name] = _array(getattr(self, name), name, np.float64, shape)
         vals["certified"] = _bools(self.certified, "certified", shape)
         vals["source"] = _array(raw_source, "source", np.uint8, shape)
-        if self.method is not None:
-            vals["method"] = _array(self.method, "method", str, shape)
+        if method is not None:
+            names, codes = np.unique(_array(method, "method", str, shape), return_inverse=True)
+            if len(names) > 256:
+                raise Error("method holds more than 256 distinct names")
+            vals["method_names"] = tuple(map(str, names))
+            vals["method_code"] = _readonly(codes.reshape(shape).astype(np.uint8))
+        elif self.method_code is not None:
+            names = self.method_names
+            if isinstance(names, str) or not all(isinstance(n, str) for n in names):
+                raise Error("method_names must be a sequence of str")
+            vals["method_names"] = tuple(names)
+            code = _array(self.method_code, "method_code", np.uint8, shape)
+            if code.size and int(code.max()) >= len(names):
+                raise Error(f"method_code must hold codes 0 to {len(names) - 1}")
+            vals["method_code"] = code
+        else:
+            vals["method_names"] = ()
         full = self.rotation is not None
         if full != (self.translation is not None) or full != (self.permutation is not None) \
                 or full != (self.inverted is not None):
@@ -341,6 +378,13 @@ class Alignments(_Reducible):
     @property
     def shape(self) -> tuple:
         return self.distance.shape
+
+    @property
+    def method(self) -> np.ndarray | None:
+        """Class name of the method behind each pair, built from `method_code` on access."""
+        if self.method_code is None:
+            return None
+        return _frozen(np.array(self.method_names, dtype=str)[self.method_code])
 
     @property
     def periodic(self) -> bool:
@@ -380,14 +424,16 @@ class Alignments(_Reducible):
                 source_rank=-1 if self.source_rank is None else int(pick(self.source_rank)),
                 lower_bound=None if np.isnan(bound) else float(bound),
                 certified=bool(pick(self.certified)),
-                method="" if self.method is None else str(pick(self.method)), cell=self.cell,
+                method="" if self.method_code is None else self.method_names[pick(self.method_code)],
+                cell=self.cell,
             )
         values = {
-            f.name: None if getattr(self, f.name) is None or f.name == "cell"
-            else getattr(self, f.name)[index]
+            f.name: None if getattr(self, f.name) is None
+            or f.name in ("cell", "method_names") else getattr(self, f.name)[index]
             for f in fields(self)
         }
         values["cell"] = self.cell
+        values["method_names"] = self.method_names
         if all(isinstance(k, (int, np.integer, slice)) and not isinstance(k, bool) for k in keys):
             return _trusted(Alignments, **values)
         return Alignments(**values)

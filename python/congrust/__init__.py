@@ -131,12 +131,11 @@ def _alignment(raw) -> Alignment:
 
 def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
     (distance, rmsd, max_deviation, source, lower_bound, certified, codes), full, table, cell = raw
-    method = np.array(table, dtype=str)[codes] if len(codes) else np.empty(shape, dtype=str)
     common = dict(
         distance=_frozen(distance, shape), rmsd=_frozen(rmsd, shape),
         max_deviation=_frozen(max_deviation, shape), source=_frozen(source, shape),
         lower_bound=_frozen(lower_bound, shape), certified=_frozen(certified, shape),
-        method=_frozen(method, shape),
+        method_code=_frozen(np.asarray(codes, dtype=np.uint8), shape), method_names=tuple(table),
     )
     if full is None:
         if distances_only:

@@ -319,7 +319,7 @@ def test_basic_indexing_returns_read_only_views(rng):
     batch = congrust.IterativeAlign().align_many(reference, targets)
     part = batch[1:4]
     assert isinstance(part, congrust.Alignments)
-    for name in ("distance", "rotation", "permutation", "method"):
+    for name in ("distance", "rotation", "permutation", "method_code"):
         a, b = getattr(part, name), getattr(batch, name)
         assert np.shares_memory(a, b)
         assert not a.flags.writeable
@@ -329,3 +329,30 @@ def test_basic_indexing_returns_read_only_views(rng):
     picked = batch[[0, 2]]
     assert not np.shares_memory(picked.distance, batch.distance)
     np.testing.assert_array_equal(picked.distance, batch.distance[[0, 2]])
+
+
+def test_method_is_stored_as_codes_and_names(rng):
+    reference = rng.normal(size=(6, 3))
+    targets = [reference + i for i in range(5)]
+    batch = congrust.IterativeAlign().align_many(reference, targets, distances_only=True)
+    assert batch.method_code.dtype == np.uint8 and batch.method_code.nbytes == 5
+    assert batch.method_names == ("IterativeAlign",)
+    assert list(batch.method) == ["IterativeAlign"] * 5
+    part = batch[1:3]
+    assert np.shares_memory(part.method_code, batch.method_code)
+    assert list(part.method) == ["IterativeAlign"] * 2
+    clone = pickle.loads(pickle.dumps(batch))
+    assert clone.method_names == batch.method_names
+    np.testing.assert_array_equal(clone.method_code, batch.method_code)
+    built = congrust.Alignments(
+        distance=np.zeros(3), rmsd=np.zeros(3), max_deviation=np.zeros(3), inverted=None,
+        source=np.zeros(3, np.uint8), lower_bound=np.zeros(3), certified=np.zeros(3, bool),
+        method=np.array(["b", "a", "b"]),
+    )
+    assert list(built.method) == ["b", "a", "b"] and built.method_code.dtype == np.uint8
+    with pytest.raises(congrust.Error, match="method"):
+        congrust.Alignments(
+            distance=np.zeros(1), rmsd=np.zeros(1), max_deviation=np.zeros(1), inverted=None,
+            source=np.zeros(1, np.uint8), lower_bound=np.zeros(1), certified=np.zeros(1, bool),
+            method=np.array(["a"]), method_code=np.zeros(1, np.uint8), method_names=("a",),
+        )
