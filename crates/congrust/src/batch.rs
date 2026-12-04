@@ -77,6 +77,7 @@ pub struct Alignments {
     /// `sqrt(sum w d^2 / sum w)` per cell (`distance / sqrt(n_atoms)` without weights), filled in every output mode.
     pub(crate) rmsd: Vec<f64>,
     /// The largest single-atom deviation per cell, filled in every output mode.
+    #[cfg_attr(feature = "serde", serde(with = "crate::alignment::nan_as_none"))]
     pub(crate) max_deviation: Vec<f64>,
     pub(crate) rotation: Vec<[[f64; 3]; 3]>,
     pub(crate) translation: Vec<Point>,
@@ -142,6 +143,7 @@ mod raw {
         n_atoms: usize,
         distance: Vec<f64>,
         rmsd: Vec<f64>,
+        #[serde(with = "crate::alignment::nan_as_none")]
         max_deviation: Vec<f64>,
         rotation: Vec<[[f64; 3]; 3]>,
         translation: Vec<Point>,
@@ -639,6 +641,8 @@ pub(crate) fn in_pool<T: Send>(threads: Option<usize>, f: impl FnOnce() -> T + S
     }
 }
 
+const MAX_IDLE_POOLS: usize = 2;
+
 type Pools = Mutex<HashMap<usize, Vec<(u32, Arc<rayon::ThreadPool>)>>>;
 
 fn pools() -> &'static Pools {
@@ -697,12 +701,11 @@ impl Drop for PooledThreads {
             std::mem::forget(pool);
             return;
         }
-        pools()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entry(self.n)
-            .or_default()
-            .push((self.pid, pool));
+        let mut cache = pools().lock().unwrap_or_else(|p| p.into_inner());
+        let idle = cache.entry(self.n).or_default();
+        if idle.len() < MAX_IDLE_POOLS {
+            idle.push((self.pid, pool));
+        }
     }
 }
 
@@ -936,12 +939,24 @@ mod tests {
     }
 
     #[test]
+    fn idle_pools_are_capped_per_thread_count() {
+        let n = 13;
+        let held: Vec<_> = (0..5)
+            .map(|_| PooledThreads::checkout(n).unwrap())
+            .collect();
+        drop(held);
+        let cache = pools().lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(cache.get(&n).unwrap().len(), MAX_IDLE_POOLS);
+    }
+
+    #[test]
     fn pools_built_by_another_process_are_not_reused() {
         let n = 11;
         let ours = std::process::id();
+        // Checkout forgets a foreign pool for good, so keep the stand-in to one worker.
         let foreign = Arc::new(
             rayon::ThreadPoolBuilder::new()
-                .num_threads(n)
+                .num_threads(1)
                 .build()
                 .unwrap(),
         );

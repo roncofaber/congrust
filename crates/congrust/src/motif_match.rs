@@ -7,6 +7,7 @@ use crate::{Error, Point, Result, Side, Source};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "raw::MotifMatchData"))]
 pub struct MotifMatch {
     pub(crate) distance: f64,
     pub(crate) rmsd: f64,
@@ -21,6 +22,60 @@ pub struct MotifMatch {
     pub(crate) swapped: bool,
     pub(crate) periodic: Option<Side>,
     pub(crate) source: Source,
+}
+
+#[cfg(feature = "serde")]
+mod raw {
+    use super::MotifMatch;
+    use crate::{Point, Side, Source};
+
+    #[derive(serde::Deserialize)]
+    pub(super) struct MotifMatchData {
+        distance: f64,
+        rmsd: f64,
+        max_deviation: f64,
+        rotation: [[f64; 3]; 3],
+        inverted: bool,
+        translation: Point,
+        matched_centroid: Point,
+        permutation: Vec<u32>,
+        unmatched: Vec<u32>,
+        images: Option<Vec<[i32; 3]>>,
+        swapped: bool,
+        periodic: Option<Side>,
+        source: Source,
+    }
+
+    impl TryFrom<MotifMatchData> for MotifMatch {
+        type Error = String;
+
+        fn try_from(d: MotifMatchData) -> Result<Self, String> {
+            if !crate::alignment::splits_range(&d.permutation, &d.unmatched) {
+                return Err("permutation and unmatched must partition the target atoms".into());
+            }
+            if d.images
+                .as_ref()
+                .is_some_and(|i| i.len() != d.permutation.len())
+            {
+                return Err("images and permutation have different lengths".into());
+            }
+            Ok(MotifMatch {
+                distance: d.distance,
+                rmsd: d.rmsd,
+                max_deviation: d.max_deviation,
+                rotation: d.rotation,
+                inverted: d.inverted,
+                translation: d.translation,
+                matched_centroid: d.matched_centroid,
+                permutation: d.permutation,
+                unmatched: d.unmatched,
+                images: d.images,
+                swapped: d.swapped,
+                periodic: d.periodic,
+                source: d.source,
+            })
+        }
+    }
 }
 
 impl MotifMatch {

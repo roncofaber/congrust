@@ -106,3 +106,61 @@ fn malformed_alignments_are_rejected_not_indexed() {
     })
     .is_err());
 }
+
+#[test]
+fn deserialisation_validates_what_the_types_can_check() {
+    use congrust::{CommonMatch, MotifMatch};
+    use serde_json::json;
+
+    let batch = {
+        let reference = cloud();
+        let (r, t) = (Structure::new(&reference), Structure::new(&reference));
+        SphericalAlign::new(1.0, 6)
+            .unwrap()
+            .align_many(&r, &[t], &Default::default())
+            .unwrap()
+    };
+    let mut value = serde_json::to_value(&batch).unwrap();
+    value["max_deviation"] = json!([null]);
+    let back: Alignments = serde_json::from_value(value).unwrap();
+    assert!(back.max_deviation()[0].is_nan());
+
+    let identity = json!([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let alignment = |permutation: serde_json::Value| {
+        serde_json::from_value::<Alignment>(json!({
+            "distance": 0.0, "rmsd": 0.0, "max_deviation": null, "rotation": identity,
+            "translation": [0.0, 0.0, 0.0], "inverted": false, "permutation": permutation,
+            "source": "Direct", "lower_bound": null, "certified": false, "cell": null,
+            "method": "Unknown",
+        }))
+    };
+    assert!(alignment(json!([1, 0])).is_ok());
+    assert!(alignment(json!([999, 0])).is_err());
+
+    let motif = |permutation: serde_json::Value, unmatched: serde_json::Value| {
+        serde_json::from_value::<MotifMatch>(json!({
+            "distance": 0.0, "rmsd": 0.0, "max_deviation": 0.0, "rotation": identity,
+            "inverted": false, "translation": [0.0, 0.0, 0.0],
+            "matched_centroid": [0.0, 0.0, 0.0], "permutation": permutation,
+            "unmatched": unmatched, "images": null, "swapped": false, "periodic": null,
+            "source": "Direct",
+        }))
+    };
+    assert!(motif(json!([2, 0]), json!([1])).is_ok());
+    assert!(motif(json!([999]), json!([])).is_err());
+    assert!(motif(json!([0, 0]), json!([])).is_err());
+
+    let common = |pairs_a: serde_json::Value, pairs_b: serde_json::Value| {
+        serde_json::from_value::<CommonMatch>(json!({
+            "distance": 0.0, "max_deviation": 0.0, "rotation": identity, "inverted": false,
+            "translation": [0.0, 0.0, 0.0], "matched_centroid": [0.0, 0.0, 0.0],
+            "pairs_a": pairs_a, "pairs_b": pairs_b, "unmatched_a": [1], "unmatched_b": [],
+            "images": null, "periodic": null, "tolerance": 0.1, "source": "Direct",
+            "upper_bound": null, "exact_completed": false, "search_complete": true,
+        }))
+    };
+    assert!(common(json!([0]), json!([0])).is_ok());
+    assert!(common(json!([]), json!([])).is_err());
+    assert!(common(json!([0]), json!([0, 1])).is_err());
+    assert!(common(json!([7]), json!([0])).is_err());
+}

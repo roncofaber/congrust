@@ -16,6 +16,7 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "raw::CommonMatchData"))]
 pub struct CommonMatch {
     pub(crate) distance: f64,
     pub(crate) max_deviation: f64,
@@ -36,6 +37,72 @@ pub struct CommonMatch {
     pub(crate) exact_completed: bool,
     /// False when the frames search stopped at `max_work` and refined the best candidates found so far; the result may then be smaller than the best common part.
     pub(crate) search_complete: bool,
+}
+
+#[cfg(feature = "serde")]
+mod raw {
+    use super::{CommonMatch, Side};
+    use crate::{Point, Source};
+
+    #[derive(serde::Deserialize)]
+    pub(super) struct CommonMatchData {
+        distance: f64,
+        max_deviation: f64,
+        rotation: [[f64; 3]; 3],
+        inverted: bool,
+        translation: Point,
+        matched_centroid: Point,
+        pairs_a: Vec<u32>,
+        pairs_b: Vec<u32>,
+        unmatched_a: Vec<u32>,
+        unmatched_b: Vec<u32>,
+        images: Option<Vec<[i32; 3]>>,
+        periodic: Option<Side>,
+        tolerance: f64,
+        source: Source,
+        upper_bound: Option<usize>,
+        exact_completed: bool,
+        search_complete: bool,
+    }
+
+    impl TryFrom<CommonMatchData> for CommonMatch {
+        type Error = String;
+
+        fn try_from(d: CommonMatchData) -> Result<Self, String> {
+            if d.pairs_a.is_empty() || d.pairs_a.len() != d.pairs_b.len() {
+                return Err("pairs_a and pairs_b must be non-empty and of equal length".into());
+            }
+            let split = |p, u| crate::alignment::splits_range(p, u);
+            if !split(&d.pairs_a, &d.unmatched_a) || !split(&d.pairs_b, &d.unmatched_b) {
+                return Err("pairs and unmatched indices must partition each structure".into());
+            }
+            if d.images
+                .as_ref()
+                .is_some_and(|i| i.len() != d.pairs_a.len())
+            {
+                return Err("images and pairs have different lengths".into());
+            }
+            Ok(CommonMatch {
+                distance: d.distance,
+                max_deviation: d.max_deviation,
+                rotation: d.rotation,
+                inverted: d.inverted,
+                translation: d.translation,
+                matched_centroid: d.matched_centroid,
+                pairs_a: d.pairs_a,
+                pairs_b: d.pairs_b,
+                unmatched_a: d.unmatched_a,
+                unmatched_b: d.unmatched_b,
+                images: d.images,
+                periodic: d.periodic,
+                tolerance: d.tolerance,
+                source: d.source,
+                upper_bound: d.upper_bound,
+                exact_completed: d.exact_completed,
+                search_complete: d.search_complete,
+            })
+        }
+    }
 }
 
 impl CommonMatch {

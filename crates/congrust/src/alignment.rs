@@ -80,6 +80,7 @@ impl Source {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "raw::AlignmentData"))]
 pub struct Alignment {
     pub(crate) distance: f64,
     pub(crate) rmsd: f64,
@@ -122,6 +123,73 @@ impl Method {
             Method::HarmonicAlign => "HarmonicAlign",
         }
     }
+}
+
+#[cfg(feature = "serde")]
+mod raw {
+    use super::{Alignment, Method, Permutation, Source};
+    use crate::blocks::cell::Cell;
+    use crate::Point;
+
+    #[derive(serde::Deserialize)]
+    pub(super) struct AlignmentData {
+        distance: f64,
+        rmsd: f64,
+        #[serde(with = "super::nan_scalar")]
+        max_deviation: f64,
+        rotation: [[f64; 3]; 3],
+        translation: Point,
+        inverted: bool,
+        permutation: Permutation,
+        source: Source,
+        lower_bound: Option<f64>,
+        certified: bool,
+        cell: Option<Cell>,
+        method: Method,
+    }
+
+    impl TryFrom<AlignmentData> for Alignment {
+        type Error = String;
+
+        fn try_from(d: AlignmentData) -> Result<Self, String> {
+            let n = d.permutation.0.len();
+            if let Some(&p) = d
+                .permutation
+                .0
+                .iter()
+                .find(|&&p| p as usize >= n && p != Permutation::UNMATCHED)
+            {
+                return Err(format!(
+                    "permutation index {p} is out of range for {n} atoms"
+                ));
+            }
+            Ok(Alignment {
+                distance: d.distance,
+                rmsd: d.rmsd,
+                max_deviation: d.max_deviation,
+                rotation: d.rotation,
+                translation: d.translation,
+                inverted: d.inverted,
+                permutation: d.permutation,
+                source: d.source,
+                lower_bound: d.lower_bound,
+                certified: d.certified,
+                cell: d.cell,
+                method: d.method,
+            })
+        }
+    }
+}
+
+/// Whether `matched` and `unmatched` together hold every index of `0..len` exactly once, with `len` their combined length.
+#[cfg(feature = "serde")]
+pub(crate) fn splits_range(matched: &[u32], unmatched: &[u32]) -> bool {
+    let len = matched.len() + unmatched.len();
+    let mut seen = vec![false; len];
+    matched.iter().chain(unmatched).all(|&i| {
+        seen.get_mut(i as usize)
+            .is_some_and(|s| !std::mem::replace(s, true))
+    })
 }
 
 #[cfg(feature = "serde")]
