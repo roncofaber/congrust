@@ -29,6 +29,7 @@ __version__: str
 _Labels = tuple[NDArray[np.uint32], list[int | str]] | None
 _Cell = list[list[float]] | None
 _In = tuple[NDArray[np.float64], _Labels, NDArray[np.float64] | None, _Cell]
+_Many = list[_In] | NDArray[np.float64]
 _Alignment = tuple[
     tuple[float, float, float, bool, int, int, float | None, bool],
     tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.uint32]],
@@ -68,10 +69,10 @@ _CommonResult = tuple[
 class _Aligner:
     def align(self, reference: _In, target: _In) -> _Alignment: ...
     def align_many(
-        self, reference: _In, targets: list[_In], threads: int | None, distances_only: bool,
+        self, reference: _In, targets: _Many, threads: int | None, distances_only: bool,
     ) -> _Batch: ...
     def pairwise(
-        self, structures: list[_In], others: list[_In] | None, threads: int | None,
+        self, structures: _Many, others: _Many | None, threads: int | None,
         distances_only: bool,
     ) -> _Batch: ...
 
@@ -162,7 +163,7 @@ class Motif:
         max_overlap: float,
     ) -> list[_Match]: ...
     def align_many(
-        self, motif: _In, targets: list[_In], threads: int | None,
+        self, motif: _In, targets: _Many, threads: int | None,
     ) -> list[_Match]: ...
 
 @final
@@ -186,7 +187,7 @@ class Common:
     ) -> Self: ...
     def align(self, a: _In, b: _In) -> _CommonResult | None: ...
     def align_many(
-        self, a: _In, targets: list[_In], threads: int | None,
+        self, a: _In, targets: _Many, threads: int | None,
     ) -> list[_CommonResult | None]: ...
 
 def kabsch_fit(

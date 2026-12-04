@@ -70,6 +70,13 @@ type In<'py> = (
     Option<Lattice>,
 );
 
+/// Structures as the Python layer sends them: a list of inputs, or one stacked (m, n, 3) array that is borrowed once.
+#[derive(FromPyObject)]
+enum Many<'py> {
+    Stack(PyReadonlyArray3<'py, f64>),
+    List(Vec<In<'py>>),
+}
+
 fn value_error(e: impl ToString) -> PyErr {
     let message = e.to_string();
     Python::attach(|py| {
@@ -145,14 +152,32 @@ fn structure<'a>(input: &'a In<'_>) -> Result<Structure<'a>, Error> {
 }
 
 fn structures<'a>(
-    inputs: &'a [In<'_>],
+    inputs: &'a Many<'_>,
     wrap: fn(usize, Error) -> Error,
 ) -> Result<Vec<Structure<'a>>, Error> {
-    inputs
-        .iter()
-        .enumerate()
-        .map(|(i, input)| structure(input).map_err(|e| wrap(i, e)))
-        .collect()
+    match inputs {
+        Many::List(list) => list
+            .iter()
+            .enumerate()
+            .map(|(i, input)| structure(input).map_err(|e| wrap(i, e)))
+            .collect(),
+        Many::Stack(array) => {
+            let shape = array.shape();
+            let (m, n) = (shape[0], shape[1]);
+            if shape[2] != 3 {
+                return Err(Error::InvalidParameter(
+                    "expected an array of shape (m, n, 3)".into(),
+                ));
+            }
+            let flat = array
+                .as_slice()
+                .map_err(|e| Error::InvalidParameter(e.to_string()))?;
+            let (points, _) = flat.as_chunks::<3>();
+            Ok((0..m)
+                .map(|i| Structure::new(&points[i * n..(i + 1) * n]))
+                .collect())
+        }
+    }
 }
 
 fn in_structure(index: usize, error: Error) -> Error {
@@ -258,7 +283,7 @@ fn run_align_many<'py, A: Aligner>(
     py: Python<'py>,
     method: &A,
     reference: &In<'py>,
-    targets: &[In<'py>],
+    targets: &Many<'py>,
     threads: Option<usize>,
     distances_only: bool,
 ) -> PyResult<BatchArrays<'py>> {
@@ -277,8 +302,8 @@ fn run_align_many<'py, A: Aligner>(
 fn run_pairwise<'py, A: Aligner>(
     py: Python<'py>,
     method: &A,
-    inputs: &[In<'py>],
-    others: Option<&[In<'py>]>,
+    inputs: &Many<'py>,
+    others: Option<&Many<'py>>,
     threads: Option<usize>,
     distances_only: bool,
 ) -> PyResult<BatchArrays<'py>> {
@@ -368,7 +393,7 @@ macro_rules! aligner_api {
                 &self,
                 py: Python<'py>,
                 reference: In<'py>,
-                targets: Vec<In<'py>>,
+                targets: Many<'py>,
                 threads: Option<usize>,
                 distances_only: bool,
             ) -> PyResult<BatchArrays<'py>> {
@@ -379,8 +404,8 @@ macro_rules! aligner_api {
             fn pairwise<'py>(
                 &self,
                 py: Python<'py>,
-                structures: Vec<In<'py>>,
-                others: Option<Vec<In<'py>>>,
+                structures: Many<'py>,
+                others: Option<Many<'py>>,
                 threads: Option<usize>,
                 distances_only: bool,
             ) -> PyResult<BatchArrays<'py>> {
@@ -388,7 +413,7 @@ macro_rules! aligner_api {
                     py,
                     &self.aligner,
                     &structures,
-                    others.as_deref(),
+                    others.as_ref(),
                     threads,
                     distances_only,
                 )
@@ -882,7 +907,7 @@ impl Motif {
         &self,
         py: Python<'py>,
         motif: In<'py>,
-        targets: Vec<In<'py>>,
+        targets: Many<'py>,
         threads: Option<usize>,
     ) -> PyResult<Vec<SubArrays<'py>>> {
         let motif = structure(&motif).map_err(core_error)?;
@@ -1068,7 +1093,7 @@ impl Common {
         &self,
         py: Python<'py>,
         a: In<'py>,
-        targets: Vec<In<'py>>,
+        targets: Many<'py>,
         threads: Option<usize>,
     ) -> PyResult<Vec<Option<CommonArrays<'py>>>> {
         let a = structure(&a).map_err(core_error)?;

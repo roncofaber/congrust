@@ -180,6 +180,29 @@ def test_unlabelled_adapts_to_each_call(rng):
         assert aligner.align_many(a, a[None]).distance[0] < 1e-9
 
 
+def test_stacked_pairwise_matches_structures(structures):
+    references, targets = structures
+    aligner = congrust.IterativeAlign()
+    wrap = congrust.Structure
+    for others in (None, targets):
+        stacked = aligner.pairwise(references, others)
+        listed = aligner.pairwise(
+            [wrap(r) for r in references], None if others is None else [wrap(t) for t in others]
+        )
+        np.testing.assert_array_equal(stacked.distance, listed.distance)
+        np.testing.assert_array_equal(stacked.permutation, listed.permutation)
+        np.testing.assert_array_equal(stacked.rotation, listed.rotation)
+
+
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="timing is unreliable on shared CI runners")
+def test_many_stacked_targets_do_not_slow_down_quadratically(rng):
+    reference = random_cluster(rng, N)
+    stacked = np.stack([random_cluster(rng, N) for _ in range(64000)])
+    start = time.perf_counter()
+    congrust.IterativeAlign().align_many(reference, stacked, distances_only=True)
+    assert time.perf_counter() - start < 0.5
+
+
 @pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two cores")
 @pytest.mark.skipif(bool(os.environ.get("CI")), reason="timing is unreliable on shared CI runners")
 def test_releases_gil(rng):

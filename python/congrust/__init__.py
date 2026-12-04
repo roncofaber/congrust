@@ -85,7 +85,7 @@ def _stack(items, name):
     bad = np.flatnonzero(~np.isfinite(a).all(axis=(1, 2)))
     if bad.size:
         raise Error(f"{name}[{bad[0]}] contains NaN or infinity")
-    return [(a[i], None, None, None) for i in range(len(a))]
+    return a
 
 
 def _pack_many(items, name):
@@ -106,6 +106,12 @@ def _pack_many(items, name):
         if stacked is not None:
             return _stack(stacked, name)
     return [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
+
+
+def _atoms_of(rows):
+    if not len(rows):
+        return 0
+    return rows.shape[1] if isinstance(rows, np.ndarray) else len(rows[0][0])
 
 
 def _has_cell(x) -> bool:
@@ -197,7 +203,7 @@ class _Aligner:
         raw = self._core.pairwise(rows, columns, _threads(threads), distances_only)
         n = len(rows)
         shape = (n, n if columns is None else len(columns))
-        return _alignments(raw, shape, len(rows[0][0]) if rows else 0, distances_only)
+        return _alignments(raw, shape, _atoms_of(rows), distances_only)
 
 
 class IterativeAlign(_Aligner):
