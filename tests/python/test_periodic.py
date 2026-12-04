@@ -45,6 +45,13 @@ def test_recovers_translation_and_permutation(rng, method):
         assert result.certified and 0.0 <= result.lower_bound <= result.distance
 
 
+def test_triclinic_cell_is_rejected():
+    tri = np.array([[8.0, 0.0, 0.0], [2.0, 8.0, 0.0], [1.0, 1.0, 8.0]])
+    pos = np.random.default_rng(0).uniform(0.0, 8.0, size=(N, 3))
+    with pytest.raises(congrust.Error, match="orthorhombic"):
+        congrust.PeriodicAlign().align(cs(pos, tri), cs(pos, tri))
+
+
 def test_symmetry_image_needs_symmetries(rng):
     reference, _ = make_pair(rng)
     target = np.mod(np.stack([reference[:, 1], -reference[:, 0], reference[:, 2]], axis=1), CELL)
@@ -127,7 +134,5 @@ def test_pickle_and_validation():
     assert (clone.method, clone.symmetries, clone.scale, clone.n_peaks, clone.rel_tol) == (
         "branch_bound", True, 0.7, 3, 1e-2
     )
-    with pytest.raises(congrust.Error, match="orthorhombic"):
-        congrust.Structure(np.zeros((2, 3)), cell=[[8, 0, 0], [3, 8, 0], [0, 0, 8]])
     with pytest.raises(congrust.Error, match="method"):
         congrust.PeriodicAlign(method="grid")

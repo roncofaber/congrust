@@ -117,6 +117,18 @@ def test_periodic_common_part_across_boundary(rng):
         congrust.CommonSearch(TOL, method="exact").align(S(a, SYMBOLS, CELL), S(b, SYMBOLS, CELL))
 
 
+def test_triclinic_common_part_across_boundary(rng):
+    tri = np.array([[10.0, 0.0, 0.0], [3.0, 9.0, 0.0], [1.0, 2.0, 8.0]])
+    placed = COMMON @ random_rotation(rng).T + np.array([0.3, 0.2, 0.1])
+    b = ((placed @ np.linalg.inv(tri)) % 1.0) @ tri
+    assert not np.allclose(b, placed)
+    result = congrust.CommonSearch(TOL).align(S(COMMON, SYMBOLS), S(b, SYMBOLS, tri))
+    assert result.n_matched == 5 and result.rmsd < 1e-9 and result.periodic == "b"
+    sign = -1.0 if result.inverted else 1.0
+    moved = sign * (b[result.pairs_b] + result.images @ tri) @ result.rotation.T + result.translation
+    np.testing.assert_allclose(moved, COMMON[result.pairs_a], atol=1e-9)
+
+
 def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
     centre = np.array([0.2, 0.1, 12.8])
     cluster = COMMON.copy()

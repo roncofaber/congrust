@@ -114,6 +114,21 @@ def test_periodic_straddling_boundary_and_swap(rng):
     np.testing.assert_array_equal(boxed_first.images, result.images)
 
 
+def test_triclinic_motif_across_boundary(rng):
+    tri = np.array([[10.0, 0.0, 0.0], [3.0, 9.0, 0.0], [1.0, 2.0, 8.0]])
+    motif = MOTIF[:4]
+    placed = motif @ random_rotation(rng).T + np.array([0.3, 0.2, 0.1])
+    frac = (placed @ np.linalg.inv(tri)) % 1.0
+    wrapped = frac @ tri
+    assert not np.allclose(wrapped, placed)
+    far = np.array([[5.0, 4.0, 4.0], [7.0, 6.0, 5.0], [2.0, 5.0, 6.0]])
+    box = np.vstack([wrapped, far @ tri / 10.0 + 3.0])
+    labels = [*SYMBOLS[:4], "X", "X", "X"]
+    match = congrust.MotifSearch().align(S(motif, SYMBOLS[:4]), S(box, labels, tri))
+    assert match.rmsd < 1e-9
+    np.testing.assert_allclose(match.matched_positions(S(box, labels, tri)), motif, atol=1e-9)
+
+
 def test_swapped_matches_distance(rng):
     centre = np.array([1.0, 1.0, 1.0])
     target, symbols = plant(

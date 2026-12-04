@@ -50,7 +50,7 @@ def _positions(x, name="positions"):
     return a
 
 
-def _cell_array(cell, name="cell"):
+def _lattice_array(cell, name="cell"):
     a = _real_array(cell, name)
     if a.shape == (3,):
         a = np.diag(a)
@@ -58,6 +58,14 @@ def _cell_array(cell, name="cell"):
         raise Error(f"{name} must be a (3, 3) array of lattice rows or a length-3 diagonal, got shape {a.shape}")
     if not np.isfinite(a).all():
         raise Error(f"{name} contains NaN or infinity")
+    lengths = np.linalg.norm(a, axis=1)
+    if not (lengths > 0).all() or abs(np.linalg.det(a)) <= 1e-12 * lengths.prod():
+        raise Error(f"{name} must be a non-singular lattice")
+    return a
+
+
+def _cell_array(cell, name="cell"):
+    a = _lattice_array(cell, name)
     diagonal = np.diag(a)
     if not (diagonal > 0).all():
         raise Error(f"{name} must have positive lengths on its diagonal")
@@ -120,12 +128,12 @@ class _Cached(_Reducible):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Structure(_Cached):
-    """Atomic positions with optional per-atom labels, weights and an orthorhombic cell.
+    """Atomic positions with optional per-atom labels, weights and a periodic cell.
 
     `positions` is an (n, 3) array in the unit of the caller. `labels` is a length-n sequence of
     all-str or all-int values: atoms only pair within equal labels. `weights` is a length-n array of
     positive finite values (constant within a label for the aligners). `cell` is a (3, 3) array
-    of lattice rows or a length-3 diagonal, stored as (3, 3) and required to be orthorhombic.
+    of lattice rows or a length-3 diagonal, stored as (3, 3); any non-singular lattice is accepted, but `PeriodicAlign` needs an orthorhombic one.
     All arrays are copied and read-only.
     """
 
@@ -146,7 +154,7 @@ class Structure(_Cached):
         if self.weights is not None:
             object.__setattr__(self, "weights", _readonly(_weight_array(self.weights, n)))
         if self.cell is not None:
-            object.__setattr__(self, "cell", _readonly(_cell_array(self.cell)))
+            object.__setattr__(self, "cell", _readonly(_lattice_array(self.cell)))
 
     def __len__(self):
         return len(self.positions)

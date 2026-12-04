@@ -34,7 +34,8 @@ def test_error_is_a_value_error():
         {"positions": POSITIONS, "weights": [1.0, -1.0, 1.0, 1.0]},
         {"positions": POSITIONS, "weights": [1.0, np.nan, 1.0, 1.0]},
         {"positions": POSITIONS, "cell": np.ones((2, 2))},
-        {"positions": POSITIONS, "cell": [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]},
+        {"positions": POSITIONS, "cell": [[1.0, 0.5, 0.0], [2.0, 1.0, 0.0], [3.0, 1.5, 0.0]]},
+        {"positions": POSITIONS, "cell": [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]]},
         {"positions": POSITIONS, "cell": [1.0, 0.0, 1.0]},
     ],
 )
@@ -51,6 +52,11 @@ def test_invalid_structure_raises_error(kwargs):
 def test_labels_all_str_or_all_int(labels):
     s = congrust.Structure(POSITIONS, labels)
     assert s.labels.dtype.kind in "Uiu" and len(s.labels) == 4
+
+
+def test_triclinic_cell_is_kept():
+    tri = np.array([[10.0, 0.0, 0.0], [3.0, 9.0, 0.0], [1.0, 2.0, 8.0]])
+    np.testing.assert_array_equal(congrust.Structure(POSITIONS, cell=tri).cell, tri)
 
 
 def test_cell_diagonal_is_stored_as_matrix():

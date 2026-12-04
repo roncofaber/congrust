@@ -352,7 +352,7 @@ class PeriodicAlign(_Aligner):
     """Alignment of two configurations of one orthorhombic periodic system.
 
     Both structures must carry the same cell (a `Structure` with `cell`, or an `ase.Atoms` with
-    all `pbc` true); only orthorhombic cells are supported and both structures are wrapped into
+    all `pbc` true); only orthorhombic cells are supported (a triclinic `Structure` raises `Error`) and both structures are wrapped into
     it. The alignment is a translation, with `symmetries=True` also one of the lattice symmetry
     operations (48 for a cubic cell, 16 for a tetragonal one, 8 for an orthorhombic one, mirror
     images only when `invert`), and a permutation within equal labels. It minimises the
