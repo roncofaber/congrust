@@ -6,8 +6,8 @@ use crate::methods::{
     BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel, SphericalKernel,
 };
 use crate::{
-    Aligner, Alignment, BatchOptions, Error, FrameAlign, IterativeAlign, Permutation, Point,
-    Structure,
+    Aligner, Alignment, BatchOptions, BranchBoundAlign, Error, FrameAlign, IterativeAlign,
+    Permutation, Point, Structure,
 };
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -779,6 +779,25 @@ fn batch_errors_name_the_structure() {
     assert!(matches!(&err, Error::Structure { index: 1, .. }), "{err}");
     assert!(err.to_string().contains("only one"), "{err}");
     assert!(aligner.pairwise(&mixed, None, &opts).is_err());
+}
+
+#[test]
+fn empty_pairwise_runs_the_capability_checks() {
+    let points = clusters(1, 9);
+    let weights = vec![1.0; N_ATOMS];
+    let weighted = [Structure::new(&points).with_weights(&weights).unwrap()];
+    let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
+    let celled = [Structure::new(&points).with_cell(cell)];
+    let opts = BatchOptions::default();
+    let bb = BranchBoundAlign::new();
+    let err = bb.pairwise(&weighted, None, &opts).unwrap_err();
+    assert_eq!(bb.pairwise(&[], Some(&weighted), &opts).unwrap_err(), err);
+    let iterative = IterativeAlign::new();
+    let err = iterative.pairwise(&celled, None, &opts).unwrap_err();
+    assert_eq!(
+        iterative.pairwise(&[], Some(&celled), &opts).unwrap_err(),
+        err
+    );
 }
 
 #[test]

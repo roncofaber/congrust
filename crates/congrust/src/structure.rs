@@ -292,7 +292,7 @@ fn cells_agree(a: &Cell, b: &Cell) -> bool {
         .iter()
         .flatten()
         .zip(b.lattice().iter().flatten())
-        .all(|(x, y)| (x - y).abs() <= CELL_ATOL + CELL_RTOL * y.abs())
+        .all(|(x, y)| (x - y).abs() <= CELL_ATOL + CELL_RTOL * x.abs().max(y.abs()))
 }
 
 /// The target laid out in the reference's atom order, with the reference's label ids and the cell they share.
@@ -532,4 +532,23 @@ pub(crate) fn merge_label_weights<'w>(
         }
     }
     Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diagonal(x: f64) -> Cell {
+        Cell::new([[x, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap()
+    }
+
+    #[test]
+    fn cells_agree_is_symmetric() {
+        let x = 10.0;
+        let y = x + CELL_ATOL + CELL_RTOL * x * 1.0000005;
+        assert_eq!(
+            cells_agree(&diagonal(x), &diagonal(y)),
+            cells_agree(&diagonal(y), &diagonal(x))
+        );
+    }
 }

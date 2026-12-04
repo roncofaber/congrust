@@ -304,7 +304,7 @@ impl PeriodicKernel {
         Ok(total)
     }
 
-    /// Alternates assignment and the mean-residual translation update from `t0` until the permutation repeats or `max_iter`; returns the best distance seen with its translation and permutation. With `weights` the distance and the translation update are weighted.
+    /// Alternates assignment and the mean-residual translation update from `t0` until the permutation and the minimum-image shifts of the assigned pairs both repeat, or `max_iter`; returns the best distance seen with its translation and permutation. With `weights` the distance and the translation update are weighted.
     fn refine(
         &self,
         reference: &[Point],
@@ -317,31 +317,39 @@ impl PeriodicKernel {
         let mut t = t0;
         let mut best: Option<(f64, Point, Vec<u32>)> = None;
         let mut previous: Vec<u32> = Vec::new();
+        let mut images: Vec<[i32; 3]> = Vec::new();
+        let mut previous_images: Vec<[i32; 3]> = Vec::new();
         for iteration in 0..=self.max_iter {
             let distance = self.assign(reference, moved, t, weights, ws)?.sqrt();
             if best.as_ref().is_none_or(|b| distance < b.0) {
                 best = Some((distance, t, ws.perm.clone()));
             }
-            if previous == ws.perm || iteration == self.max_iter {
+            if iteration == self.max_iter {
                 break;
             }
             let mut sum = [0.0; 3];
+            images.clear();
             for (i, &j) in ws.perm.iter().enumerate() {
                 let (a, b) = (reference[i], moved[j as usize]);
-                let (d, _) = self.cell.min_image([
+                let (d, image) = self.cell.min_image([
                     a[0] - b[0] - t[0],
                     a[1] - b[1] - t[1],
                     a[2] - b[2] - t[2],
                 ]);
+                images.push(image);
                 let w = weights.map_or(1.0, |w| w[i]);
                 for k in 0..3 {
                     sum[k] += w * d[k];
                 }
             }
+            if previous == ws.perm && previous_images == images {
+                break;
+            }
             for k in 0..3 {
                 t[k] += sum[k] / n;
             }
             std::mem::swap(&mut previous, &mut ws.perm);
+            std::mem::swap(&mut previous_images, &mut images);
         }
         best.ok_or_else(|| Error::Degenerate("the refinement produced no alignment".into()))
     }
@@ -1167,6 +1175,20 @@ mod tests {
             assert!((point_bound - at_centre).abs() <= 1e-9 * at_centre.max(1.0));
         }
         assert!(informative > 100, "only {informative} informative boxes");
+    }
+
+    #[test]
+    fn refine_continues_after_half_box_crossing() {
+        let cell = ortho([10.0; 3]);
+        let groups = Groups::new(vec![vec![0], vec![1], vec![2]], 3).unwrap();
+        let method = bb(&cell, groups);
+        let reference = [[1.0, 5.0, 5.0], [9.5, 5.0, 5.0], [9.5, 5.0, 5.0]];
+        let moved = [[5.0, 5.0, 5.0]; 3];
+        let mut ws = method.workspace();
+        let (distance, _, _) = method
+            .refine(&reference, &moved, [0.0; 3], None, &mut ws)
+            .unwrap();
+        assert!(distance < 1.3, "{distance}");
     }
 
     #[test]

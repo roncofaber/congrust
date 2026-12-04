@@ -532,8 +532,14 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
     ) -> Result<Alignments> {
         let out = opts.output();
         let Some(layout) = structures.first() else {
-            let cols = others.map_or(0, <[Structure]>::len);
-            return Alignments::new((0, cols), 0, out, None);
+            let others = others.unwrap_or(&[]);
+            if let Some(first) = others.first() {
+                self.check_cell(first.cell().is_some())?;
+            }
+            if others.iter().any(|s| s.weights().is_some()) {
+                self.check_weights()?;
+            }
+            return Alignments::new((0, others.len()), 0, out, None);
         };
         let own = Canonical::new(layout, layout)?;
         self.check_cell(own.cell.is_some())?;
