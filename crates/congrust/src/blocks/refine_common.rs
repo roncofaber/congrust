@@ -1,5 +1,5 @@
 use crate::alignment::Source;
-use crate::blocks::geometry::{centroid, cross, norm, sub};
+use crate::blocks::geometry::{centroid, cross, norm, rotate_point, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::partial::{self, assign};
@@ -42,7 +42,7 @@ fn sign(inverted: bool) -> f64 {
 }
 
 fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
-    [0, 1, 2].map(|k| s * (rotation[k][0] * p[0] + rotation[k][1] * p[1] + rotation[k][2] * p[2]))
+    rotate_point(rotation, s, p)
 }
 
 /// Index of the point farthest from the first one and the unit-free axis towards it, or `None` when all points coincide.

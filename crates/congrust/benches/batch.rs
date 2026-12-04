@@ -1,5 +1,6 @@
 use congrust::{
-    Aligner, BatchOptions, FrameAlign, IterativeAlign, Point, SphericalAlign, Structure,
+    Aligner, BatchOptions, BranchBoundAlign, Cell, CommonSearch, FrameAlign, IterativeAlign,
+    MotifSearch, PeriodicAlign, PeriodicMethod, Point, SphericalAlign, Structure,
 };
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::{Rng, SeedableRng};
@@ -15,6 +16,88 @@ fn random_points(rng: &mut ChaCha8Rng, n: usize) -> Vec<Point> {
             ]
         })
         .collect()
+}
+
+fn rotated_z(points: &[Point], angle: f64) -> Vec<Point> {
+    let (s, c) = angle.sin_cos();
+    points
+        .iter()
+        .map(|p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]])
+        .collect()
+}
+
+fn bench_certified_and_searches(c: &mut Criterion) {
+    let mut rng = ChaCha8Rng::seed_from_u64(1);
+    let reference_points = random_points(&mut rng, 16);
+    let rotated: Vec<Vec<Point>> = (1..=4)
+        .map(|k| rotated_z(&reference_points, 0.4 * f64::from(k)))
+        .collect();
+    let reference = Structure::new(&reference_points);
+    let targets: Vec<Structure> = rotated.iter().map(|t| Structure::new(t)).collect();
+    let opts = BatchOptions::default();
+
+    let branch_bound = BranchBoundAlign::new();
+    c.bench_function("branch_bound_align_many_4x16", |bench| {
+        bench.iter(|| {
+            branch_bound
+                .align_many(&reference, &targets, &opts)
+                .unwrap()
+        })
+    });
+
+    let cell = Cell::new([[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]]).unwrap();
+    let box_points: Vec<Point> = (0..16)
+        .map(|_| std::array::from_fn(|_| rng.gen_range(0.0..8.0)))
+        .collect();
+    let shifted: Vec<Vec<Point>> = (1..=4)
+        .map(|k| {
+            let shift = 0.7 * f64::from(k);
+            box_points
+                .iter()
+                .map(|p| [(p[0] + shift).rem_euclid(8.0), p[1], p[2]])
+                .collect()
+        })
+        .collect();
+    let box_reference = Structure::new(&box_points).with_cell(cell.clone());
+    let box_targets: Vec<Structure> = shifted
+        .iter()
+        .map(|t| Structure::new(t).with_cell(cell.clone()))
+        .collect();
+    for (name, method) in [
+        ("periodic_fourier_align_many_4x16", PeriodicMethod::Fourier),
+        (
+            "periodic_branch_bound_align_many_4x16",
+            PeriodicMethod::BranchBound,
+        ),
+    ] {
+        let periodic = PeriodicAlign::new().with_method(method);
+        c.bench_function(name, |bench| {
+            bench.iter(|| {
+                periodic
+                    .align_many(&box_reference, &box_targets, &opts)
+                    .unwrap()
+            })
+        });
+    }
+
+    let host_points: Vec<Vec<Point>> = (1..=4)
+        .map(|k| {
+            let mut host = rotated_z(&reference_points, 0.4 * f64::from(k));
+            host.extend(random_points(&mut rng, 8));
+            host
+        })
+        .collect();
+    let hosts: Vec<Structure> = host_points.iter().map(|h| Structure::new(h)).collect();
+    let motif_points = &reference_points[..8];
+    let motif = Structure::new(motif_points);
+    let motif_search = MotifSearch::new();
+    c.bench_function("motif_search_align_many_4x24", |bench| {
+        bench.iter(|| motif_search.align_many(&motif, &hosts, &opts).unwrap())
+    });
+    let common = CommonSearch::new(0.1).unwrap();
+    c.bench_function("common_search_align_many_4x24", |bench| {
+        bench.iter(|| common.align_many(&reference, &hosts, &opts).unwrap())
+    });
 }
 
 fn bench(c: &mut Criterion) {
@@ -63,6 +146,6 @@ fn bench(c: &mut Criterion) {
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(10);
-    targets = bench
+    targets = bench, bench_certified_and_searches
 }
 criterion_main!(benches);

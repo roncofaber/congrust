@@ -936,4 +936,9 @@ fn distances_only_keeps_no_transforms() {
     assert_eq!(only.sources(), full.sources());
     assert!(only.rotation().is_empty() && only.permutation().is_empty());
     assert!(only.get(0).is_none() && full.get(0).is_some() && full.get(16).is_none());
+    assert!(full.has_transforms() && !only.has_transforms());
+    let (rows, cols) = full.shape();
+    assert_eq!(full.get_2d(1, 2), full.get(cols + 2));
+    assert!(full.get_2d(rows, 0).is_none() && full.get_2d(0, cols).is_none());
+    assert!(only.get_2d(1, 2).is_none());
 }

@@ -1,6 +1,7 @@
 use crate::alignment::Permutation;
 use crate::alignment::{Alignment, Source};
 use crate::blocks::assignment;
+use crate::blocks::geometry::rotate_point;
 use crate::blocks::groups::{assign_into, Groups};
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::rotation::Rotation;
@@ -13,13 +14,7 @@ pub(crate) fn rotate_into(
     points: &[Point],
 ) {
     out.clear();
-    out.extend(points.iter().map(|p| {
-        let mut v = [0.0; 3];
-        for (k, o) in v.iter_mut().enumerate() {
-            *o = s * (rotation[k][0] * p[0] + rotation[k][1] * p[1] + rotation[k][2] * p[2]);
-        }
-        v
-    }));
+    out.extend(points.iter().map(|&p| rotate_point(rotation, s, p)));
 }
 
 #[derive(Debug, Default)]
@@ -98,6 +93,7 @@ pub fn iterate(
     ))
 }
 
+/// Iteration cap of the weighted refit; see `Structure::with_weights`.
 const WEIGHTED_MAX_ITER: usize = 100;
 
 /// Refits `found`, a result on the raw coordinates, under per-atom `weights` (reference order, constant within each group): the rotation is the weighted Kabsch fit about the weighted centroids and the permutation is reassigned until it repeats. Weights are constant within a group and atoms pair within groups, so the weighted target centroid does not depend on the permutation and assignment costs only scale per group. The result carries absolute transforms and weighted metrics.
@@ -169,19 +165,13 @@ pub(crate) fn refit_weighted(
         }
         std::mem::swap(&mut perm, &mut next);
     };
-    let turned = rotated_point(&rotation, s, centroid_t);
+    let turned = rotate_point(&rotation, s, centroid_t);
     let translation = std::array::from_fn(|k| centroid_r[k] - turned[k]);
     Ok(
         Alignment::new(0.0, rotation, translation, inverted, Permutation(perm))
             .with_source(found.source)
             .weighted(reference, target, weights),
     )
-}
-
-fn rotated_point(rotation: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
-    std::array::from_fn(|k| {
-        s * (rotation[k][0] * p[0] + rotation[k][1] * p[1] + rotation[k][2] * p[2])
-    })
 }
 
 /// As `iterate`, leaving the permutation in `ws.perm`.

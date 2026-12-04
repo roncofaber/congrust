@@ -1,6 +1,6 @@
 use crate::alignment::Source;
 use crate::blocks::assignment;
-use crate::blocks::geometry::centroid;
+use crate::blocks::geometry::{centroid, rotate_point};
 use crate::blocks::groups::{assign_rect_into, Groups};
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::refine::{rotate_into, Start};
@@ -35,9 +35,7 @@ fn rotate_about_into(
     about: &Point,
 ) {
     rotate_into(out, rotation, s, points);
-    let shift: Point = [0, 1, 2].map(|k| {
-        s * (rotation[k][0] * about[0] + rotation[k][1] * about[1] + rotation[k][2] * about[2])
-    });
+    let shift = rotate_point(rotation, s, *about);
     for p in out.iter_mut() {
         for k in 0..3 {
             p[k] -= shift[k];

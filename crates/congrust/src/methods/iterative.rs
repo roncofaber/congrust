@@ -43,11 +43,24 @@ impl IterativeAlign {
         }))
     }
 
-    pub fn with_max_iter(self, max_iter: usize) -> Self {
-        Self(self.0.map(|mut kernel| {
+    pub fn with_max_iter(self, max_iter: usize) -> Result<Self> {
+        if max_iter == 0 {
+            return Err(Error::InvalidParameter(
+                "max_iter must be at least 1".into(),
+            ));
+        }
+        Ok(Self(self.0.map(|mut kernel| {
             kernel.max_iter = max_iter;
             kernel
-        }))
+        })))
+    }
+
+    pub fn invert(&self) -> bool {
+        self.0.template().invert
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.0.template().max_iter
     }
 }
 
@@ -149,50 +162,10 @@ impl GroupAligner for IterativeKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{random_cluster, random_rotation};
     use rand::seq::SliceRandom;
-    use rand::{Rng, SeedableRng};
+    use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
-
-    fn random_cluster(rng: &mut ChaCha8Rng, n: usize) -> Vec<Point> {
-        (0..n)
-            .map(|_| {
-                [
-                    rng.gen_range(-3.0..3.0),
-                    rng.gen_range(-2.0..2.0),
-                    rng.gen_range(-1.0..1.0),
-                ]
-            })
-            .collect()
-    }
-
-    fn random_rotation(rng: &mut ChaCha8Rng) -> [[f64; 3]; 3] {
-        let q = loop {
-            let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
-            let n2: f64 = q.iter().map(|x| x * x).sum();
-            if n2 > 0.01 && n2 <= 1.0 {
-                let n = n2.sqrt();
-                break q.map(|x| x / n);
-            }
-        };
-        let [w, x, y, z] = q;
-        [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y - w * z),
-                2.0 * (x * z + w * y),
-            ],
-            [
-                2.0 * (x * y + w * z),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z - w * x),
-            ],
-            [
-                2.0 * (x * z - w * y),
-                2.0 * (y * z + w * x),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ]
-    }
 
     fn transform(points: &[Point], r: &[[f64; 3]; 3], s: f64, shift: Point) -> Vec<Point> {
         points
@@ -221,6 +194,16 @@ mod tests {
         let moved = transform(reference, &random_rotation(rng), s, [4.0, -2.0, 7.0]);
         let target = q.iter().map(|&i| moved[i as usize]).collect();
         (target, q)
+    }
+
+    #[test]
+    fn public_aligner_validates_max_iter_and_reports_its_settings() {
+        assert!(IterativeAlign::new().with_max_iter(0).is_err());
+        let aligner = IterativeAlign::new()
+            .with_invert(true)
+            .with_max_iter(7)
+            .unwrap();
+        assert!(aligner.invert() && aligner.max_iter() == 7);
     }
 
     #[test]

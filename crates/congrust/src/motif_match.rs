@@ -1,4 +1,5 @@
 use crate::blocks::cell::Cell;
+use crate::blocks::geometry::transform_point;
 use crate::{Error, Point, Result, Side, Source};
 
 /// Result of matching a smaller structure (the reference) inside a larger one (the target).
@@ -180,12 +181,7 @@ impl MotifMatch {
 
     fn transform(&self, p: Point) -> Point {
         let s = if self.inverted { -1.0 } else { 1.0 };
-        let r = &self.rotation;
-        let mut out = [0.0; 3];
-        for (k, o) in out.iter_mut().enumerate() {
-            *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]) + self.translation[k];
-        }
-        out
+        transform_point(&self.rotation, s, p, &self.translation)
     }
 }
 

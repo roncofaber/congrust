@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use crate::aligner::GroupAligner;
 use crate::alignment::Method;
 use crate::blocks::cell::Cell;
-use crate::{Alignment, Error, Permutation, Point, Result, Source};
+use crate::{Alignment, Error, Permutation, Point, Result, Source, Structure};
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
@@ -384,6 +384,19 @@ impl Alignments {
         (i < self.len() && !self.rotation.is_empty()).then(|| self.alignment(i))
     }
 
+    /// The alignment at cell (`i`, `j`) of the row-major grid of [`shape`](Self::shape); `None` outside the grid or when only distances were kept.
+    pub fn get_2d(&self, i: usize, j: usize) -> Option<Alignment> {
+        let (rows, cols) = self.shape;
+        (i < rows && j < cols)
+            .then(|| self.get(i * cols + j))
+            .flatten()
+    }
+
+    /// Whether rotations, translations and permutations were kept, as opposed to distances only.
+    pub fn has_transforms(&self) -> bool {
+        !self.rotation.is_empty()
+    }
+
     fn alignment(&self, k: usize) -> Alignment {
         let n = self.n_atoms;
         let mut a = Alignment::new(
@@ -425,12 +438,7 @@ impl PartialEq for Alignments {
             && self.sources == other.sources
             && self.methods == other.methods
             && self.certified == other.certified
-            && self.lower_bound.len() == other.lower_bound.len()
-            && self
-                .lower_bound
-                .iter()
-                .zip(&other.lower_bound)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && same_bits(&self.lower_bound, &other.lower_bound)
     }
 }
 
@@ -639,6 +647,44 @@ pub(crate) fn in_pool<T: Send>(threads: Option<usize>, f: impl FnOnce() -> T + S
                 .install(f))
         }
     }
+}
+
+/// Runs `work` on every structure over the thread pool, each worker with a workspace of its own, and returns the results in input order. Once a structure fails, later ones are skipped and the failure of the lowest index is returned as `Error::Structure`.
+pub(crate) fn map_structures<T: Send, W>(
+    structures: &[Structure],
+    threads: Option<usize>,
+    new_workspace: impl Fn() -> W + Sync + Send,
+    work: impl Fn(&mut W, &Structure) -> Result<T> + Sync + Send,
+) -> Result<Vec<T>> {
+    let mut slots: Vec<Option<Result<T>>> = (0..structures.len()).map(|_| None).collect();
+    let lowest = AtomicUsize::new(usize::MAX);
+    in_pool(threads, || {
+        slots
+            .par_iter_mut()
+            .zip(structures.par_iter())
+            .enumerate()
+            .for_each_init(&new_workspace, |ws, (k, (slot, structure))| {
+                if k > lowest.load(Ordering::Relaxed) {
+                    return;
+                }
+                let result = work(ws, structure);
+                if result.is_err() {
+                    lowest.fetch_min(k, Ordering::Relaxed);
+                }
+                *slot = Some(result);
+            });
+    })?;
+    slots
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, slot)| slot.map(|result| (index, result)))
+        .map(|(index, result)| {
+            result.map_err(|error| Error::Structure {
+                index,
+                error: Box::new(error),
+            })
+        })
+        .collect()
 }
 
 const MAX_IDLE_POOLS: usize = 2;

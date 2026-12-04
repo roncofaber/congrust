@@ -10,6 +10,8 @@ pub mod rotation;
 mod structure;
 
 #[cfg(test)]
+mod test_util;
+#[cfg(test)]
 mod tests;
 
 pub use aligner::Aligner;

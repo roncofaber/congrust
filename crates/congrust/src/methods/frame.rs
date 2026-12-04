@@ -21,6 +21,30 @@ impl FrameAlign {
     pub fn new() -> Self {
         Self(Labelled::from_kernel(FrameKernel::new(Groups::single(0))))
     }
+
+    pub fn k_ref(&self) -> usize {
+        self.0.template().k_ref()
+    }
+
+    pub fn cutoff_factor(&self) -> f64 {
+        self.0.template().cutoff_factor()
+    }
+
+    pub fn n_frames(&self) -> usize {
+        self.0.template().n_frames()
+    }
+
+    pub fn invert(&self) -> bool {
+        self.0.template().invert()
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.0.template().max_iter()
+    }
+
+    pub fn strict(&self) -> bool {
+        self.0.template().strict()
+    }
 }
 
 impl Default for FrameAlign {
@@ -136,6 +160,26 @@ impl FrameKernel {
     pub fn invert(&self) -> bool {
         self.invert
     }
+
+    pub fn k_ref(&self) -> usize {
+        self.k_ref
+    }
+
+    pub fn cutoff_factor(&self) -> f64 {
+        self.cutoff_factor
+    }
+
+    pub fn n_frames(&self) -> usize {
+        self.n_frames
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.max_iter
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -191,7 +235,7 @@ pub(super) fn mirror_rotation(a: &Rotation, b: &Rotation) -> Rotation {
     matmul(&transposed(a), &mirrored(b)).map(|row| row.map(|x| -x))
 }
 
-/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, best `limits.max_pairs` first, ties by index. Pairs with any single deviation above `limits.slack` are dropped.
+/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, at most `limits.max_pairs` of them; only when more candidates exist are they ranked, best first with ties by index, and otherwise they are left in generation order. Pairs with any single deviation above `limits.slack` are dropped.
 pub(super) fn ranked_pairs(
     pairs: &mut Vec<(f64, u32, u32)>,
     near: &[u32],
@@ -586,75 +630,12 @@ impl FrameKernel {
 }
 
 #[cfg(test)]
-impl FrameKernel {
-    pub fn k_ref(&self) -> usize {
-        self.k_ref
-    }
-
-    pub fn cutoff_factor(&self) -> f64 {
-        self.cutoff_factor
-    }
-
-    pub fn n_frames(&self) -> usize {
-        self.n_frames
-    }
-
-    pub fn max_iter(&self) -> usize {
-        self.max_iter
-    }
-
-    pub fn strict(&self) -> bool {
-        self.strict
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{random_cluster, random_rotation};
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
-
-    fn random_cluster(rng: &mut ChaCha8Rng, n: usize) -> Vec<Point> {
-        (0..n)
-            .map(|_| {
-                [
-                    rng.gen_range(-3.0..3.0),
-                    rng.gen_range(-2.0..2.0),
-                    rng.gen_range(-1.0..1.0),
-                ]
-            })
-            .collect()
-    }
-
-    fn random_rotation(rng: &mut ChaCha8Rng) -> Rotation {
-        let q = loop {
-            let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
-            let n2: f64 = q.iter().map(|x| x * x).sum();
-            if n2 > 0.01 && n2 <= 1.0 {
-                let n = n2.sqrt();
-                break q.map(|x| x / n);
-            }
-        };
-        let [w, x, y, z] = q;
-        [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y - w * z),
-                2.0 * (x * z + w * y),
-            ],
-            [
-                2.0 * (x * y + w * z),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z - w * x),
-            ],
-            [
-                2.0 * (x * z - w * y),
-                2.0 * (y * z + w * x),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ]
-    }
 
     fn transform(points: &[Point], r: &Rotation, s: f64, shift: Point) -> Vec<Point> {
         points
@@ -693,6 +674,29 @@ mod tests {
             .flat_map(|(x, y)| (0..3).map(move |k| (x[k] - y[k]).powi(2)))
             .sum::<f64>()
             .sqrt()
+    }
+
+    #[test]
+    fn public_aligner_reports_its_settings() {
+        let aligner = FrameAlign::new()
+            .with_k_ref(3)
+            .unwrap()
+            .with_cutoff_factor(1.5)
+            .unwrap()
+            .with_n_frames(6)
+            .unwrap()
+            .with_max_iter(9)
+            .unwrap()
+            .with_invert(true)
+            .with_strict(true);
+        assert_eq!(
+            (aligner.k_ref(), aligner.cutoff_factor(), aligner.n_frames()),
+            (3, 1.5, 6)
+        );
+        assert_eq!(
+            (aligner.max_iter(), aligner.invert(), aligner.strict()),
+            (9, true, true)
+        );
     }
 
     #[test]

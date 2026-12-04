@@ -1,5 +1,5 @@
 use crate::blocks::cell::Cell;
-use crate::blocks::geometry::{norm, sub};
+use crate::blocks::geometry::{norm, sub, transform_point};
 use crate::{Error, Point, Result, Source};
 
 /// One of the two structures of a common-part search.
@@ -205,7 +205,6 @@ impl CommonMatch {
             }
         };
         let s = if self.inverted { -1.0 } else { 1.0 };
-        let r = &self.rotation;
         let mut worst = 0.0f64;
         for (k, (&i, &j)) in self.pairs_a.iter().zip(&self.pairs_b).enumerate() {
             let (mut pa, mut pb) = (a[i as usize], b[j as usize]);
@@ -214,9 +213,7 @@ impl CommonMatch {
                 Some(Side::B) => pb = shift(k, pb),
                 None => {}
             }
-            let moved: Point = std::array::from_fn(|c| {
-                s * (r[c][0] * pb[0] + r[c][1] * pb[1] + r[c][2] * pb[2]) + self.translation[c]
-            });
+            let moved = transform_point(&self.rotation, s, pb, &self.translation);
             worst = worst.max(norm(sub(moved, pa)));
         }
         worst
@@ -230,16 +227,8 @@ impl CommonMatch {
             ));
         }
         let s = if self.inverted { -1.0 } else { 1.0 };
-        let r = &self.rotation;
         Ok(b.iter()
-            .map(|p| {
-                let mut out = [0.0; 3];
-                for (k, o) in out.iter_mut().enumerate() {
-                    *o = s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2])
-                        + self.translation[k];
-                }
-                out
-            })
+            .map(|&p| transform_point(&self.rotation, s, p, &self.translation))
             .collect())
     }
 }

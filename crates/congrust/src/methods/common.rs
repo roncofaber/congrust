@@ -1,12 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-use rayon::prelude::*;
 
 use crate::alignment::Source;
-use crate::batch::{in_pool, BatchOptions};
+use crate::batch::{map_structures, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
@@ -511,48 +508,15 @@ impl CommonSearch {
         }
         reject_weights("CommonSearch", &[a])?;
         check_labelled(a.positions(), a.len())?;
-        let mut slots: Vec<Option<Result<Option<CommonMatch>>>> =
-            (0..structures.len()).map(|_| None).collect();
-        let lowest = AtomicUsize::new(usize::MAX);
-        in_pool(opts.threads, || {
-            slots
-                .par_iter_mut()
-                .zip(structures.par_iter())
-                .enumerate()
-                .for_each_init(
-                    CommonSearchWorkspace::default,
-                    |ws, (k, (slot, structure))| {
-                        if k > lowest.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let result = self.inputs(a, structure).and_then(|(la, lb, cell)| {
-                            self.align_labelled(
-                                a.positions(),
-                                &la,
-                                structure.positions(),
-                                &lb,
-                                cell,
-                                ws,
-                            )
-                        });
-                        if result.is_err() {
-                            lowest.fetch_min(k, Ordering::Relaxed);
-                        }
-                        *slot = Some(result);
-                    },
-                );
-        })?;
-        slots
-            .into_iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                slot.unwrap_or(Err(Error::Empty))
-                    .map_err(|error| Error::Structure {
-                        index,
-                        error: Box::new(error),
-                    })
-            })
-            .collect()
+        map_structures(
+            structures,
+            opts.threads,
+            CommonSearchWorkspace::default,
+            |ws, structure| {
+                let (la, lb, cell) = self.inputs(a, structure)?;
+                self.align_labelled(a.positions(), &la, structure.positions(), &lb, cell, ws)
+            },
+        )
     }
 }
 
@@ -1185,40 +1149,12 @@ fn count_within(
 mod tests {
     use super::*;
     use crate::batch::in_pool;
+    use crate::test_util::random_rotation;
     use rand::seq::SliceRandom;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
 
     const TOL: f64 = 0.3;
-
-    fn random_rotation(rng: &mut ChaCha8Rng) -> Rotation {
-        let q = loop {
-            let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
-            let n2: f64 = q.iter().map(|x| x * x).sum();
-            if n2 > 0.01 && n2 <= 1.0 {
-                let n = n2.sqrt();
-                break q.map(|x| x / n);
-            }
-        };
-        let [w, x, y, z] = q;
-        [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y - w * z),
-                2.0 * (x * z + w * y),
-            ],
-            [
-                2.0 * (x * y + w * z),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z - w * x),
-            ],
-            [
-                2.0 * (x * z - w * y),
-                2.0 * (y * z + w * x),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ]
-    }
 
     fn move_point(p: Point, r: &Rotation, s: f64, shift: Point) -> Point {
         std::array::from_fn(|k| s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]) + shift[k])

@@ -10,6 +10,7 @@ use crate::blocks::groups::Groups;
 use crate::blocks::refine;
 use crate::blocks::rotation::Rotation;
 use crate::blocks::rotation_cube::Cube;
+use crate::methods::spherical::check_tolerance;
 use crate::methods::{
     IterativeKernel, IterativePrepared, SphericalKernel, SphericalPrepared, SphericalWorkspace,
 };
@@ -42,6 +43,34 @@ impl BranchBoundAlign {
         Self(Labelled::from_kernel(BranchBoundKernel::new(
             Groups::single(0),
         )))
+    }
+
+    pub fn invert(&self) -> bool {
+        self.0.template().invert()
+    }
+
+    pub fn seed(&self) -> Seed {
+        self.0.template().seed()
+    }
+
+    pub fn strict(&self) -> bool {
+        self.0.template().strict()
+    }
+
+    pub fn abs_tol(&self) -> f64 {
+        self.0.template().abs_tol()
+    }
+
+    pub fn rel_tol(&self) -> f64 {
+        self.0.template().rel_tol()
+    }
+
+    pub fn max_cubes(&self) -> usize {
+        self.0.template().max_cubes()
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.0.template().max_iter()
     }
 }
 
@@ -163,6 +192,22 @@ impl BranchBoundKernel {
         self.rel_tol
     }
 
+    pub fn max_cubes(&self) -> usize {
+        self.max_cubes
+    }
+
+    pub fn seed(&self) -> Seed {
+        self.seed
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.iterative.max_iter
+    }
+
     fn tolerance(&self, distance: f64) -> f64 {
         self.abs_tol + self.rel_tol * distance
     }
@@ -219,16 +264,6 @@ impl BranchBoundKernel {
             *incumbent = Some(polished.with_source(Source::BranchBound));
         }
         Ok(())
-    }
-}
-
-fn check_tolerance(name: &str, value: f64) -> Result<()> {
-    if value.is_finite() && value >= 0.0 {
-        Ok(())
-    } else {
-        Err(Error::InvalidParameter(format!(
-            "{name} must be finite and non-negative, got {value}"
-        )))
     }
 }
 
@@ -528,6 +563,35 @@ mod tests {
                 return best;
             }
         }
+    }
+
+    #[test]
+    fn public_aligner_reports_its_settings() {
+        let aligner = BranchBoundAlign::new()
+            .with_abs_tol(1e-4)
+            .unwrap()
+            .with_rel_tol(0.5)
+            .unwrap()
+            .with_max_cubes(77)
+            .unwrap()
+            .with_max_iter(9)
+            .unwrap()
+            .with_seed(Seed::None)
+            .with_invert(true)
+            .with_strict(true);
+        assert_eq!(
+            (
+                aligner.abs_tol(),
+                aligner.rel_tol(),
+                aligner.max_cubes(),
+                aligner.max_iter()
+            ),
+            (1e-4, 0.5, 77, 9)
+        );
+        assert_eq!(
+            (aligner.seed(), aligner.invert(), aligner.strict()),
+            (Seed::None, true, true)
+        );
     }
 
     #[test]

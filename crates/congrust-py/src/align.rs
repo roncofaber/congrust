@@ -126,14 +126,16 @@ pub(crate) struct Iterative {
 aligner_api!(Iterative, {
     #[new]
     #[pyo3(signature = (invert, max_iter))]
-    fn new(invert: bool, max_iter: usize) -> Self {
-        Iterative {
+    fn new(invert: bool, max_iter: usize) -> PyResult<Self> {
+        let aligner = IterativeAlign::new()
+            .with_invert(invert)
+            .with_max_iter(max_iter)
+            .map_err(core_error)?;
+        Ok(Iterative {
             invert,
             max_iter,
-            aligner: IterativeAlign::new()
-                .with_invert(invert)
-                .with_max_iter(max_iter),
-        }
+            aligner,
+        })
     }
 });
 
@@ -364,7 +366,7 @@ aligner_api!(Periodic, {
         let parsed = parse_periodic_method(method)?;
         let aligner = py
             .detach(|| {
-                PeriodicAlign::new()?
+                PeriodicAlign::new()
                     .with_scale(scale)?
                     .with_n_peaks(n_peaks)?
                     .with_max_iter(max_iter)?

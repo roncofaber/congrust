@@ -20,6 +20,24 @@ pub fn centered(points: &[Point]) -> (Vec<Point>, Point) {
     (shifted, c)
 }
 
+/// `s * R p`, the rotation (and optional mirror) applied to one point.
+pub(crate) fn rotate_point(rotation: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
+    std::array::from_fn(|k| {
+        s * (rotation[k][0] * p[0] + rotation[k][1] * p[1] + rotation[k][2] * p[2])
+    })
+}
+
+/// `s * R p + t`, the full rigid transform of one point.
+pub(crate) fn transform_point(
+    rotation: &[[f64; 3]; 3],
+    s: f64,
+    p: Point,
+    translation: &Point,
+) -> Point {
+    let r = rotate_point(rotation, s, p);
+    std::array::from_fn(|k| r[k] + translation[k])
+}
+
 pub(crate) fn dot(a: Point, b: Point) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

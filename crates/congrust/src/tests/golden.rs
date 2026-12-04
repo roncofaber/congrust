@@ -5,6 +5,7 @@ use crate::methods::{
     AnyKernel, BestOf, BestOfKernel, BranchBoundKernel, FrameKernel, IterativeKernel,
     PeriodicKernel, SphericalKernel,
 };
+use crate::test_util::random_rotation;
 use crate::{
     Aligner, Alignment, AnyAligner, BranchBoundAlign, Error, FrameAlign, IterativeAlign, Label,
     PeriodicAlign, Point, SphericalAlign, Structure,
@@ -16,35 +17,6 @@ use std::fmt::Write;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/golden_starts.txt");
 const N_PAIRS: usize = 20;
-
-fn random_rotation(rng: &mut ChaCha8Rng) -> [[f64; 3]; 3] {
-    let q = loop {
-        let q: [f64; 4] = std::array::from_fn(|_| rng.gen_range(-1.0..1.0));
-        let n2: f64 = q.iter().map(|x| x * x).sum();
-        if n2 > 0.01 && n2 <= 1.0 {
-            let n = n2.sqrt();
-            break q.map(|x| x / n);
-        }
-    };
-    let [w, x, y, z] = q;
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
-    ]
-}
 
 fn transform(points: &[Point], r: &[[f64; 3]; 3], s: f64, shift: Point) -> Vec<Point> {
     points
@@ -419,7 +391,7 @@ fn index_groups_equivalent() {
         .with_labels(&names)
         .unwrap()
         .with_cell(cell.clone());
-    let new = PeriodicAlign::new().unwrap().align(&a, &b).unwrap();
+    let new = PeriodicAlign::new().align(&a, &b).unwrap();
     let old = PeriodicKernel::new(cell, index_groups(&labels))
         .unwrap()
         .align(&reference, &target)
@@ -457,16 +429,11 @@ fn errors_name_the_problem_and_degenerate_inputs_return() {
     let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let other = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.5, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let with_cell = Structure::new(&points).with_cell(cell.clone());
-    assert!(message(PeriodicAlign::new().unwrap().align(&plain, &plain)).contains("cell"));
+    assert!(message(PeriodicAlign::new().align(&plain, &plain)).contains("cell"));
     assert!(message(aligner.align(&with_cell, &with_cell)).contains("cell"));
     let disagreeing = Structure::new(&points).with_cell(other);
-    assert!(message(
-        PeriodicAlign::new()
-            .unwrap()
-            .align(&with_cell, &disagreeing)
-    )
-    .contains("disagree"));
-    assert!(message(PeriodicAlign::new().unwrap().align(&with_cell, &plain)).contains("only one"));
+    assert!(message(PeriodicAlign::new().align(&with_cell, &disagreeing)).contains("disagree"));
+    assert!(message(PeriodicAlign::new().align(&with_cell, &plain)).contains("only one"));
 
     for n in [1usize, 2] {
         let few = &points[..n];
@@ -653,7 +620,7 @@ fn uniform_weights_scale() {
     let weights = vec![c; reference.len()];
     let periodic = |w: Option<&[f64]>| {
         let (a, b) = periodic_structures(&reference, &target, &names, &cell, w);
-        PeriodicAlign::new().unwrap().align(&a, &b).unwrap()
+        PeriodicAlign::new().align(&a, &b).unwrap()
     };
     close(&periodic(Some(&weights)), &periodic(None), c.sqrt(), 1e-9);
 }
@@ -779,7 +746,7 @@ fn periodic_weights_follow_the_minimum_image_objective() {
     let (reference, target, labels, cell) = periodic_pair();
     let names = strings(&labels);
     let weights = atom_weights(&labels, [10.0, 0.5]);
-    let aligner = PeriodicAlign::new().unwrap();
+    let aligner = PeriodicAlign::new();
     let (a, b) = periodic_structures(&reference, &target, &names, &cell, Some(&weights));
     let weighted = aligner.align(&a, &b).unwrap();
     let (a, b) = periodic_structures(&reference, &target, &names, &cell, None);
@@ -862,9 +829,7 @@ fn weight_errors_and_rules() {
     let (reference, target, pl, cell) = periodic_pair();
     let names = strings(&pl);
     let weights = atom_weights(&pl, [2.0, 1.0]);
-    let periodic = PeriodicAlign::new()
-        .unwrap()
-        .with_method(crate::PeriodicMethod::BranchBound);
+    let periodic = PeriodicAlign::new().with_method(crate::PeriodicMethod::BranchBound);
     let a = Structure::new(&reference)
         .with_labels(&names)
         .unwrap()

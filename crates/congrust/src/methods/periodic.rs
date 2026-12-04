@@ -12,7 +12,7 @@ use crate::blocks::lattice::{lattice_ops, LatticeOp};
 use crate::blocks::structure_factors::{
     overlap_grid, peaks, Factors, Grid3, Layout, Workspace as FftWorkspace,
 };
-use crate::methods::spherical::check_scale;
+use crate::methods::spherical::{check_scale, check_tolerance};
 use crate::{Error, Point, Result};
 
 const ORTHOGONAL_TOL: f64 = 1e-9;
@@ -24,10 +24,52 @@ public_aligner! {
 }
 
 impl PeriodicAlign {
-    pub fn new() -> Result<Self> {
-        let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])?;
-        let template = PeriodicKernel::new(cell, Groups::single(1))?;
-        Ok(Self(Labelled::from_kernel(template)))
+    pub fn new() -> Self {
+        let cell = Cell::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            .expect("the unit cube is a valid cell");
+        let template = PeriodicKernel::new(cell, Groups::single(1))
+            .expect("the unit cube is orthorhombic and one atom is not empty");
+        Self(Labelled::from_kernel(template))
+    }
+
+    pub fn method(&self) -> PeriodicMethod {
+        self.0.template().method
+    }
+
+    pub fn scale(&self) -> Option<f64> {
+        self.0.template().scale
+    }
+
+    pub fn symmetries(&self) -> bool {
+        self.0.template().symmetries
+    }
+
+    pub fn invert(&self) -> bool {
+        self.0.template().invert
+    }
+
+    pub fn strict(&self) -> bool {
+        self.0.template().strict
+    }
+
+    pub fn n_peaks(&self) -> usize {
+        self.0.template().n_peaks
+    }
+
+    pub fn max_iter(&self) -> usize {
+        self.0.template().max_iter
+    }
+
+    pub fn abs_tol(&self) -> f64 {
+        self.0.template().abs_tol
+    }
+
+    pub fn rel_tol(&self) -> f64 {
+        self.0.template().rel_tol
+    }
+
+    pub fn max_cubes(&self) -> usize {
+        self.0.template().max_cubes
     }
 
     /// The Gaussian width of the overlap; `None` restores `(V / N)^(1/3) / 3`.
@@ -39,6 +81,12 @@ impl PeriodicAlign {
             kernel.scale = scale;
             kernel
         })))
+    }
+}
+
+impl Default for PeriodicAlign {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -120,16 +168,6 @@ fn check_orthogonal(cell: &Cell) -> Result<()> {
 fn default_scale(cell: &Cell, n_atoms: usize) -> f64 {
     let volume: f64 = cell.widths().iter().product();
     (volume / n_atoms as f64).cbrt() / 3.0
-}
-
-fn check_tolerance(name: &str, value: f64) -> Result<()> {
-    if value.is_finite() && value >= 0.0 {
-        Ok(())
-    } else {
-        Err(Error::InvalidParameter(format!(
-            "{name} must be finite and non-negative, got {value}"
-        )))
-    }
 }
 
 fn positive(name: &str, value: usize) -> Result<()> {
@@ -621,7 +659,7 @@ impl Space for TranslationSpace<'_> {
         )
     }
 
-    /// The centre is refined only when its assignment alone beats the incumbent, as in plan 8.
+    /// The centre is refined only when its assignment alone beats the incumbent.
     fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
         let value = self
             .method
@@ -846,6 +884,56 @@ mod tests {
         if noise == 0.0 {
             assert!(result.distance < 1e-9, "{}", result.distance);
         }
+    }
+
+    #[test]
+    fn public_aligner_reports_its_settings() {
+        let defaults = PeriodicAlign::default();
+        assert_eq!(
+            (
+                defaults.method(),
+                defaults.n_peaks(),
+                defaults.max_iter(),
+                defaults.max_cubes()
+            ),
+            (PeriodicMethod::Fourier, 8, 50, 200_000)
+        );
+        let aligner = PeriodicAlign::new()
+            .with_method(PeriodicMethod::BranchBound)
+            .with_scale(Some(0.4))
+            .unwrap()
+            .with_symmetries(true)
+            .with_invert(true)
+            .with_strict(true)
+            .with_n_peaks(3)
+            .unwrap()
+            .with_max_iter(9)
+            .unwrap()
+            .with_abs_tol(1e-4)
+            .unwrap()
+            .with_rel_tol(0.5)
+            .unwrap()
+            .with_max_cubes(77)
+            .unwrap();
+        assert_eq!(
+            (
+                aligner.method(),
+                aligner.scale(),
+                aligner.symmetries(),
+                aligner.invert()
+            ),
+            (PeriodicMethod::BranchBound, Some(0.4), true, true)
+        );
+        assert_eq!(
+            (
+                aligner.strict(),
+                aligner.n_peaks(),
+                aligner.max_iter(),
+                aligner.max_cubes()
+            ),
+            (true, 3, 9, 77)
+        );
+        assert_eq!((aligner.abs_tol(), aligner.rel_tol()), (1e-4, 0.5));
     }
 
     #[test]

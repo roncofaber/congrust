@@ -1,5 +1,5 @@
 use crate::blocks::cell::Cell;
-use crate::blocks::geometry::check_finite;
+use crate::blocks::geometry::{check_finite, rotate_point};
 use crate::{Error, Point, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,10 +248,6 @@ fn rms(distance: f64, n: usize) -> f64 {
     }
 }
 
-fn rotate(r: &[[f64; 3]; 3], s: f64, p: Point) -> Point {
-    std::array::from_fn(|k| s * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2]))
-}
-
 impl Alignment {
     /// `max_deviation` is NaN, and serialised as null, until the producer records it.
     pub fn new(
@@ -359,11 +355,11 @@ impl Alignment {
         target_centroid: Point,
     ) -> Self {
         let s = if self.inverted { -1.0 } else { 1.0 };
-        let shift = rotate(&self.rotation, s, target_centroid);
+        let shift = rotate_point(&self.rotation, s, target_centroid);
         self.translation = std::array::from_fn(|k| reference_centroid[k] - shift[k]);
         let mut worst = 0.0f64;
         for (r, &j) in reference.iter().zip(&self.permutation.0) {
-            let m = rotate(&self.rotation, s, target[j as usize]);
+            let m = rotate_point(&self.rotation, s, target[j as usize]);
             let d = (0..3).map(|k| (m[k] - r[k]).powi(2)).sum::<f64>().sqrt();
             worst = worst.max(d);
         }
@@ -381,7 +377,7 @@ impl Alignment {
         let s = if self.inverted { -1.0 } else { 1.0 };
         let (mut total, mut mass, mut worst) = (0.0f64, 0.0f64, 0.0f64);
         for ((r, &j), &w) in reference.iter().zip(&self.permutation.0).zip(weights) {
-            let m = rotate(&self.rotation, s, target[j as usize]);
+            let m = rotate_point(&self.rotation, s, target[j as usize]);
             let mut d: Point = std::array::from_fn(|k| m[k] + self.translation[k] - r[k]);
             if let Some(cell) = &self.cell {
                 d = cell.min_image(d).0;
@@ -414,7 +410,7 @@ impl Alignment {
         let s = if self.inverted { -1.0 } else { 1.0 };
         let mut worst = 0.0f64;
         for (r, &j) in reference.iter().zip(&self.permutation.0) {
-            let m = rotate(&self.rotation, s, target[j as usize]);
+            let m = rotate_point(&self.rotation, s, target[j as usize]);
             let d: Point = std::array::from_fn(|k| m[k] + self.translation[k] - r[k]);
             let (d, _) = cell.min_image(d);
             worst = worst.max((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
@@ -446,7 +442,7 @@ impl Alignment {
                         target.len()
                     )));
                 };
-                let m = rotate(&self.rotation, s, p);
+                let m = rotate_point(&self.rotation, s, p);
                 let moved = std::array::from_fn(|k| m[k] + self.translation[k]);
                 Ok(match &self.cell {
                     Some(cell) => cell.wrap(moved),

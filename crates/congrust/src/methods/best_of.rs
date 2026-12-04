@@ -72,6 +72,16 @@ pub(crate) enum AnyWorkspace {
 }
 
 impl AnyKernel {
+    fn aligner(&self) -> AnyAligner {
+        match self {
+            AnyKernel::Iterative(m) => IterativeAlign(Labelled::from_kernel(m.clone())).into(),
+            AnyKernel::Spherical(m) => SphericalAlign(Labelled::from_kernel(m.clone())).into(),
+            AnyKernel::Frame(m) => FrameAlign(Labelled::from_kernel(m.clone())).into(),
+            AnyKernel::BranchBound(m) => BranchBoundAlign(Labelled::from_kernel(m.clone())).into(),
+            AnyKernel::Periodic(m) => PeriodicAlign(Labelled::from_kernel(m.clone())).into(),
+        }
+    }
+
     fn groups(&self) -> &Groups {
         match self {
             AnyKernel::Iterative(m) => m.groups(),
@@ -295,6 +305,16 @@ impl BestOf {
         let members = members.iter().map(AnyAligner::kernel).collect();
         Ok(Self(Labelled::from_kernel(BestOfKernel { members })))
     }
+
+    /// The members in the order they run, with the settings they were given.
+    pub fn members(&self) -> Vec<AnyAligner> {
+        self.0
+            .template()
+            .members
+            .iter()
+            .map(AnyKernel::aligner)
+            .collect()
+    }
 }
 
 impl Recompose for AnyKernel {
@@ -516,6 +536,21 @@ mod tests {
             [0.0, 0.0, 1.0],
             [0.0, 0.0, -1.0],
         ]
+    }
+
+    #[test]
+    fn members_returns_the_aligners_with_their_settings() {
+        let best = BestOf::new(vec![
+            IterativeAlign::new().with_max_iter(7).unwrap().into(),
+            BranchBoundAlign::new().with_max_cubes(77).unwrap().into(),
+        ])
+        .unwrap();
+        match best.members().as_slice() {
+            [AnyAligner::Iterative(a), AnyAligner::BranchBound(b)] => {
+                assert_eq!((a.max_iter(), b.max_cubes()), (7, 77));
+            }
+            other => panic!("unexpected members {other:?}"),
+        }
     }
 
     #[test]

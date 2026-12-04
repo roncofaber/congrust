@@ -181,7 +181,7 @@ impl<'a> Structure<'a> {
         Ok(self)
     }
 
-    /// One positive, finite weight per atom, constant within each label. The aligners minimise the weighted sum of squared deviations and centre on the weighted centroid. Weights on one structure of a pair are used for both; weights on both must agree per label. Candidate stages stay unweighted, the final fit and the reported distance, rmsd and translation are weighted, and `max_deviation` is not. Branch and bound methods reject weights.
+    /// One positive, finite weight per atom, constant within each label. The aligners minimise the weighted sum of squared deviations and centre on the weighted centroid. Weights on one structure of a pair are used for both; weights on both must agree per label. Candidate stages stay unweighted, the final fit and the reported distance, rmsd and translation are weighted, and `max_deviation` is not. Branch and bound methods reject weights. The final weighted fit alternates assignment and rotation for at most 100 iterations and then keeps the last rotation, so on a pathological input it can stop before the permutation settles.
     pub fn with_weights(mut self, weights: &'a [f64]) -> Result<Self> {
         if weights.len() != self.positions.len() {
             return Err(Error::ShapeMismatch {
@@ -226,6 +226,13 @@ impl<'a> Structure<'a> {
 }
 
 impl Structure<'_> {
+    /// The label of every atom in order, or `None` for an unlabelled structure.
+    pub fn labels(&self) -> Option<impl ExactSizeIterator<Item = &Label> + '_> {
+        self.labels
+            .as_ref()
+            .map(|l| l.ids.iter().map(|&id| &l.distinct[id as usize]))
+    }
+
     /// The label of every atom, or one shared label for an unlabelled structure.
     pub(crate) fn label_vec(&self) -> Vec<Label> {
         match &self.labels {
@@ -556,6 +563,20 @@ mod tests {
 
     fn diagonal(x: f64) -> Cell {
         Cell::new([[x, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap()
+    }
+
+    #[test]
+    fn labels_lists_each_atom_in_order_or_none() {
+        let points = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        assert!(Structure::new(&points).labels().is_none());
+        let labelled = Structure::new(&points)
+            .with_labels(&["b", "a", "b"])
+            .unwrap();
+        let labels: Vec<&Label> = labelled.labels().unwrap().collect();
+        assert_eq!(
+            labels,
+            [&Label::from("b"), &Label::from("a"), &Label::from("b")]
+        );
     }
 
     #[test]
