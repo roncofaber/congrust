@@ -6,8 +6,7 @@ use congrust::rotation::{
 use congrust::{
     Aligner, Alignment, Alignments, AnyAligner, BatchOptions, BestOf, BranchBoundAlign, Cell,
     CommonMatch, CommonMethod, CommonSearch, Error, FrameAlign, IterativeAlign, Label, MotifMatch,
-    MotifSearch, PeriodicAlign, PeriodicMethod, Permutation, Point, Seed, Side, SphericalAlign,
-    Structure,
+    MotifSearch, PeriodicAlign, PeriodicMethod, Point, Seed, Side, SphericalAlign, Structure,
 };
 use numpy::{
     PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods,
@@ -331,29 +330,6 @@ fn kabsch_fit<'py>(
         .detach(|| congrust::kabsch(reference, target, inverted))
         .map_err(core_error)?;
     alignment_arrays(py, &result)
-}
-
-#[pyfunction]
-fn inverse<'py>(
-    py: Python<'py>,
-    rotation: PyReadonlyArray2<'py, f64>,
-    translation: [f64; 3],
-    inverted: bool,
-    permutation: Vec<u32>,
-    cell: Option<Lattice>,
-) -> PyResult<Arrays<'py>> {
-    let mut alignment = Alignment::new(
-        0.0,
-        rotation_matrix(&rotation)?,
-        translation,
-        inverted,
-        Permutation(permutation),
-    );
-    if let Some(lattice) = cell {
-        alignment = alignment.with_cell(Cell::new(lattice).map_err(core_error)?);
-    }
-    let inverse = alignment.inverse().map_err(core_error)?;
-    alignment_arrays(py, &inverse)
 }
 
 #[pyfunction]
@@ -1229,7 +1205,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(kabsch_fit, m)?)?;
     m.add_function(wrap_pyfunction!(assign, m)?)?;
-    m.add_function(wrap_pyfunction!(inverse, m)?)?;
     m.add_function(wrap_pyfunction!(real_wigner_d, m)?)?;
     m.add_function(wrap_pyfunction!(complex_wigner_d, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_l, m)?)?;

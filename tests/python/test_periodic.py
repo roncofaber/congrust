@@ -92,6 +92,10 @@ def test_orthogonal_cells_that_are_not_positive_diagonal(rng, name):
     back = result.inverse()
     assert lattice_error(back.apply(moved), target, cell) < 1e-6
     assert np.abs(back.translation @ np.linalg.inv(cell)).max() <= 0.5
+    twice = back.inverse()
+    np.testing.assert_allclose(twice.rotation, result.rotation, atol=1e-9)
+    np.testing.assert_array_equal(twice.permutation, result.permutation)
+    assert lattice_error(twice.translation, result.translation, cell) < 1e-9
     batch = congrust.PeriodicAlign().align_many(a, [b])
     np.testing.assert_allclose(pickle.loads(pickle.dumps(batch)).apply([target])[0], moved, atol=1e-6)
     atoms = pytest.importorskip("ase").Atoms("H32", positions=target, cell=cell, pbc=True)

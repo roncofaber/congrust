@@ -55,6 +55,10 @@ def test_periodic_apply_wraps_and_inverse_round_trips_modulo_cell(rng, inverted)
     assert (inverse.translation >= -np.diag(cell) / 2).all()
     assert (inverse.translation < np.diag(cell) / 2).all()
     assert mod_cell_error(inverse.apply(reference), target, cell) < 1e-12
+    twice = inverse.inverse()
+    np.testing.assert_allclose(twice.rotation, alignment.rotation, atol=1e-12)
+    np.testing.assert_array_equal(twice.permutation, alignment.permutation)
+    assert mod_cell_error(twice.translation, alignment.translation, cell) < 1e-12
 
 
 def test_periodic_rotation_must_be_a_cell_symmetry_for_inverse_to_round_trip(rng):
@@ -252,23 +256,6 @@ def test_alignments_flag_arrays_must_be_bool(field):
     values[field] = [0, 2]
     with pytest.raises(congrust.Error, match="bool"):
         congrust.Alignments(**values)
-
-
-@pytest.mark.parametrize("cell", [None, np.diag([5.0, 6.0, 7.0])])
-@pytest.mark.parametrize("inverted", [False, True])
-def test_python_inverse_matches_the_rust_inverse(rng, cell, inverted):
-    from congrust import _core
-
-    alignment, _, _ = make(rng, inverted=inverted, cell=cell)
-    inverse = alignment.inverse()
-    raw = _core.inverse(
-        alignment.rotation, alignment.translation, alignment.inverted,
-        alignment.permutation.tolist(), None if cell is None else alignment.cell.tolist(),
-    )
-    rust_rotation, rust_translation, rust_permutation = raw[1]
-    np.testing.assert_array_equal(inverse.rotation, rust_rotation)
-    np.testing.assert_allclose(inverse.translation, rust_translation, atol=1e-12)
-    np.testing.assert_array_equal(inverse.permutation, rust_permutation)
 
 
 def test_pickle_and_deepcopy_round_trip(rng):

@@ -17,7 +17,6 @@ __all__ = [
     "assign",
     "complex_wigner_d",
     "euler_to_rotations",
-    "inverse",
     "kabsch_fit",
     "real_wigner_d",
     "rotate_l",
@@ -192,10 +191,6 @@ class Common:
 
 def kabsch_fit(
     reference: NDArray[np.float64], target: NDArray[np.float64], inverted: bool
-) -> _Alignment: ...
-def inverse(
-    rotation: NDArray[np.float64], translation: list[float], inverted: bool,
-    permutation: list[int], cell: _Cell,
 ) -> _Alignment: ...
 def real_wigner_d(
     l: int, rotations: NDArray[np.float64], order: str
