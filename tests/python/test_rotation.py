@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 
 import congrust
+from conftest import random_cluster, random_rotation
 from congrust import rotation as rot
 
-from conftest import random_cluster, random_rotation
 
 def sph_harm_y(*args):
     special = pytest.importorskip("scipy.special")

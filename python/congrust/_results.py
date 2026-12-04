@@ -7,7 +7,16 @@ from dataclasses import MISSING, dataclass, fields
 import numpy as np
 
 from ._errors import Error
-from ._structure import Structure, _cell_array, _flag, _is_atoms, _readonly, _real_array, _Reducible, as_structure
+from ._structure import (
+    Structure,
+    _cell_array,
+    _flag,
+    _is_atoms,
+    _readonly,
+    _real_array,
+    _Reducible,
+    as_structure,
+)
 
 __all__ = ["Alignment", "Alignments", "CommonMatch", "MotifMatch", "SOURCES"]
 

@@ -6,12 +6,20 @@ import functools
 import operator
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
 from . import _core
 from ._errors import Error
-from ._results import FALLBACK, SOURCES, Alignment, Alignments, CommonMatch, MotifMatch, _frozen
+from ._results import (
+    SOURCES,
+    Alignment,
+    Alignments,
+    CommonMatch,
+    MotifMatch,
+    _frozen,
+)
 from ._structure import Structure, _flag, _is_atoms, _real_array, as_structure
 
 __all__ = [
@@ -139,6 +147,8 @@ def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
 
 class _Aligner:
     """The three verbs shared by the alignment methods."""
+
+    _core: Any
 
     def align(self, reference, target) -> Alignment:
         """Align `target` onto `reference`; each is a `Structure`, an (n, 3) array or an `ase.Atoms`.
@@ -352,10 +362,11 @@ class PeriodicAlign(_Aligner):
     """Alignment of two configurations of one orthorhombic periodic system.
 
     Both structures must carry the same cell (a `Structure` with `cell`, or an `ase.Atoms` with
-    all `pbc` true); only orthorhombic cells are supported (a triclinic `Structure` raises `Error`) and both structures are wrapped into
-    it. The alignment is a translation, with `symmetries=True` also one of the lattice symmetry
-    operations (48 for a cubic cell, 16 for a tetragonal one, 8 for an orthorhombic one, mirror
-    images only when `invert`), and a permutation within equal labels. It minimises the
+    all `pbc` true); only orthorhombic cells are supported (a triclinic `Structure` raises
+    `Error`) and both structures are wrapped into it. The alignment is a translation, with
+    `symmetries=True` also one of the lattice symmetry operations (48 for a cubic cell, 16 for a
+    tetragonal one, 8 for an orthorhombic one, mirror images only when `invert`), and a
+    permutation within equal labels. It minimises the
     minimum-image distance, and the result satisfies
     ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. The result carries its cell and

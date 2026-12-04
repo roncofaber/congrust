@@ -133,7 +133,8 @@ class Structure(_Cached):
     `positions` is an (n, 3) array in the unit of the caller. `labels` is a length-n sequence of
     all-str or all-int values: atoms only pair within equal labels. `weights` is a length-n array of
     positive finite values (constant within a label for the aligners). `cell` is a (3, 3) array
-    of lattice rows or a length-3 diagonal, stored as (3, 3); any non-singular lattice is accepted, but `PeriodicAlign` needs an orthorhombic one.
+    of lattice rows or a length-3 diagonal, stored as (3, 3); any non-singular lattice is
+    accepted, but `PeriodicAlign` needs an orthorhombic one.
     All arrays are copied and read-only.
     """
 
@@ -185,7 +186,7 @@ class Structure(_Cached):
             weights = atoms.get_masses()
         return cls(
             np.asarray(atoms.get_positions(), dtype=np.float64),
-            list(atoms.get_chemical_symbols()),
+            np.array(atoms.get_chemical_symbols(), dtype=str),
             weights,
             cell,
         )

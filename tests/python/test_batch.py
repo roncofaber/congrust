@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 import congrust
-
 from conftest import random_cluster
 
 N = 8

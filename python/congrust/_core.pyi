@@ -1,9 +1,31 @@
+from typing import Self, final
+
 import numpy as np
 from numpy.typing import NDArray
 
+__all__ = [
+    "Best",
+    "BranchBound",
+    "Common",
+    "Frame",
+    "Iterative",
+    "Motif",
+    "Periodic",
+    "Spherical",
+    "__version__",
+    "assign",
+    "complex_wigner_d",
+    "euler_to_rotations",
+    "inverse",
+    "kabsch_fit",
+    "real_wigner_d",
+    "rotate_l",
+    "rotations_to_euler",
+]
+
 __version__: str
 
-_Labels = list[int] | list[str] | None
+_Labels = tuple[NDArray[np.uint32], list[int | str]] | None
 _Cell = list[list[float]] | None
 _In = tuple[NDArray[np.float64], _Labels, NDArray[np.float64] | None, _Cell]
 _Alignment = tuple[
@@ -52,11 +74,13 @@ class _Aligner:
         distances_only: bool,
     ) -> _Batch: ...
 
+@final
 class Iterative(_Aligner):
     invert: bool
     max_iter: int
-    def __init__(self, invert: bool, max_iter: int) -> None: ...
+    def __new__(cls, invert: bool, max_iter: int) -> Self: ...
 
+@final
 class Spherical(_Aligner):
     scale: float
     lmax: int
@@ -65,11 +89,12 @@ class Spherical(_Aligner):
     n_refine_peaks: int
     max_iter: int
     strict: bool
-    def __init__(
-        self, scale: float, lmax: int, invert: bool, n_peaks: int, n_refine_peaks: int,
+    def __new__(
+        cls, scale: float, lmax: int, invert: bool, n_peaks: int, n_refine_peaks: int,
         max_iter: int, strict: bool,
-    ) -> None: ...
+    ) -> Self: ...
 
+@final
 class Frame(_Aligner):
     k_ref: int
     cutoff_factor: float
@@ -77,11 +102,12 @@ class Frame(_Aligner):
     invert: bool
     max_iter: int
     strict: bool
-    def __init__(
-        self, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool, max_iter: int,
+    def __new__(
+        cls, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool, max_iter: int,
         strict: bool,
-    ) -> None: ...
+    ) -> Self: ...
 
+@final
 class BranchBound(_Aligner):
     invert: bool
     abs_tol: float
@@ -90,11 +116,12 @@ class BranchBound(_Aligner):
     seed: str
     max_iter: int
     strict: bool
-    def __init__(
-        self, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int, seed: str,
+    def __new__(
+        cls, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int, seed: str,
         max_iter: int, strict: bool,
-    ) -> None: ...
+    ) -> Self: ...
 
+@final
 class Periodic(_Aligner):
     method_name: str
     scale: float | None
@@ -106,14 +133,16 @@ class Periodic(_Aligner):
     rel_tol: float
     max_cubes: int
     strict: bool
-    def __init__(
-        self, method: str, scale: float | None, symmetries: bool, invert: bool, n_peaks: int,
+    def __new__(
+        cls, method: str, scale: float | None, symmetries: bool, invert: bool, n_peaks: int,
         max_iter: int, abs_tol: float, rel_tol: float, max_cubes: int, strict: bool,
-    ) -> None: ...
+    ) -> Self: ...
 
+@final
 class Best(_Aligner):
-    def __init__(self, members: list[object]) -> None: ...
+    def __new__(cls, members: list[object]) -> Self: ...
 
+@final
 class Motif:
     invert: bool
     k_ref: int
@@ -122,10 +151,10 @@ class Motif:
     n_per_centre: int
     max_iter: int
     strict: bool
-    def __init__(
-        self, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int,
-        n_per_centre: int, max_iter: int, strict: bool,
-    ) -> None: ...
+    def __new__(
+        cls, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int, n_per_centre: int,
+        max_iter: int, strict: bool,
+    ) -> Self: ...
     def align(self, motif: _In, target: _In) -> _Match: ...
     def find_all(
         self, motif: _In, target: _In, max_rmsd: float | None, top_k: int | None,
@@ -135,6 +164,7 @@ class Motif:
         self, motif: _In, targets: list[_In], threads: int | None,
     ) -> list[_Match]: ...
 
+@final
 class Common:
     tolerance: float
     method_name: str
@@ -148,11 +178,11 @@ class Common:
     max_expansions: int
     strict: bool
     max_work: int | None
-    def __init__(
-        self, tolerance: float, method: str, invert: bool, k_ref: int, n_frames: int,
+    def __new__(
+        cls, tolerance: float, method: str, invert: bool, k_ref: int, n_frames: int,
         max_pairs: int, min_matched: int, max_iter: int, max_nodes: int, max_expansions: int,
         strict: bool, max_work: int | None,
-    ) -> None: ...
+    ) -> Self: ...
     def align(self, a: _In, b: _In) -> _CommonResult | None: ...
     def align_many(
         self, a: _In, targets: list[_In], threads: int | None,
