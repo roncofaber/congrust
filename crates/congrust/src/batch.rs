@@ -95,6 +95,40 @@ pub struct Alignments {
     pub(crate) methods: Vec<Method>,
 }
 
+/// The buffers of an [`Alignments`], moved out by [`Alignments::into_parts`]; every vector is row-major over the cells, empty where only distances were kept.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AlignmentsParts {
+    /// The `(rows, columns)` shape of the batch.
+    pub shape: (usize, usize),
+    /// The atom count of every structure.
+    pub n_atoms: usize,
+    /// The distance of each cell.
+    pub distance: Vec<f64>,
+    /// The RMSD of each cell.
+    pub rmsd: Vec<f64>,
+    /// The largest single-atom deviation of each cell.
+    pub max_deviation: Vec<f64>,
+    /// The rotation of each cell; empty for distances only.
+    pub rotation: Vec<[[f64; 3]; 3]>,
+    /// The translation of each cell; empty for distances only.
+    pub translation: Vec<Point>,
+    /// Whether each cell's alignment is inverted; empty for distances only.
+    pub inverted: Vec<bool>,
+    /// The permutation of each cell, `n_atoms` entries per cell; empty for distances only.
+    pub permutation: Vec<u32>,
+    /// The `Source` of each cell.
+    pub sources: Vec<Source>,
+    /// The proven lower bound of each cell; NaN where none is computed.
+    pub lower_bound: Vec<f64>,
+    /// Whether each cell's distance is certified against its lower bound.
+    pub certified: Vec<bool>,
+    /// The cell of periodic results.
+    pub cell: Option<Cell>,
+    /// The class name of the method behind each cell.
+    pub methods: Vec<&'static str>,
+}
+
 #[cfg(feature = "serde")]
 mod raw {
     use super::{Alignments, Method};
@@ -321,6 +355,26 @@ impl Alignments {
     /// The class name of the method behind each cell; for a `BestOf` the member that won it.
     pub fn methods(&self) -> impl ExactSizeIterator<Item = &'static str> + '_ {
         self.methods.iter().map(|m| m.name())
+    }
+
+    /// Moves the buffers out, so a caller that owns the result takes them without copying.
+    pub fn into_parts(self) -> AlignmentsParts {
+        AlignmentsParts {
+            shape: self.shape,
+            n_atoms: self.n_atoms,
+            distance: self.distance,
+            rmsd: self.rmsd,
+            max_deviation: self.max_deviation,
+            rotation: self.rotation,
+            translation: self.translation,
+            inverted: self.inverted,
+            permutation: self.permutation,
+            sources: self.sources,
+            lower_bound: self.lower_bound,
+            certified: self.certified,
+            cell: self.cell,
+            methods: self.methods.iter().map(|m| m.name()).collect(),
+        }
     }
 
     /// The alignment at row-major cell `i`; `None` past the end or when only distances were kept.

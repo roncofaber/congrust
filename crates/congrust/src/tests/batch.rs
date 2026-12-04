@@ -60,6 +60,31 @@ fn many_to_many_equals_single_calls() {
 }
 
 #[test]
+fn into_parts_moves_the_buffers_the_accessors_show() {
+    let m = method();
+    let refs = clusters(2, 1);
+    let tgts = clusters(3, 2);
+    let rs = StructureSet::new(&refs, N_ATOMS).unwrap();
+    let ts = StructureSet::new(&tgts, N_ATOMS).unwrap();
+    let res = many_to_many(&m, &rs, &ts, Output::Full, None).unwrap();
+    let (distance, rotation, permutation, methods): (Vec<f64>, Vec<_>, Vec<u32>, Vec<&str>) = (
+        res.distance().to_vec(),
+        res.rotation().to_vec(),
+        res.permutation().to_vec(),
+        res.methods().collect(),
+    );
+    let ptr = res.distance().as_ptr();
+    let parts = res.into_parts();
+    assert_eq!(parts.shape, (2, 3));
+    assert_eq!(parts.n_atoms, N_ATOMS);
+    assert_eq!(parts.distance, distance);
+    assert_eq!(parts.distance.as_ptr(), ptr);
+    assert_eq!(parts.rotation, rotation);
+    assert_eq!(parts.permutation, permutation);
+    assert_eq!(parts.methods, methods);
+}
+
+#[test]
 fn one_to_many_has_single_row() {
     let m = method();
     let refs = clusters(1, 3);

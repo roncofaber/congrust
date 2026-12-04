@@ -96,7 +96,7 @@ pub struct Structure<'a> {
     positions: &'a [Point],
     labels: Option<Labels>,
     weights: Option<&'a [f64]>,
-    cell: Option<Cell>,
+    cell: Option<Box<Cell>>,
 }
 
 impl<'a> Structure<'a> {
@@ -200,7 +200,7 @@ impl<'a> Structure<'a> {
     }
 
     pub fn with_cell(mut self, cell: Cell) -> Self {
-        self.cell = Some(cell);
+        self.cell = Some(Box::new(cell));
         self
     }
 
@@ -213,7 +213,7 @@ impl<'a> Structure<'a> {
     }
 
     pub fn cell(&self) -> Option<&Cell> {
-        self.cell.as_ref()
+        self.cell.as_deref()
     }
 
     pub fn len(&self) -> usize {
@@ -267,8 +267,8 @@ pub(crate) fn reject_weights(search: &str, structures: &[&Structure]) -> Result<
 pub(crate) fn search_cell<'s>(a: &'s Structure, b: &'s Structure) -> Result<Option<&'s Cell>> {
     use std::cmp::Ordering;
     Ok(match a.len().cmp(&b.len()) {
-        Ordering::Greater => a.cell.as_ref(),
-        Ordering::Less => b.cell.as_ref(),
+        Ordering::Greater => a.cell.as_deref(),
+        Ordering::Less => b.cell.as_deref(),
         Ordering::Equal => {
             if let (Some(ca), Some(cb)) = (&a.cell, &b.cell) {
                 if !cells_agree(ca, cb) {
@@ -282,7 +282,7 @@ pub(crate) fn search_cell<'s>(a: &'s Structure, b: &'s Structure) -> Result<Opti
                     "the structures have the same size, so the cell of b is used and a has the only cell; put the cell on b (or on both, agreeing)".into(),
                 ));
             }
-            b.cell.as_ref()
+            b.cell.as_deref()
         }
     })
 }
@@ -293,6 +293,13 @@ fn cells_agree(a: &Cell, b: &Cell) -> bool {
         .flatten()
         .zip(b.lattice().iter().flatten())
         .all(|(x, y)| (x - y).abs() <= CELL_ATOL + CELL_RTOL * x.abs().max(y.abs()))
+}
+
+/// The part of a [`Canonical`] a batch keeps per target, so that the reference's ids and cell are not repeated for every target.
+pub(crate) struct Laid<'a> {
+    pub target: Cow<'a, [Point]>,
+    pub target_order: Option<Vec<u32>>,
+    pub label_weights: Option<Vec<f64>>,
 }
 
 /// The target laid out in the reference's atom order, with the reference's label ids and the cell they share.
@@ -339,7 +346,7 @@ impl<'a> Canonical<'a> {
     pub fn new(reference: &Structure<'a>, target: &Structure<'a>) -> Result<Self> {
         let cell = match (&reference.cell, &target.cell) {
             (None, None) => None,
-            (Some(a), Some(b)) if cells_agree(a, b) => Some(a.clone()),
+            (Some(a), Some(b)) if cells_agree(a, b) => Some(Cell::clone(a)),
             (Some(_), Some(_)) => {
                 return Err(Error::InvalidParameter(
                     "the cells of the two structures disagree".into(),
@@ -489,6 +496,15 @@ impl<'a> Canonical<'a> {
         })
     }
 
+    /// What a batch keeps of each target once it is validated and laid out.
+    pub(crate) fn into_laid(self) -> Laid<'a> {
+        Laid {
+            target: self.target,
+            target_order: self.target_order,
+            label_weights: self.label_weights,
+        }
+    }
+
     /// The weight of each atom in the reference's order.
     pub fn atom_weights(&self) -> Option<Vec<f64>> {
         self.label_weights
@@ -540,6 +556,12 @@ mod tests {
 
     fn diagonal(x: f64) -> Cell {
         Cell::new([[x, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap()
+    }
+
+    #[test]
+    fn structures_stay_small_for_large_batches() {
+        assert!(std::mem::size_of::<Structure>() <= 128);
+        assert!(std::mem::size_of::<Laid>() <= 96);
     }
 
     #[test]

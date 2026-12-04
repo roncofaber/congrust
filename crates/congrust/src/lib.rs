@@ -13,7 +13,7 @@ mod tests;
 
 pub use aligner::Aligner;
 pub use alignment::{Alignment, Permutation, Source};
-pub use batch::{Alignments, BatchOptions};
+pub use batch::{Alignments, AlignmentsParts, BatchOptions};
 pub use blocks::cell::Cell;
 pub use common_match::{CommonMatch, Side};
 pub use error::{Error, Result};

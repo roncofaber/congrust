@@ -388,6 +388,8 @@ class Alignments(_Reducible):
             for f in fields(self)
         }
         values["cell"] = self.cell
+        if all(isinstance(k, (int, np.integer, slice)) and not isinstance(k, bool) for k in keys):
+            return _trusted(Alignments, **values)
         return Alignments(**values)
 
     def apply(self, targets):

@@ -7,7 +7,7 @@ use crate::alignment::Method;
 use crate::batch::{self, Alignments, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
-use crate::structure::{merge_label_weights, Canonical};
+use crate::structure::{merge_label_weights, Canonical, Laid};
 use crate::{Alignment, Error, Point, Result, Structure};
 
 /// Aligns one structure onto another; atoms pair only within equal labels.
@@ -281,11 +281,15 @@ fn lay_out<'a>(
     layout: &Structure<'a>,
     structures: &[Structure<'a>],
     wrap: impl Fn(usize, Error) -> Error + Sync,
-) -> Result<Vec<Canonical<'a>>> {
-    let laid: Vec<Result<Canonical<'a>>> = structures
+) -> Result<Vec<Laid<'a>>> {
+    let laid: Vec<Result<Laid<'a>>> = structures
         .par_iter()
         .enumerate()
-        .map(|(i, s)| Canonical::new(layout, s).map_err(|e| wrap(i, e)))
+        .map(|(i, s)| {
+            Canonical::new(layout, s)
+                .map(Canonical::into_laid)
+                .map_err(|e| wrap(i, e))
+        })
         .collect();
     laid.into_iter().collect()
 }
@@ -338,7 +342,7 @@ fn restore_permutations(
         );
 }
 
-fn orders_of<'a>(laid: &'a [Canonical]) -> Vec<Option<&'a [u32]>> {
+fn orders_of<'a>(laid: &'a [Laid]) -> Vec<Option<&'a [u32]>> {
     laid.iter().map(|c| c.target_order.as_deref()).collect()
 }
 
@@ -412,7 +416,7 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
 fn many_with<A: GroupAligner>(
     kernel: &A,
     reference: &[Point],
-    laid: &[Canonical],
+    laid: &[Laid],
     out: batch::Output,
 ) -> Result<Alignments> {
     let prepared_reference = kernel.prepare(reference)?;
@@ -430,8 +434,8 @@ fn many_with<A: GroupAligner>(
 
 fn pairs_with<A: GroupAligner>(
     kernel: &A,
-    rows: &[Canonical],
-    columns: Option<&[Canonical]>,
+    rows: &[Laid],
+    columns: Option<&[Laid]>,
     out: batch::Output,
 ) -> Result<Alignments> {
     let prepared_rows =

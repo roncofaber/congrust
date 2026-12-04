@@ -221,11 +221,13 @@ fn alignment_arrays<'py>(py: Python<'py>, a: &Alignment) -> PyResult<Arrays<'py>
     ))
 }
 
-fn batch_arrays<'py>(py: Python<'py>, r: &Alignments) -> BatchArrays<'py> {
+fn batch_arrays<'py>(py: Python<'py>, r: Alignments) -> BatchArrays<'py> {
+    let parts = r.into_parts();
     let mut table: Vec<&'static str> = Vec::new();
-    let codes: Vec<u8> = r
-        .methods()
-        .map(|name| {
+    let codes: Vec<u8> = parts
+        .methods
+        .iter()
+        .map(|&name| {
             let at = table
                 .iter()
                 .position(|&known| known == name)
@@ -236,31 +238,29 @@ fn batch_arrays<'py>(py: Python<'py>, r: &Alignments) -> BatchArrays<'py> {
             u8::try_from(at).unwrap_or(u8::MAX)
         })
         .collect();
-    let main = (
-        PyArray1::from_slice(py, r.distance()),
-        PyArray1::from_slice(py, r.rmsd()),
-        PyArray1::from_slice(py, r.max_deviation()),
-        PyArray1::from_iter(py, r.sources().iter().map(|s| s.code())),
-        PyArray1::from_slice(py, r.lower_bound()),
-        PyArray1::from_slice(py, r.certified()),
-        PyArray1::from_vec(py, codes),
-    );
-    let full = (!r.rotation().is_empty()).then(|| {
+    let full = (!parts.rotation.is_empty()).then(|| {
+        let ranks = parts.sources.iter().map(|s| {
+            s.rank()
+                .map_or(-1, |rank| i32::try_from(rank).unwrap_or(i32::MAX))
+        });
         (
-            PyArray1::from_slice(py, r.rotation().as_flattened().as_flattened()),
-            PyArray1::from_slice(py, r.translation().as_flattened()),
-            PyArray1::from_slice(py, r.inverted()),
-            PyArray1::from_slice(py, r.permutation()),
-            PyArray1::from_iter(
-                py,
-                r.sources().iter().map(|s| {
-                    s.rank()
-                        .map_or(-1, |rank| i32::try_from(rank).unwrap_or(i32::MAX))
-                }),
-            ),
+            PyArray1::from_vec(py, parts.rotation.into_flattened().into_flattened()),
+            PyArray1::from_vec(py, parts.translation.into_flattened()),
+            PyArray1::from_vec(py, parts.inverted),
+            PyArray1::from_vec(py, parts.permutation),
+            PyArray1::from_iter(py, ranks),
         )
     });
-    (main, full, table, lattice_of(r.cell()))
+    let main = (
+        PyArray1::from_vec(py, parts.distance),
+        PyArray1::from_vec(py, parts.rmsd),
+        PyArray1::from_vec(py, parts.max_deviation),
+        PyArray1::from_iter(py, parts.sources.iter().map(|s| s.code())),
+        PyArray1::from_vec(py, parts.lower_bound),
+        PyArray1::from_vec(py, parts.certified),
+        PyArray1::from_vec(py, codes),
+    );
+    (main, full, table, lattice_of(parts.cell.as_ref()))
 }
 
 fn run_align<'py, A: Aligner>(
@@ -296,7 +296,7 @@ fn run_align_many<'py, A: Aligner>(
     let result = py
         .detach(|| method.align_many(&reference, &targets, &opts))
         .map_err(core_error)?;
-    Ok(batch_arrays(py, &result))
+    Ok(batch_arrays(py, result))
 }
 
 fn run_pairwise<'py, A: Aligner>(
@@ -319,7 +319,7 @@ fn run_pairwise<'py, A: Aligner>(
     let result = py
         .detach(|| method.pairwise(&rows, columns.as_deref(), &opts))
         .map_err(core_error)?;
-    Ok(batch_arrays(py, &result))
+    Ok(batch_arrays(py, result))
 }
 
 #[pyfunction]

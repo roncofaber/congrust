@@ -311,3 +311,21 @@ def test_apply_accepts_generators_and_empty_batches(rng):
     assert empty.shape == (0, 5, 3)
     s = congrust.Structure(reference)
     assert congrust.IterativeAlign().pairwise([s, s], others=[]).apply([]) == [[], []]
+
+
+def test_basic_indexing_returns_read_only_views(rng):
+    reference = rng.normal(size=(6, 3))
+    targets = [reference + i for i in range(5)]
+    batch = congrust.IterativeAlign().align_many(reference, targets)
+    part = batch[1:4]
+    assert isinstance(part, congrust.Alignments)
+    for name in ("distance", "rotation", "permutation", "method"):
+        a, b = getattr(part, name), getattr(batch, name)
+        assert np.shares_memory(a, b)
+        assert not a.flags.writeable
+    pairs = congrust.IterativeAlign().pairwise(targets[:3], targets[:4])
+    row = pairs[1]
+    assert np.shares_memory(row.distance, pairs.distance)
+    picked = batch[[0, 2]]
+    assert not np.shares_memory(picked.distance, batch.distance)
+    np.testing.assert_array_equal(picked.distance, batch.distance[[0, 2]])
