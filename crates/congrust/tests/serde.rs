@@ -1,7 +1,10 @@
 #![cfg(feature = "serde")]
 
 use congrust::Cell;
-use congrust::{Aligner, Alignment, Alignments, BatchOptions, Point, SphericalAlign, Structure};
+use congrust::{
+    Aligner, Alignment, Alignments, BatchOptions, CommonSearch, MotifSearch, Point, SphericalAlign,
+    Structure,
+};
 
 fn cloud() -> Vec<Point> {
     (0..9)
@@ -50,6 +53,29 @@ fn results_round_trip_through_json() {
     assert!(batch.lower_bound().iter().all(|b| b.is_nan()));
     let back: Alignments = serde_json::from_str(&serde_json::to_string(&batch).unwrap()).unwrap();
     assert_eq!(back, batch);
+
+    let big = Cell::new([[40.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 40.0]]).unwrap();
+    let part = Structure::new(&reference[..5]);
+    for target in [
+        Structure::new(&target),
+        Structure::new(&target).with_cell(big),
+    ] {
+        let motif = MotifSearch::new().align(&part, &target).unwrap();
+        assert_eq!(motif.images().is_some(), target.cell().is_some());
+        let back: congrust::MotifMatch =
+            serde_json::from_str(&serde_json::to_string(&motif).unwrap()).unwrap();
+        assert_eq!(back, motif);
+
+        let common = CommonSearch::new(0.1)
+            .unwrap()
+            .align(&part, &target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(common.images().is_some(), target.cell().is_some());
+        let back: congrust::CommonMatch =
+            serde_json::from_str(&serde_json::to_string(&common).unwrap()).unwrap();
+        assert_eq!(back, common);
+    }
 
     let forged = serde_json::to_string(&a)
         .unwrap()
@@ -124,6 +150,7 @@ fn deserialisation_validates_what_the_types_can_check() {
     value["max_deviation"] = json!([null]);
     let back: Alignments = serde_json::from_value(value).unwrap();
     assert!(back.max_deviation()[0].is_nan());
+    assert!(serde_json::to_value(&back).unwrap()["max_deviation"][0].is_null());
 
     let identity = json!([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let alignment = |permutation: serde_json::Value| {
@@ -149,6 +176,17 @@ fn deserialisation_validates_what_the_types_can_check() {
     assert!(motif(json!([2, 0]), json!([1])).is_ok());
     assert!(motif(json!([999]), json!([])).is_err());
     assert!(motif(json!([0, 0]), json!([])).is_err());
+    let images = |images: serde_json::Value| {
+        serde_json::from_value::<MotifMatch>(json!({
+            "distance": 0.0, "rmsd": 0.0, "max_deviation": 0.0, "rotation": identity,
+            "inverted": false, "translation": [0.0, 0.0, 0.0],
+            "matched_centroid": [0.0, 0.0, 0.0], "permutation": [1, 0],
+            "unmatched": [], "images": images, "swapped": false, "periodic": "B",
+            "source": "Direct",
+        }))
+    };
+    assert!(images(json!([[0, 0, 0], [0, 0, 0]])).is_ok());
+    assert!(images(json!([[0, 0, 0]])).is_err());
 
     let common = |pairs_a: serde_json::Value, pairs_b: serde_json::Value| {
         serde_json::from_value::<CommonMatch>(json!({

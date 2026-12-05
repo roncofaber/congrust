@@ -560,7 +560,11 @@ mod tests {
         let groups = Groups::single(4);
         let a = PeriodicKernel::new(cell, groups).unwrap();
         let plain = a.clone().with_method(PeriodicMethod::BranchBound);
-        let sym = a.with_symmetries(true).with_invert(false);
+        let sym = a
+            .with_symmetries(true)
+            .with_invert(false)
+            .with_maps()
+            .unwrap();
         let reference = vec![
             [1.0, 1.0, 1.0],
             [3.0, 1.5, 2.0],
@@ -591,8 +595,10 @@ mod tests {
         let proper = a
             .clone()
             .with_method(PeriodicMethod::BranchBound)
-            .with_invert(false);
-        let mirrored = a.with_invert(true);
+            .with_invert(false)
+            .with_maps()
+            .unwrap();
+        let mirrored = a.with_invert(true).with_maps().unwrap();
         let reference = vec![
             [1.0, 1.0, 1.0],
             [3.0, 1.5, 2.0],

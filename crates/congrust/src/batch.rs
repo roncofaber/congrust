@@ -677,8 +677,8 @@ pub(crate) fn map_structures<T: Send, W>(
     slots
         .into_iter()
         .enumerate()
-        .filter_map(|(index, slot)| slot.map(|result| (index, result)))
-        .map(|(index, result)| {
+        .map(|(index, slot)| {
+            let result = slot.expect("slots up to the first failure are filled");
             result.map_err(|error| Error::Structure {
                 index,
                 error: Box::new(error),

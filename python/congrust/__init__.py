@@ -136,21 +136,26 @@ def _listed(items, name):
         raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array") from None
 
 
-def _cell_flags(items, name) -> list[bool]:
-    """Whether each structure carries a cell; an invalid item raises `Error` naming its index."""
+def _cell_flags(items, name):
+    """The items with each converted structure kept, and whether each carries a cell; an invalid item raises `Error` naming its index."""
     if isinstance(items, np.ndarray):
-        return [False] * (len(items) if items.ndim else 0)
+        return items, [False] * (len(items) if items.ndim else 0)
     flags = []
+    converted = []
     for i, x in enumerate(items):
         label = f"{name}[{i}]"
         if isinstance(x, Structure):
             flags.append(x.cell is not None)
+            converted.append(x)
         elif isinstance(x, np.ndarray) and x.dtype == np.float64:
             _finite_points(x, label)
             flags.append(False)
+            converted.append(x)
         else:
-            flags.append(as_structure(x, label).cell is not None)
-    return flags
+            s = as_structure(x, label)
+            flags.append(s.cell is not None)
+            converted.append(s)
+    return converted, flags
 
 
 def _alignment(raw) -> Alignment:
@@ -1067,7 +1072,8 @@ def align_many(
     """`method.align_many` with the default method of `align`."""
     reference = as_structure(reference, "reference")
     targets = _listed(targets, "targets")
-    flags = [reference.cell is not None, *_cell_flags(targets, "targets")]
+    targets, target_flags = _cell_flags(targets, "targets")
+    flags = [reference.cell is not None, *target_flags]
     return _resolve(method, flags).align_many(reference, targets, threads, distances_only)
 
 
@@ -1080,9 +1086,10 @@ def pairwise(
     structures = _listed(structures, "structures")
     if others is not None:
         others = _listed(others, "others")
-    flags = _cell_flags(structures, "structures")
+    structures, flags = _cell_flags(structures, "structures")
     if others is not None:
-        flags += _cell_flags(others, "others")
+        others, other_flags = _cell_flags(others, "others")
+        flags += other_flags
     return _resolve(method, flags).pairwise(structures, others, threads, distances_only)
 
 

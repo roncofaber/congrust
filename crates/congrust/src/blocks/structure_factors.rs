@@ -145,11 +145,11 @@ impl Layout {
         Some((idx[0] * self.dims[1] + idx[1]) * self.dims[2] + idx[2])
     }
 
-    /// For each matrix, the source mode of every mode under `Factors::rotated` (`u32::MAX` where it falls outside the layout), empty for the identity; `None` when the maps cannot be allocated.
+    /// For each matrix, the source mode of every mode under `Factors::rotated` (`u32::MAX` where it falls outside the layout), empty for the identity; allocation failure is `Error::OutOfMemory`.
     pub fn index_maps<'m>(
         &self,
         ms: impl IntoIterator<Item = &'m IntMatrix>,
-    ) -> Option<Vec<Vec<u32>>> {
+    ) -> Result<Vec<Vec<u32>>> {
         let mut maps = Vec::new();
         for m in ms {
             let mut map = Vec::new();
@@ -157,7 +157,9 @@ impl Layout {
                 maps.push(map);
                 continue;
             }
-            map.try_reserve_exact(self.modes.len()).ok()?;
+            let bytes = self.modes.len() * std::mem::size_of::<u32>();
+            map.try_reserve_exact(self.modes.len())
+                .map_err(|_| Error::OutOfMemory { bytes })?;
             map.extend(self.modes.iter().map(|mode| {
                 let n = mode.n;
                 let mn = [0, 1, 2].map(|i| (0..3).map(|j| m[i][j] * n[j]).sum::<i32>());
@@ -165,7 +167,7 @@ impl Layout {
             }));
             maps.push(map);
         }
-        Some(maps)
+        Ok(maps)
     }
 
     fn compatible(&self, other: &Layout) -> bool {
@@ -235,7 +237,7 @@ impl Factors {
             }
             let (low, high) = acc.split_at_mut(centre + 1);
             for (dst, src) in high.iter_mut().zip(low[..centre].iter().rev()) {
-                *dst = src.conj();
+                *dst = Complex64::new(src.re, 0.0 - src.im);
             }
             s.push(acc);
         }
@@ -250,37 +252,9 @@ impl Factors {
     /// orthorhombic cells.
     #[cfg(test)]
     pub fn rotated(&self, m: &IntMatrix) -> Factors {
-        let mut out = self.clone();
-        self.rotated_into(m, &mut out);
-        out
-    }
-
-    /// Copies the factors into `out`, reusing its buffers.
-    pub fn copy_into(&self, out: &mut Factors) {
-        out.layout = Arc::clone(&self.layout);
-        out.s.clone_from(&self.s);
-    }
-
-    /// Like `rotated_into` with a map from `Layout::index_maps`.
-    pub fn mapped_into(&self, map: &[u32], out: &mut Factors) {
-        let zero = Complex64::new(0.0, 0.0);
-        out.layout = Arc::clone(&self.layout);
-        out.s.resize_with(self.s.len(), Vec::new);
-        for (src, dst) in self.s.iter().zip(out.s.iter_mut()) {
-            dst.clear();
-            dst.extend(
-                map.iter()
-                    .map(|&k| src.get(k as usize).copied().unwrap_or(zero)),
-            );
-        }
-    }
-
-    /// Like `rotated`, writing into `out` so its buffers are reused.
-    pub fn rotated_into(&self, m: &IntMatrix, out: &mut Factors) {
         let layout = &self.layout;
         let zero = Complex64::new(0.0, 0.0);
-        out.layout = Arc::clone(layout);
-        out.s.resize_with(self.s.len(), Vec::new);
+        let mut out = self.clone();
         for (src, dst) in self.s.iter().zip(out.s.iter_mut()) {
             dst.clear();
             dst.extend(layout.modes.iter().map(|mode| {
@@ -292,6 +266,27 @@ impl Factors {
                     .filter(|&k| k != NO_MODE)
                     .map_or(zero, |k| src[k as usize])
             }));
+        }
+        out
+    }
+
+    /// Copies the factors into `out`, reusing its buffers.
+    pub fn copy_into(&self, out: &mut Factors) {
+        out.layout = Arc::clone(&self.layout);
+        out.s.clone_from(&self.s);
+    }
+
+    /// Writes into `out` the factors that `rotated` gives for the matrix of a map from `Layout::index_maps`, reusing its buffers.
+    pub fn mapped_into(&self, map: &[u32], out: &mut Factors) {
+        let zero = Complex64::new(0.0, 0.0);
+        out.layout = Arc::clone(&self.layout);
+        out.s.resize_with(self.s.len(), Vec::new);
+        for (src, dst) in self.s.iter().zip(out.s.iter_mut()) {
+            dst.clear();
+            dst.extend(
+                map.iter()
+                    .map(|&k| src.get(k as usize).copied().unwrap_or(zero)),
+            );
         }
     }
 }
@@ -649,6 +644,47 @@ mod tests {
             let rotated = fb.rotated(&op.m);
             for (x, y) in direct.s.iter().flatten().zip(rotated.s.iter().flatten()) {
                 assert!((x - y).norm() < 1e-9, "{x} vs {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn mirrored_modes_equal_the_direct_sum_bit_for_bit() {
+        let l = [6.0, 7.0, 8.0];
+        let cell = ortho(l);
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let mut points = random_points(&mut rng, 6, l);
+        points.extend([
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 4.0],
+            [6.0, 7.0, 8.0],
+            [0.0, 3.5, 0.0],
+        ]);
+        points.push([0.0, 0.0, 0.0]);
+        let groups = Groups::new(vec![(0..5).collect(), (5..10).collect(), vec![10]], 11).unwrap();
+        let layout = Layout::new(&cell, 0.8).unwrap();
+        let factors = Factors::new(&layout, &points, &groups).unwrap();
+        for (group, acc) in groups.iter().zip(&factors.s) {
+            for (mode, got) in layout.modes.iter().zip(acc) {
+                let mut want = Complex64::new(0.0, 0.0);
+                for &j in group {
+                    let p = points[j as usize];
+                    let mut term = Complex64::new(1.0, 0.0);
+                    for a in 0..3 {
+                        let f: f64 = (0..3).map(|c| p[c] * layout.inverse[c][a]).sum();
+                        let f = f - f.floor();
+                        let phase = (f64::from(mode.n[a]) * f).fract();
+                        let (sin, cos) = (-2.0 * PI * phase).sin_cos();
+                        term *= Complex64::new(cos, sin);
+                    }
+                    want += term;
+                }
+                assert_eq!(
+                    (got.re.to_bits(), got.im.to_bits()),
+                    (want.re.to_bits(), want.im.to_bits()),
+                    "mode {:?}: {got} vs {want}",
+                    mode.n
+                );
             }
         }
     }

@@ -108,14 +108,20 @@ impl Recompose for PeriodicKernel {
             Some(s) => Layout::new(cell, s)?,
             None => Layout::for_default_scale(cell, default_scale(cell, n_atoms))?,
         };
+        if self.invert && !self.symmetries {
+            return Err(Error::InvalidParameter(
+                "invert needs symmetries: mirror images are lattice operations".into(),
+            ));
+        }
         let mut kernel = PeriodicKernel {
             cell: cell.clone(),
             groups,
             layout,
+            maps: Vec::new(),
             ..self.clone()
         };
         kernel.rebuild_ops();
-        Ok(kernel)
+        kernel.with_maps()
     }
 }
 
@@ -132,7 +138,7 @@ pub enum PeriodicMethod {
 
 /// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within labels, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 ///
-/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. With symmetries, the aligner keeps an index map of 4 bytes per mode (about 144 bytes per atom at the default scale) for each lattice operation other than the identity, and falls back to slower lookups when these cannot be allocated. Allocation failures are reported as [`Error::OutOfMemory`].
+/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. With symmetries, the aligner keeps an index map of 4 bytes per mode (about 144 bytes per atom at the default scale) for each lattice operation other than the identity, and builds them when a structure is prepared. Allocation failures are reported as [`Error::OutOfMemory`].
 ///
 /// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]
@@ -150,7 +156,7 @@ pub(crate) struct PeriodicKernel {
     max_cubes: usize,
     strict: bool,
     ops: Vec<LatticeOp>,
-    /// Index maps of `ops` on `layout`, empty when they could not be allocated.
+    /// Index maps of `ops` on `layout`; empty on a template, built by `recompose`.
     maps: Vec<Vec<u32>>,
     layout: Arc<Layout>,
 }
@@ -214,11 +220,13 @@ impl PeriodicKernel {
         if !self.symmetries {
             ops.truncate(1);
         }
-        self.maps = self
-            .layout
-            .index_maps(ops.iter().map(|op| &op.m))
-            .unwrap_or_default();
+        self.maps = Vec::new();
         self.ops = ops;
+    }
+
+    pub(crate) fn with_maps(mut self) -> Result<Self> {
+        self.maps = self.layout.index_maps(self.ops.iter().map(|op| &op.m))?;
+        Ok(self)
     }
 
     pub fn with_method(mut self, method: PeriodicMethod) -> Self {
@@ -232,7 +240,7 @@ impl PeriodicKernel {
         self
     }
 
-    /// Whether the symmetry operations include inversions; only used with symmetries.
+    /// Whether the symmetry operations include inversions; aligning without symmetries then fails with `Error::InvalidParameter`.
     pub fn with_invert(mut self, invert: bool) -> Self {
         self.invert = invert;
         self.rebuild_ops();
@@ -533,10 +541,8 @@ impl PeriodicKernel {
             let rotated = ws.rotated.get_or_insert_with(|| target.factors.clone());
             if op.m == IDENTITY {
                 target.factors.copy_into(rotated);
-            } else if let Some(map) = self.maps.get(o) {
-                target.factors.mapped_into(map, rotated);
             } else {
-                target.factors.rotated_into(&op.m, rotated);
+                target.factors.mapped_into(&self.maps[o], rotated);
             }
             overlap_grid(
                 &reference.factors,
@@ -1042,13 +1048,18 @@ mod tests {
                     .with_invert(true);
                 let found_off = off.align(&reference, &target).unwrap();
                 assert!(found_off.distance > 1.0, "{}", found_off.distance);
-                let on = off.clone().with_symmetries(true);
+                let on = off.clone().with_symmetries(true).with_maps().unwrap();
                 let found = on.align(&reference, &target).unwrap();
                 assert!(found.distance < 1e-9, "{}", found.distance);
                 assert_eq!(found.rotation, op.rotation);
                 assert_eq!(found.inverted, improper);
                 assert_eq!(found.permutation, Permutation(perm));
-                let no_mirror = on.with_invert(false).align(&reference, &target).unwrap();
+                let no_mirror = on
+                    .with_invert(false)
+                    .with_maps()
+                    .unwrap()
+                    .align(&reference, &target)
+                    .unwrap();
                 assert_eq!(no_mirror.distance < 1e-9, !improper);
             }
         }
@@ -1092,7 +1103,9 @@ mod tests {
         let method = PeriodicKernel::new(cell, groups)
             .unwrap()
             .with_invert(true)
-            .with_symmetries(symmetric);
+            .with_symmetries(symmetric)
+            .with_maps()
+            .unwrap();
         (method, all)
     }
 
@@ -1382,6 +1395,21 @@ mod tests {
             .with_max_cubes(120)
             .unwrap();
         check_all_pairs(&method, &method, &all);
+    }
+
+    #[test]
+    fn invert_without_symmetries_is_an_error_at_align_time() {
+        use crate::{Aligner, Structure};
+        let cell = ortho([9.0, 9.0, 9.0]);
+        let points = [[1.0, 1.0, 1.0], [3.0, 1.5, 2.0], [5.0, 4.0, 1.0]];
+        let s = Structure::new(&points).with_cell(cell);
+        let inverting = PeriodicAlign::new().with_invert(true);
+        let error = inverting.align(&s, &s).unwrap_err();
+        assert!(
+            matches!(&error, Error::InvalidParameter(m) if m.contains("symmetries")),
+            "{error}"
+        );
+        assert!(inverting.with_symmetries(true).align(&s, &s).is_ok());
     }
 
     #[test]

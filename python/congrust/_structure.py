@@ -126,6 +126,8 @@ def _same(a, b):
         if (a.dtype.kind == "U") != (b.dtype.kind == "U"):
             return False
         return bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc" and b.dtype.kind in "fc"))
+    if isinstance(a, float) and isinstance(b, float) and a != a and b != b:
+        return True
     return bool(a == b)
 
 

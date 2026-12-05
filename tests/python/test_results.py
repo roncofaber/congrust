@@ -375,6 +375,8 @@ def test_values_compare_by_value_and_do_not_hash(rng):
     alignment, _, _ = make(rng)
     assert alignment == pickle.loads(pickle.dumps(alignment))
     assert alignment != dataclasses.replace(alignment, source_rank=3)
+    unbounded = dataclasses.replace(alignment, max_deviation=float("nan"))
+    assert unbounded == pickle.loads(pickle.dumps(unbounded))
     batch = congrust.IterativeAlign().pairwise(rng.normal(size=(3, 5, 3)))
     assert np.isnan(batch.lower_bound).any()
     assert batch == pickle.loads(pickle.dumps(batch))

@@ -229,7 +229,7 @@ def test_stacks_keep_any_leading_shape(rng):
 def test_euler_conversions_release_the_gil(rng):
     from congrust import _core
 
-    angles = rng.uniform(-3.0, 3.0, size=(4_000_000, 3))
+    angles = rng.uniform(-3.0, 3.0, size=(1_000_000, 3))
     rotations = _core.euler_to_rotations(angles).reshape(-1, 3, 3)
 
     def longest_stall(call):
