@@ -245,6 +245,8 @@ def test_kabsch_rejects_labels_that_disagree(rng):
         congrust.kabsch(labelled, swapped)
     with pytest.raises(congrust.Error, match="labels"):
         congrust.kabsch(labelled, congrust.Structure(points, [0, 1, 0, 1]))
+    with pytest.raises(congrust.Error, match="shape"):
+        congrust.kabsch(labelled, congrust.Structure(points[:3], ["A", "B", "A"]))
     assert congrust.kabsch(labelled, congrust.Structure(points, ["A", "B", "A", "B"])).distance < 1e-9
     assert congrust.kabsch(labelled, points).distance < 1e-9
 
@@ -253,6 +255,13 @@ def test_aligners_have_a_repr():
     assert repr(congrust.IterativeAlign(max_iter=7)) == "IterativeAlign(invert=False, max_iter=7)"
     assert repr(congrust.PeriodicAlign(symmetries=True, invert=True)).startswith(
         "PeriodicAlign(method='fourier', scale=None, symmetries=True, invert=True"
+    )
+    assert repr(congrust.MotifSearch(k_ref=3)) == (
+        "MotifSearch(invert=False, k_ref=3, cutoff_factor=1.2, n_frames=8, n_per_centre=8, "
+        "max_iter=50, strict=False)"
+    )
+    assert repr(congrust.CommonSearch(0.5)).startswith(
+        "CommonSearch(tolerance=0.5, method='frames', invert=False"
     )
     best = congrust.BestOf([congrust.IterativeAlign(), congrust.FrameAlign(strict=True)])
     assert repr(best) == (

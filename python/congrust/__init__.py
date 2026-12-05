@@ -199,15 +199,20 @@ class Aligner(Protocol):
     ) -> Alignments: ...
 
 
-class _Aligner:
-    """The three verbs shared by the alignment methods."""
+class _Settings:
+    """A `repr` that lists the settings named in `_settings`."""
 
-    _core: Any
     _settings: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         values = ", ".join(f"{name}={getattr(self, name)!r}" for name in self._settings)
         return f"{type(self).__name__}({values})"
+
+
+class _Aligner(_Settings):
+    """The three verbs shared by the alignment methods."""
+
+    _core: Any
 
     def align(self, reference: StructureLike, target: StructureLike) -> Alignment:
         """Align `target` onto `reference`; each is a `Structure`, an (n, 3) array or an `ase.Atoms`.
@@ -501,7 +506,7 @@ class PeriodicAlign(_Aligner):
     all `pbc` true); only orthorhombic cells are supported (a triclinic `Structure` raises
     `Error`) and both structures are wrapped into it. The alignment is a translation, with
     `symmetries=True` also one of the lattice symmetry operations (48 for a cubic cell, 16 for a
-    tetragonal one, 8 for an orthorhombic one, mirror images only when `invert`), and a
+    tetragonal one, 8 for an orthorhombic one, mirror images only when `invert`, which needs `symmetries=True`), and a
     permutation within equal labels. It minimises the minimum-image distance, and the result satisfies
     ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. The result carries its cell and
@@ -549,7 +554,10 @@ class PeriodicAlign(_Aligner):
             _count(max_cubes, "max_cubes", 1), _flag(strict, "strict"),
         )
 
-    _settings = ("method", "scale", "symmetries", "invert", "n_peaks", "max_iter", "abs_tol", "rel_tol", "max_cubes", "strict")
+    _settings = (
+        "method", "scale", "symmetries", "invert", "n_peaks", "max_iter", "abs_tol", "rel_tol",
+        "max_cubes", "strict",
+    )
 
     def __reduce__(self):
         return (PeriodicAlign, (
@@ -603,8 +611,8 @@ class BestOf(_Aligner):
 
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`,
     `FrameAlign`, `BranchBoundAlign` or `PeriodicAlign` objects. Periodic members
-    must all share one cell and cannot be mixed with the others; results are then periodic and
-    their `apply` uses that cell. Exact ties go to the earlier method. `source` is that of the
+    cannot be mixed with the others, and the cell comes from the structures aligned, which must all
+    carry one; results are then periodic and their `apply` wraps into it. Exact ties go to the earlier method. `source` is that of the
     winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
     (the largest among such members) whichever member wins, and is `certified` when that
     bound is within the tolerance of any bounding member at the winning distance. A
@@ -689,16 +697,17 @@ def kabsch(reference: StructureLike, target: StructureLike, inverted: bool = Fal
             raise Error(
                 f"kabsch fits atoms in matching order without weights or a cell; the {name} carries {extra}"
             )
+    if reference.positions.shape != target.positions.shape:
+        raise Error(
+            f"reference has shape {reference.positions.shape} but target has shape "
+            f"{target.positions.shape}"
+        )
     if reference.labels is not None and target.labels is not None and (
         reference.labels.dtype.kind != target.labels.dtype.kind
         or (reference.labels != target.labels).any()
     ):
         raise Error("kabsch pairs atoms by position, but the labels of reference and target differ")
     reference, target = reference.positions, target.positions
-    if reference.shape != target.shape:
-        raise Error(
-            f"reference has shape {reference.shape} but target has shape {target.shape}"
-        )
     return _alignment(_core.kabsch_fit(
         np.ascontiguousarray(reference), np.ascontiguousarray(target), _flag(inverted, "inverted")
     ))
@@ -734,7 +743,7 @@ def _real(value, name):
         raise Error(f"{name} must be a number, got {value!r}") from None
 
 
-class MotifSearch:
+class MotifSearch(_Settings):
     """Finds a smaller structure (the motif) inside a larger one, a cluster or a periodic box.
 
     The smaller of the two structures is the motif, whichever is passed first. Atoms are paired
@@ -772,6 +781,8 @@ class MotifSearch:
             _count(n_frames, "n_frames", 1), _count(n_per_centre, "n_per_centre", 1),
             _count(max_iter, "max_iter", 1), _flag(strict, "strict"),
         )
+
+    _settings = ("invert", "k_ref", "cutoff_factor", "n_frames", "n_per_centre", "max_iter", "strict")
 
     def __reduce__(self):
         return (MotifSearch, (
@@ -870,7 +881,7 @@ def _common_match(raw) -> CommonMatch | None:
     )
 
 
-class CommonSearch:
+class CommonSearch(_Settings):
     """Finds the largest set of same-label atom pairs of two structures that one rigid motion
     brings within `tolerance` (required, in the unit of the coordinates).
 
@@ -933,6 +944,11 @@ class CommonSearch:
             _count(max_nodes, "max_nodes", 1), _count(max_expansions, "max_expansions", 1),
             _flag(strict, "strict"), _work(max_work),
         )
+
+    _settings = (
+        "tolerance", "method", "invert", "k_ref", "n_frames", "max_pairs", "min_matched",
+        "max_iter", "max_nodes", "max_expansions", "strict", "max_work",
+    )
 
     def __reduce__(self):
         return (CommonSearch, (
