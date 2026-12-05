@@ -235,3 +235,27 @@ def test_boolean_options_reject_non_bool(value):
     with pytest.raises(congrust.Error, match="distances_only"):
         congrust.IterativeAlign().align_many(np.eye(3), [np.eye(3)], distances_only=value)
     assert congrust.IterativeAlign(invert=np.True_).invert is True
+
+
+def test_kabsch_rejects_labels_that_disagree(rng):
+    points = random_cluster(rng, 4)
+    labelled = congrust.Structure(points, ["A", "B", "A", "B"])
+    swapped = congrust.Structure(points, ["B", "A", "A", "B"])
+    with pytest.raises(congrust.Error, match="labels"):
+        congrust.kabsch(labelled, swapped)
+    with pytest.raises(congrust.Error, match="labels"):
+        congrust.kabsch(labelled, congrust.Structure(points, [0, 1, 0, 1]))
+    assert congrust.kabsch(labelled, congrust.Structure(points, ["A", "B", "A", "B"])).distance < 1e-9
+    assert congrust.kabsch(labelled, points).distance < 1e-9
+
+
+def test_aligners_have_a_repr():
+    assert repr(congrust.IterativeAlign(max_iter=7)) == "IterativeAlign(invert=False, max_iter=7)"
+    assert repr(congrust.PeriodicAlign(symmetries=True, invert=True)).startswith(
+        "PeriodicAlign(method='fourier', scale=None, symmetries=True, invert=True"
+    )
+    best = congrust.BestOf([congrust.IterativeAlign(), congrust.FrameAlign(strict=True)])
+    assert repr(best) == (
+        "BestOf([IterativeAlign(invert=False, max_iter=50), FrameAlign(invert=False, k_ref=4, "
+        "cutoff_factor=1.2, n_frames=8, max_iter=50, strict=True)])"
+    )

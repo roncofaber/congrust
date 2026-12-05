@@ -106,10 +106,8 @@ def test_periodic_common_part_across_boundary(rng):
     assert result.n_matched == 5 and result.rmsd < 1e-8
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
     assert result.periodic == "b"
-    sign = -1.0 if result.inverted else 1.0
-    unwrapped = b[result.pairs_b] + result.images @ CELL
-    moved = sign * unwrapped @ result.rotation.T + result.translation
-    np.testing.assert_allclose(moved, a[result.pairs_a], atol=1e-8)
+    matched_a, matched_b = result.matched_positions(S(a, SYMBOLS, CELL), S(b, SYMBOLS, CELL))
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-8)
     with pytest.raises(congrust.Error, match="periodic"):
         result.apply(b)
     with pytest.raises(congrust.Error, match="cell"):
@@ -123,9 +121,8 @@ def test_triclinic_common_part_across_boundary(rng):
     assert not np.allclose(b, placed)
     result = congrust.CommonSearch(TOL).align(S(COMMON, SYMBOLS), S(b, SYMBOLS, tri))
     assert result.n_matched == 5 and result.rmsd < 1e-9 and result.periodic == "b"
-    sign = -1.0 if result.inverted else 1.0
-    moved = sign * (b[result.pairs_b] + result.images @ tri) @ result.rotation.T + result.translation
-    np.testing.assert_allclose(moved, COMMON[result.pairs_a], atol=1e-9)
+    matched_a, matched_b = result.matched_positions(S(COMMON, SYMBOLS), S(b, SYMBOLS, tri))
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-9)
 
 
 def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
@@ -137,11 +134,9 @@ def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
     result = congrust.CommonSearch(TOL).align(S(big, big_symbols, CELL), S(cluster, SYMBOLS, CELL))
     assert result.n_matched == 5 and result.periodic == "a"
     assert result.images.shape == (5, 3) and np.abs(result.images).max() > 0
-    sign = -1.0 if result.inverted else 1.0
-    unwrapped = big[result.pairs_a] + result.images @ CELL
-    moved = sign * cluster[result.pairs_b] @ result.rotation.T
-    np.testing.assert_allclose(moved + result.translation, unwrapped, atol=1e-8)
-    np.testing.assert_allclose(result.apply(cluster)[result.pairs_b], unwrapped, atol=1e-8)
+    matched_a, matched_b = result.matched_positions(S(big, big_symbols, CELL), S(cluster, SYMBOLS))
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-8)
+    np.testing.assert_allclose(result.apply(cluster)[result.pairs_b], matched_a, atol=1e-8)
     assert congrust.CommonSearch(TOL).align(S(cluster, SYMBOLS), S(cluster, SYMBOLS)).periodic is None
 
 
@@ -263,3 +258,51 @@ def test_work_limit_flags_result_or_raises_in_strict(rng):
 
 def test_clique_source_is_listed():
     assert congrust.SOURCES[7] == "clique"
+
+
+def test_weights_are_rejected(rng):
+    a, b, sa, sb, _ = pair(rng)
+    weighted = congrust.Structure(a, sa, weights=np.ones(len(a)))
+    with pytest.raises(congrust.Error, match="weights"):
+        congrust.CommonSearch(TOL).align(weighted, S(b, sb))
+
+
+def test_matched_positions_agree_with_the_pairs(rng):
+    a, b, sa, sb, _ = pair(rng, inverted=True)
+    result = congrust.CommonSearch(TOL, invert=True).align(S(a, sa), S(b, sb))
+    matched_a, matched_b = result.matched_positions(S(a, sa), S(b, sb))
+    np.testing.assert_allclose(matched_a, a[result.pairs_a])
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-8)
+    with pytest.raises(congrust.Error, match="atoms"):
+        result.matched_positions(S(a[:3], sa[:3]), S(b, sb))
+
+
+def test_matched_positions_unwrap_the_periodic_side(rng):
+    centre = np.array([0.2, 0.1, 12.8])
+    b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    result = congrust.CommonSearch(TOL).align(S(COMMON, SYMBOLS), S(b, SYMBOLS, CELL))
+    assert result.periodic == "b" and result.images.any()
+    matched_a, matched_b = result.matched_positions(S(COMMON, SYMBOLS), S(b, SYMBOLS, CELL))
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-8)
+    with pytest.raises(congrust.Error, match="cell"):
+        result.matched_positions(S(COMMON, SYMBOLS), S(b, SYMBOLS))
+    big = np.vstack([b, [[6.0, 6.0, 6.0]]])
+    flipped = congrust.CommonSearch(TOL).align(S(big, [*SYMBOLS, "X"], CELL), S(COMMON, SYMBOLS))
+    assert flipped.periodic == "a"
+    matched_a, matched_b = flipped.matched_positions(S(big, [*SYMBOLS, "X"], CELL), S(COMMON, SYMBOLS))
+    np.testing.assert_allclose(matched_b, matched_a, atol=1e-8)
+
+
+def test_atoms_inputs_match_structures(rng):
+    ase = pytest.importorskip("ase")
+    elements = ["H", "O", "O", "N", "H"]
+    centre = np.array([0.2, 0.1, 12.8])
+    b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    search = congrust.CommonSearch(TOL)
+    expected = search.align(S(COMMON, elements), S(b, elements, CELL))
+    cluster = ase.Atoms(elements, positions=COMMON)
+    box = ase.Atoms(elements, positions=b, cell=np.diag(CELL), pbc=True)
+    for found in (search.align(cluster, box), search.align_many(cluster, [box])[0]):
+        assert found.n_matched == 5 and found.periodic == "b"
+        assert found.distance == expected.distance
+        np.testing.assert_array_equal(found.pairs_b, expected.pairs_b)

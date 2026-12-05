@@ -273,3 +273,20 @@ def test_collinear_motif_rotation_stays_orthogonal(rng):
             np.linalg.norm(moved[3] - moved[4]), np.linalg.norm(off_axis[0] - off_axis[1]),
             atol=1e-10,
         )
+
+
+def test_atoms_inputs_match_structures(rng):
+    ase = pytest.importorskip("ase")
+    elements = ["H", "O", "O", "N", "H"]
+    placed = (MOTIF @ random_rotation(rng).T + np.array([0.3, 12.3, 0.2])) % np.diag(CELL)
+    box = np.concatenate([placed, [[6.0, 6.0, 6.5], [5.0, 3.0, 9.0]]])
+    names = [*elements, "H", "O"]
+    search = congrust.MotifSearch()
+    expected = search.align(S(MOTIF, elements), S(box, names, CELL))
+    motif_atoms = ase.Atoms(elements, positions=MOTIF)
+    box_atoms = ase.Atoms(names, positions=box, cell=np.diag(CELL), pbc=True)
+    for found in (
+        search.align(motif_atoms, box_atoms), search.align_many(motif_atoms, [box_atoms])[0],
+    ):
+        assert found.periodic == "b" and found.distance == expected.distance
+        np.testing.assert_array_equal(found.permutation, expected.permutation)

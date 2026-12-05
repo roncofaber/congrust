@@ -271,3 +271,36 @@ def test_forked_child_can_run_batches_after_parent_used_the_pool(rng):
     os.kill(pid, 9)
     os.waitpid(pid, 0)
     pytest.fail("forked child hung")
+
+
+def test_bad_batch_inputs_name_the_cause(rng):
+    points = random_cluster(rng, N)
+    periodic = congrust.Structure(points, cell=[20.0, 20.0, 20.0])
+    for call, match in (
+        (lambda: congrust.align_many(points, 5), "targets"),
+        (lambda: congrust.pairwise(5), "structures"),
+        (lambda: congrust.pairwise([points], 5), "others"),
+        (lambda: congrust.align_many(periodic, [periodic, None]), r"targets\[1\]"),
+        (lambda: congrust.pairwise([periodic, np.zeros((2, 2))]), r"structures\[1\]"),
+    ):
+        with pytest.raises(congrust.Error, match=match):
+            call()
+
+
+def test_weights_reach_batch_calls(rng):
+    labels = [0] * 4 + [1] * 4
+    heavy = np.array([1.0] * 4 + [9.0] * 4)
+    reference = random_cluster(rng, 8)
+    targets = [random_cluster(rng, 8) for _ in range(3)]
+
+    def build(points, weights):
+        return congrust.Structure(points, labels, weights=weights)
+
+    aligner = congrust.IterativeAlign()
+    plain = aligner.align_many(build(reference, None), [build(t, None) for t in targets])
+    weighted = aligner.align_many(build(reference, heavy), [build(t, heavy) for t in targets])
+    single = [aligner.align(build(reference, heavy), build(t, heavy)).distance for t in targets]
+    np.testing.assert_allclose(weighted.distance, single)
+    assert not np.allclose(weighted.distance, plain.distance)
+    pair = aligner.pairwise([build(reference, heavy)], [build(t, heavy) for t in targets])
+    np.testing.assert_allclose(pair.distance[0], single)

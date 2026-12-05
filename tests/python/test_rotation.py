@@ -1,3 +1,7 @@
+import os
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -202,3 +206,56 @@ def test_rotation_errors_are_congrust_errors(rng):
         rot.from_euler_zyz(1j, 0.0, 0.0)
     with pytest.raises(congrust.Error):
         rot.wigner_d(-1, R)
+
+
+def test_stacks_keep_any_leading_shape(rng):
+    stack = np.stack([random_rotation(rng) for _ in range(6)]).reshape(2, 3, 3, 3)
+    for basis in ("real", "complex"):
+        blocks = rot.wigner_d(2, stack, basis=basis)
+        assert blocks.shape == (2, 3, 5, 5)
+        np.testing.assert_allclose(blocks[1, 2], rot.wigner_d(2, stack[1, 2], basis=basis))
+    angles = rot.to_euler_zyz(stack)
+    assert angles.shape == (2, 3, 3)
+    np.testing.assert_allclose(
+        rot.from_euler_zyz(angles[..., 0], angles[..., 1], angles[..., 2]), stack, atol=1e-12
+    )
+    assert rot.wigner_d(1, np.zeros((0, 3, 3))).shape == (0, 3, 3)
+    with pytest.raises(congrust.Error, match="shape"):
+        rot.wigner_d(1, np.eye(3)[0])
+
+
+@pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two cores")
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="timing is unreliable on shared CI runners")
+def test_euler_conversions_release_the_gil(rng):
+    from congrust import _core
+
+    angles = rng.uniform(-3.0, 3.0, size=(4_000_000, 3))
+    rotations = _core.euler_to_rotations(angles).reshape(-1, 3, 3)
+
+    def longest_stall(call):
+        ticks = []
+        stop = threading.Event()
+
+        def tick():
+            while not stop.is_set():
+                time.sleep(0.001)
+                ticks.append(time.perf_counter())
+
+        ticker = threading.Thread(target=tick)
+        ticker.start()
+        while not ticks:
+            time.sleep(0.001)
+        start = time.perf_counter()
+        call()
+        end = time.perf_counter()
+        stop.set()
+        ticker.join()
+        inside = [start] + [t for t in ticks if start < t < end] + [end]
+        return end - start, max(np.diff(inside))
+
+    for call in (
+        lambda: _core.euler_to_rotations(angles),
+        lambda: _core.rotations_to_euler(rotations),
+    ):
+        duration, stall = longest_stall(call)
+        assert stall < duration / 3

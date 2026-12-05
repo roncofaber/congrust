@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import MISSING, dataclass, fields
+from typing import Any
 
 import numpy as np
 
 from ._errors import Error
 from ._structure import (
     Structure,
+    StructureLike,
     _flag,
     _is_atoms,
     _lattice_array,
@@ -129,6 +132,21 @@ def _is_positive_diagonal(cell):
     return not (cell - np.diag(np.diagonal(cell))).any() and (np.diagonal(cell) > 0).all()
 
 
+def _atom_count(x, name):
+    return len(x) if _is_atoms(x) else len(as_structure(x, name).positions)
+
+
+def _check_split(taken, rest, taken_name, rest_name):
+    together = np.sort(np.concatenate([taken, rest]).astype(np.int64))
+    if not (together == np.arange(together.size)).all():
+        raise Error(f"{taken_name} and {rest_name} must together list every atom index exactly once")
+
+
+def _check_images(images, count, name):
+    if images is not None and (images.ndim != 2 or len(images) != count):
+        raise Error(f"images must have shape ({count}, 3), one row per {name}, got {images.shape}")
+
+
 def _check_permutation(permutation):
     if not (np.sort(permutation) == np.arange(permutation.size)).all():
         raise Error("permutation is not a permutation of 0..n-1")
@@ -215,7 +233,7 @@ class Alignment(_Reducible):
     def periodic(self) -> bool:
         return self.cell is not None
 
-    def apply(self, x):
+    def apply(self, x: StructureLike) -> Any:
         """Moves `x` (an (n, 3) array, a `Structure` or an `ase.Atoms`) onto the reference.
 
         The result is of the kind given: an array, a `Structure` with positions, labels and
@@ -269,7 +287,7 @@ class Alignment(_Reducible):
             self.method, self.cell,
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Alignment(distance={self.distance:.6g}, inverted={self.inverted}, method={self.method!r})"
 
 
@@ -404,14 +422,14 @@ class Alignments(_Reducible):
         """Number of pairs whose winning start was a fallback."""
         return int(np.count_nonzero(self.source == FALLBACK))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self.shape[0]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         for i in range(len(self)):
             yield self[i]
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: Any) -> Any:
         keys = index if isinstance(index, tuple) else (index,)
         if any(k is Ellipsis or k is None for k in keys):
             raise Error("only integer, slice and array indices are supported")
@@ -447,7 +465,7 @@ class Alignments(_Reducible):
             return _trusted(Alignments, **values)
         return Alignments(**values)
 
-    def apply(self, targets):
+    def apply(self, targets: Any) -> Any:
         """Moves each target with its alignment, as `Alignment.apply`.
 
         `targets` is an (m, n, 3) array (gives an array of shape `shape + (n, 3)`) or a sequence of
@@ -455,7 +473,7 @@ class Alignments(_Reducible):
         `Atoms`). For a `(A, B)` result `targets` has `B` entries and entry `b` is moved by every
         alignment of column `b`.
         """
-        if self.rotation is None:
+        if self.rotation is None or self.permutation is None:
             raise Error("apply needs a full result, not distances_only")
         n_targets = self.shape[-1]
         n_atoms = self.permutation.shape[-1]
@@ -496,7 +514,7 @@ class Alignments(_Reducible):
             return [self[b].apply(t) for b, t in enumerate(targets)]
         return [[self[a, b].apply(t) for b, t in enumerate(targets)] for a in range(self.shape[0])]
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Alignments(shape={self.shape})"
 
 
@@ -553,20 +571,20 @@ class MotifMatch(_Reducible):
             source=_source(self.source),
             source_rank=int(self.source_rank),
         )
+        _check_split(self.permutation, self.unmatched, "permutation", "unmatched")
+        _check_images(self.images, len(self.permutation), "motif atom")
 
-    def apply(self, x):
+    def apply(self, x: StructureLike) -> Any:
         """Moves every atom of the larger structure; not defined for periodic matches."""
         if self.images is not None:
             raise Error("apply is not defined for a periodic match, use matched_positions")
-        return _apply_one(
-            lambda p: self._move(p), x, np.arange(len(as_structure(x, "target").positions)),
-        )
+        return _apply_one(self._move, x, np.arange(_atom_count(x, "target")))
 
     def _move(self, points):
         sign = -1.0 if self.inverted else 1.0
         return sign * (points @ self.rotation.T) + self.translation
 
-    def matched_positions(self, structure) -> np.ndarray:
+    def matched_positions(self, structure: StructureLike) -> np.ndarray:
         """The aligned matched atoms in motif order, unwrapped by `images` when periodic.
 
         A periodic match needs a `structure` that carries its cell.
@@ -584,7 +602,7 @@ class MotifMatch(_Reducible):
             picked = picked + self.images @ structure.cell
         return self._move(picked)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"MotifMatch(n_matched={len(self.permutation)}, rmsd={self.rmsd:.6g}, "
                 f"inverted={self.inverted}, source={self.source!r})")
 
@@ -646,6 +664,9 @@ class CommonMatch(_Reducible):
         )
         if len(self.pairs_a) != len(self.pairs_b):
             raise Error("pairs_a and pairs_b must have the same length")
+        _check_split(self.pairs_a, self.unmatched_a, "pairs_a", "unmatched_a")
+        _check_split(self.pairs_b, self.unmatched_b, "pairs_b", "unmatched_b")
+        _check_images(self.images, len(self.pairs_a), "matched pair")
 
     @property
     def n_matched(self) -> int:
@@ -655,16 +676,40 @@ class CommonMatch(_Reducible):
     def certified(self) -> bool:
         return self.upper_bound is not None and self.upper_bound == len(self.pairs_a)
 
-    def apply(self, b):
+    def apply(self, b: StructureLike) -> Any:
         """Moves every atom of B; not defined when B is the periodic structure."""
         if self.periodic == "b":
-            raise Error("apply is not defined when b is the periodic structure, unwrap its atoms with images")
-        sign = -1.0 if self.inverted else 1.0
-        return _apply_one(
-            lambda p: sign * (p @ self.rotation.T) + self.translation, b,
-            np.arange(len(as_structure(b, "b").positions)),
-        )
+            raise Error("apply is not defined when b is the periodic structure, use matched_positions")
+        return _apply_one(self._move, b, np.arange(_atom_count(b, "b")))
 
-    def __repr__(self):
+    def _move(self, points):
+        sign = -1.0 if self.inverted else 1.0
+        return sign * (points @ self.rotation.T) + self.translation
+
+    def matched_positions(self, a: StructureLike, b: StructureLike) -> tuple[np.ndarray, np.ndarray]:
+        """The matched atoms in pair order as `(a_matched, b_aligned)`: the atoms of A and the atoms of B moved onto A.
+
+        The periodic side is unwrapped by `images` and needs its structure to carry the cell.
+        """
+        a, b = as_structure(a, "a"), as_structure(b, "b")
+        for name, structure, pairs in (("a", a, self.pairs_a), ("b", b, self.pairs_b)):
+            if len(pairs) and pairs.max() >= len(structure):
+                raise Error(
+                    f"{name} has {len(structure)} atoms but the match uses index {pairs.max()}"
+                )
+        matched_a, matched_b = a.positions[self.pairs_a], b.positions[self.pairs_b]
+        if self.images is not None and self.periodic is not None:
+            side = a if self.periodic == "a" else b
+            if side.cell is None:
+                raise Error(
+                    f"a periodic match needs {self.periodic} with a cell to unwrap its atoms"
+                )
+            if self.periodic == "a":
+                matched_a = matched_a + self.images @ side.cell
+            else:
+                matched_b = matched_b + self.images @ side.cell
+        return matched_a, self._move(matched_b)
+
+    def __repr__(self) -> str:
         return (f"CommonMatch(n_matched={self.n_matched}, rmsd={self.rmsd:.6g}, "
                 f"inverted={self.inverted}, source={self.source!r})")

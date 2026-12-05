@@ -1,18 +1,22 @@
 use congrust::Error;
 use pyo3::exceptions::{PyMemoryError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::PyType;
+
+static ERROR_CLASS: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
 pub(crate) fn value_error(e: impl ToString) -> PyErr {
     let message = e.to_string();
     Python::attach(|py| {
-        py.import("congrust._errors")
-            .and_then(|module| module.getattr("Error"))
-            .and_then(|class| class.cast_into::<PyType>().map_err(PyErr::from))
-            .map_or_else(
-                |_| PyValueError::new_err(message.clone()),
-                |class| PyErr::from_type(class, message.clone()),
-            )
+        let class = ERROR_CLASS.get_or_try_init(py, || -> PyResult<Py<PyType>> {
+            let class = py.import("congrust._errors")?.getattr("Error")?;
+            Ok(class.cast_into::<PyType>().map_err(PyErr::from)?.unbind())
+        });
+        match class {
+            Ok(class) => PyErr::from_type(class.bind(py).clone(), message),
+            Err(_) => PyValueError::new_err(message),
+        }
     })
 }
 

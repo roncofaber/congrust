@@ -361,3 +361,90 @@ def test_alignments_reject_contradictory_method_arguments(extra):
             source=np.zeros(1, np.uint8), lower_bound=np.zeros(1), certified=np.zeros(1, bool),
             **extra,
         )
+
+
+def test_values_compare_by_value_and_do_not_hash(rng):
+    positions = rng.normal(size=(3, 3))
+    s = congrust.Structure(positions, ["a", "b", "a"], weights=[1.0, 2.0, 1.0], cell=[4.0, 4.0, 4.0])
+    assert s == pickle.loads(pickle.dumps(s))
+    assert s != congrust.Structure(positions + 1e-12, ["a", "b", "a"], weights=[1.0, 2.0, 1.0], cell=[4.0, 4.0, 4.0])
+    assert congrust.Structure(positions) != congrust.Structure(positions, ["a", "b", "a"])
+    assert congrust.Structure(positions) != "structure"
+    with pytest.raises(TypeError):
+        hash(s)
+    alignment, _, _ = make(rng)
+    assert alignment == pickle.loads(pickle.dumps(alignment))
+    assert alignment != dataclasses.replace(alignment, source_rank=3)
+    batch = congrust.IterativeAlign().pairwise(rng.normal(size=(3, 5, 3)))
+    assert np.isnan(batch.lower_bound).any()
+    assert batch == pickle.loads(pickle.dumps(batch))
+    assert batch != batch[:2]
+    motif = congrust.MotifMatch(
+        0.0, 0.0, 0.0, np.eye(3), np.zeros(3), np.zeros(3), False, [1, 0], [2], None, False
+    )
+    assert motif == pickle.loads(pickle.dumps(motif))
+    assert motif != dataclasses.replace(motif, inverted=True)
+    common = congrust.CommonMatch(
+        0.0, 0.0, 0.0, np.eye(3), np.zeros(3), np.zeros(3), False, [0], [1], [], [0], None, None, 0.1
+    )
+    assert common == pickle.loads(pickle.dumps(common))
+    assert common != dataclasses.replace(common, tolerance=0.2)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"permutation": [1, 1]},
+        {"permutation": [2, 0]},
+        {"unmatched": [0, 3]},
+        {"images": np.zeros((3, 3), int)},
+    ],
+)
+def test_motif_match_rejects_inconsistent_indices(changes):
+    fields = dict(
+        distance=0.0, rmsd=0.0, max_deviation=0.0, rotation=np.eye(3), translation=np.zeros(3),
+        matched_centroid=np.zeros(3), inverted=False, permutation=[1, 0], unmatched=[2],
+        images=None, swapped=False,
+    )
+    congrust.MotifMatch(**fields)
+    with pytest.raises(congrust.Error):
+        congrust.MotifMatch(**{**fields, **changes})
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"pairs_b": [1, 1]},
+        {"unmatched_a": [1]},
+        {"unmatched_b": [3]},
+        {"images": np.zeros((3, 3), int), "periodic": "a"},
+    ],
+)
+def test_common_match_rejects_inconsistent_indices(changes):
+    fields = dict(
+        distance=0.0, rmsd=0.0, max_deviation=0.0, rotation=np.eye(3), translation=np.zeros(3),
+        matched_centroid=np.zeros(3), inverted=False, pairs_a=[0, 1], pairs_b=[1, 0],
+        unmatched_a=[2], unmatched_b=[], images=None, periodic=None, tolerance=0.1,
+    )
+    congrust.CommonMatch(**fields)
+    with pytest.raises(congrust.Error):
+        congrust.CommonMatch(**{**fields, **changes})
+
+
+def test_match_apply_accepts_partially_periodic_atoms():
+    ase = pytest.importorskip("ase")
+    atoms = ase.Atoms(
+        "H3", positions=[[0, 0, 0], [1, 0, 0], [0, 2, 0]], cell=[3.0, 3.0, 3.0],
+        pbc=[True, False, True],
+    )
+    shift = [5.0, 0.0, 0.0]
+    motif = congrust.MotifMatch(
+        0.0, 0.0, 0.0, np.eye(3), shift, np.zeros(3), False, [0, 1], [2], None, False
+    )
+    common = congrust.CommonMatch(
+        0.0, 0.0, 0.0, np.eye(3), shift, np.zeros(3), False, [0, 1], [0, 1], [2], [2], None, None, 0.1
+    )
+    for match in (motif, common):
+        moved = match.apply(atoms)
+        np.testing.assert_allclose(moved.positions, atoms.positions + shift)
+        assert moved.pbc.tolist() == [True, False, True]

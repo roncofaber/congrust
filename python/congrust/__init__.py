@@ -6,9 +6,10 @@ import functools
 import operator
 import sys
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from . import _core
 from ._errors import Error
@@ -20,9 +21,17 @@ from ._results import (
     MotifMatch,
     _frozen,
 )
-from ._structure import Structure, _flag, _is_atoms, _real_array, as_structure
+from ._structure import (
+    Structure,
+    StructureLike,
+    _flag,
+    _is_atoms,
+    _real_array,
+    as_structure,
+)
 
 __all__ = [
+    "Aligner",
     "Alignment",
     "Alignments",
     "BestOf",
@@ -38,6 +47,7 @@ __all__ = [
     "SOURCES",
     "SphericalAlign",
     "Structure",
+    "StructureLike",
     "align",
     "align_many",
     "kabsch",
@@ -115,10 +125,32 @@ def _atoms_of(rows):
     return rows.shape[1] if isinstance(rows, np.ndarray) else len(rows[0][0])
 
 
-def _has_cell(x) -> bool:
-    if isinstance(x, Structure):
-        return x.cell is not None
-    return _is_atoms(x) and bool(np.asarray(x.get_pbc()).all())
+def _listed(items, name):
+    if isinstance(items, np.ndarray):
+        return items
+    if isinstance(items, (str, bytes)):
+        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array")
+    try:
+        return list(items)
+    except TypeError:
+        raise Error(f"{name} must be a sequence of structures or an (m, n, 3) array") from None
+
+
+def _cell_flags(items, name) -> list[bool]:
+    """Whether each structure carries a cell; an invalid item raises `Error` naming its index."""
+    if isinstance(items, np.ndarray):
+        return [False] * (len(items) if items.ndim else 0)
+    flags = []
+    for i, x in enumerate(items):
+        label = f"{name}[{i}]"
+        if isinstance(x, Structure):
+            flags.append(x.cell is not None)
+        elif isinstance(x, np.ndarray) and x.dtype == np.float64:
+            _finite_points(x, label)
+            flags.append(False)
+        else:
+            flags.append(as_structure(x, label).cell is not None)
+    return flags
 
 
 def _alignment(raw) -> Alignment:
@@ -151,12 +183,33 @@ def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
     )
 
 
+class Aligner(Protocol):
+    """What `BestOf`, `align` and the batch functions need of an alignment method."""
+
+    def align(self, reference: StructureLike, target: StructureLike) -> Alignment: ...
+
+    def align_many(
+        self, reference: StructureLike, targets: Any, threads: int | None = None,
+        distances_only: bool = False,
+    ) -> Alignments: ...
+
+    def pairwise(
+        self, structures: Any, others: Any = None, threads: int | None = None,
+        distances_only: bool = False,
+    ) -> Alignments: ...
+
+
 class _Aligner:
     """The three verbs shared by the alignment methods."""
 
     _core: Any
+    _settings: tuple[str, ...] = ()
 
-    def align(self, reference, target) -> Alignment:
+    def __repr__(self) -> str:
+        values = ", ".join(f"{name}={getattr(self, name)!r}" for name in self._settings)
+        return f"{type(self).__name__}({values})"
+
+    def align(self, reference: StructureLike, target: StructureLike) -> Alignment:
         """Align `target` onto `reference`; each is a `Structure`, an (n, 3) array or an `ase.Atoms`.
 
         Atoms pair only within equal labels. Arrays are read without holding the GIL, so they
@@ -166,7 +219,10 @@ class _Aligner:
             self._core.align(_pack(reference, "reference"), _pack(target, "target"))
         )
 
-    def align_many(self, reference, targets, threads=None, distances_only=False) -> Alignments:
+    def align_many(
+        self, reference: StructureLike, targets: Sequence[StructureLike] | NDArray[np.float64],
+        threads: int | None = None, distances_only: bool = False,
+    ) -> Alignments:
         """Align every structure of `targets` onto `reference`, giving results of shape `(len(targets),)`.
 
         `targets` is a sequence of structure inputs or an (m, n, 3) array. Structures of the same
@@ -185,7 +241,11 @@ class _Aligner:
         shape = (len(raw[0][0]),)
         return _alignments(raw, shape, len(packed[0]), distances_only)
 
-    def pairwise(self, structures, others=None, threads=None, distances_only=False) -> Alignments:
+    def pairwise(
+        self, structures: Sequence[StructureLike] | NDArray[np.float64],
+        others: Sequence[StructureLike] | NDArray[np.float64] | None = None,
+        threads: int | None = None, distances_only: bool = False,
+    ) -> Alignments:
         """Align structures against each other.
 
         Without `others` the result has shape `(n, n)`, cell `(i, j)` aligning structure `j` onto
@@ -217,11 +277,18 @@ class IterativeAlign(_Aligner):
     def __init__(self, invert: bool = False, max_iter: int = 50):
         self._core = _core.Iterative(_flag(invert, "invert"), _count(max_iter, "max_iter", 1))
 
+    _settings = ("invert", "max_iter")
+
     def __reduce__(self):
         return (IterativeAlign, (self.invert, self.max_iter))
 
-    invert = property(lambda self: self._core.invert)
-    max_iter = property(lambda self: self._core.max_iter)
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
 
 
 class SphericalAlign(_Aligner):
@@ -249,19 +316,41 @@ class SphericalAlign(_Aligner):
             _count(max_iter, "max_iter", 1), _flag(strict, "strict"),
         )
 
+    _settings = ("scale", "lmax", "invert", "n_peaks", "n_refine_peaks", "max_iter", "strict")
+
     def __reduce__(self):
         return (SphericalAlign, (
             self.scale, self.lmax, self.invert, self.n_peaks, self.n_refine_peaks,
             self.max_iter, self.strict,
         ))
 
-    scale = property(lambda self: self._core.scale)
-    lmax = property(lambda self: self._core.lmax)
-    invert = property(lambda self: self._core.invert)
-    n_peaks = property(lambda self: self._core.n_peaks)
-    n_refine_peaks = property(lambda self: self._core.n_refine_peaks)
-    max_iter = property(lambda self: self._core.max_iter)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def scale(self) -> float:
+        return self._core.scale
+
+    @property
+    def lmax(self) -> int:
+        return self._core.lmax
+
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def n_peaks(self) -> int:
+        return self._core.n_peaks
+
+    @property
+    def n_refine_peaks(self) -> int:
+        return self._core.n_refine_peaks
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
 
 
 class FrameAlign(_Aligner):
@@ -304,18 +393,37 @@ class FrameAlign(_Aligner):
             _flag(strict, "strict"),
         )
 
+    _settings = ("invert", "k_ref", "cutoff_factor", "n_frames", "max_iter", "strict")
+
     def __reduce__(self):
         return (FrameAlign, (
             self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.max_iter,
             self.strict,
         ))
 
-    invert = property(lambda self: self._core.invert)
-    k_ref = property(lambda self: self._core.k_ref)
-    cutoff_factor = property(lambda self: self._core.cutoff_factor)
-    n_frames = property(lambda self: self._core.n_frames)
-    max_iter = property(lambda self: self._core.max_iter)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def k_ref(self) -> int:
+        return self._core.k_ref
+
+    @property
+    def cutoff_factor(self) -> float:
+        return self._core.cutoff_factor
+
+    @property
+    def n_frames(self) -> int:
+        return self._core.n_frames
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
 
 
 class BranchBoundAlign(_Aligner):
@@ -349,19 +457,41 @@ class BranchBoundAlign(_Aligner):
             _flag(strict, "strict"),
         )
 
+    _settings = ("invert", "abs_tol", "rel_tol", "max_cubes", "seed", "max_iter", "strict")
+
     def __reduce__(self):
         return (BranchBoundAlign, (
             self.invert, self.abs_tol, self.rel_tol, self.max_cubes, self.seed,
             self.max_iter, self.strict,
         ))
 
-    invert = property(lambda self: self._core.invert)
-    abs_tol = property(lambda self: self._core.abs_tol)
-    rel_tol = property(lambda self: self._core.rel_tol)
-    max_cubes = property(lambda self: self._core.max_cubes)
-    seed = property(lambda self: self._core.seed)
-    max_iter = property(lambda self: self._core.max_iter)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def abs_tol(self) -> float:
+        return self._core.abs_tol
+
+    @property
+    def rel_tol(self) -> float:
+        return self._core.rel_tol
+
+    @property
+    def max_cubes(self) -> int:
+        return self._core.max_cubes
+
+    @property
+    def seed(self) -> str:
+        return self._core.seed
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
 
 
 class PeriodicAlign(_Aligner):
@@ -409,12 +539,17 @@ class PeriodicAlign(_Aligner):
                  max_cubes: int = 200_000, strict: bool = False):
         if not isinstance(method, str):
             raise Error(f"method must be a string, got {method!r}")
+        symmetries, invert = _flag(symmetries, "symmetries"), _flag(invert, "invert")
+        if invert and not symmetries:
+            raise Error("invert needs symmetries=True: mirror images are lattice operations")
         self._core = _core.Periodic(
-            method, None if scale is None else _real(scale, "scale"), _flag(symmetries, "symmetries"),
-            _flag(invert, "invert"), _count(n_peaks, "n_peaks", 1), _count(max_iter, "max_iter", 1),
+            method, None if scale is None else _real(scale, "scale"), symmetries,
+            invert, _count(n_peaks, "n_peaks", 1), _count(max_iter, "max_iter", 1),
             _real(abs_tol, "abs_tol"), _real(rel_tol, "rel_tol"),
             _count(max_cubes, "max_cubes", 1), _flag(strict, "strict"),
         )
+
+    _settings = ("method", "scale", "symmetries", "invert", "n_peaks", "max_iter", "abs_tol", "rel_tol", "max_cubes", "strict")
 
     def __reduce__(self):
         return (PeriodicAlign, (
@@ -422,16 +557,45 @@ class PeriodicAlign(_Aligner):
             self.max_iter, self.abs_tol, self.rel_tol, self.max_cubes, self.strict,
         ))
 
-    method = property(lambda self: self._core.method_name)
-    scale = property(lambda self: self._core.scale)
-    symmetries = property(lambda self: self._core.symmetries)
-    invert = property(lambda self: self._core.invert)
-    n_peaks = property(lambda self: self._core.n_peaks)
-    max_iter = property(lambda self: self._core.max_iter)
-    abs_tol = property(lambda self: self._core.abs_tol)
-    rel_tol = property(lambda self: self._core.rel_tol)
-    max_cubes = property(lambda self: self._core.max_cubes)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def method(self) -> str:
+        return self._core.method_name
+
+    @property
+    def scale(self) -> float | None:
+        return self._core.scale
+
+    @property
+    def symmetries(self) -> bool:
+        return self._core.symmetries
+
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def n_peaks(self) -> int:
+        return self._core.n_peaks
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def abs_tol(self) -> float:
+        return self._core.abs_tol
+
+    @property
+    def rel_tol(self) -> float:
+        return self._core.rel_tol
+
+    @property
+    def max_cubes(self) -> int:
+        return self._core.max_cubes
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
 
 
 class BestOf(_Aligner):
@@ -446,9 +610,9 @@ class BestOf(_Aligner):
     bound is within the tolerance of any bounding member at the winning distance. A
     `BranchBoundAlign` with `invert=False` does not search mirror images, so its bound is
     ignored (no bound, not certified) when any member of the `BestOf` has `invert=True`. The same
-    holds for lattice operations: a `PeriodicAlign` bound is ignored when its member does not search
-    mirror images (`invert=False` or `symmetries=False`) while another member does, or when it
-    does not search lattice symmetry operations (`symmetries=False`) while another member does.
+    holds for `PeriodicAlign`, whose mirror images need `symmetries=True`: its bound is ignored when it
+    does not search mirror images (`invert=False`) while another member does, or when it does not
+    search lattice symmetry operations (`symmetries=False`) while another member does.
     Members are read when the object is built; the result's `method` names the winning member.
     """
 
@@ -479,7 +643,12 @@ class BestOf(_Aligner):
     def __reduce__(self):
         return (BestOf, (list(self._methods),))
 
-    methods = property(lambda self: self._methods)
+    def __repr__(self) -> str:
+        return f"BestOf([{', '.join(map(repr, self._methods))}])"
+
+    @property
+    def methods(self) -> tuple[IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign | PeriodicAlign, ...]:
+        return self._methods
 
 
 def _count(value, name, minimum):
@@ -506,10 +675,11 @@ def _work(value):
     return _count(value, "max_work", 1)
 
 
-def kabsch(reference, target, inverted: bool = False) -> Alignment:
+def kabsch(reference: StructureLike, target: StructureLike, inverted: bool = False) -> Alignment:
     """Best rotation for atoms already in matching order.
 
-    With ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise),
+    Labels are otherwise unused: atoms pair by position, and labels present on both inputs must agree
+    position by position. With ``inverted=True`` the fit is always made with inversion (a proper rotation otherwise),
     and the two orientations are never compared.
     """
     reference, target = as_structure(reference, "reference"), as_structure(target, "target")
@@ -519,6 +689,11 @@ def kabsch(reference, target, inverted: bool = False) -> Alignment:
             raise Error(
                 f"kabsch fits atoms in matching order without weights or a cell; the {name} carries {extra}"
             )
+    if reference.labels is not None and target.labels is not None and (
+        reference.labels.dtype.kind != target.labels.dtype.kind
+        or (reference.labels != target.labels).any()
+    ):
+        raise Error("kabsch pairs atoms by position, but the labels of reference and target differ")
     reference, target = reference.positions, target.positions
     if reference.shape != target.shape:
         raise Error(
@@ -529,7 +704,7 @@ def kabsch(reference, target, inverted: bool = False) -> Alignment:
     ))
 
 
-def linear_assignment(cost):
+def linear_assignment(cost: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     """Minimum-cost assignment, returning ``(rows, cols)`` like scipy's ``linear_sum_assignment``."""
     cost = np.ascontiguousarray(_real_array(cost, "cost", copy=False))
     if cost.ndim != 2:
@@ -604,22 +779,43 @@ class MotifSearch:
             self.max_iter, self.strict,
         ))
 
-    invert = property(lambda self: self._core.invert)
-    k_ref = property(lambda self: self._core.k_ref)
-    cutoff_factor = property(lambda self: self._core.cutoff_factor)
-    n_frames = property(lambda self: self._core.n_frames)
-    n_per_centre = property(lambda self: self._core.n_per_centre)
-    max_iter = property(lambda self: self._core.max_iter)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
 
-    def align(self, motif, structure) -> MotifMatch:
+    @property
+    def k_ref(self) -> int:
+        return self._core.k_ref
+
+    @property
+    def cutoff_factor(self) -> float:
+        return self._core.cutoff_factor
+
+    @property
+    def n_frames(self) -> int:
+        return self._core.n_frames
+
+    @property
+    def n_per_centre(self) -> int:
+        return self._core.n_per_centre
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
+
+    def align(self, motif: StructureLike, structure: StructureLike) -> MotifMatch:
         """The best match of the smaller of `motif` and `structure` inside the larger."""
         return _motif_match(
             self._core.align(_pack(motif, "motif"), _pack(structure, "structure"))
         )
 
-    def find_all(self, motif, structure, max_rmsd=None, top_k=None,
-                 max_overlap=0.5) -> list[MotifMatch]:
+    def find_all(self, motif: StructureLike, structure: StructureLike,
+                 max_rmsd: float | None = None, top_k: int | None = None,
+                 max_overlap: float = 0.5) -> list[MotifMatch]:
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
         Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
@@ -635,7 +831,10 @@ class MotifSearch:
         )
         return [_motif_match(r) for r in raw]
 
-    def align_many(self, motif, structures, threads=None) -> list[MotifMatch]:
+    def align_many(
+        self, motif: StructureLike, structures: Sequence[StructureLike] | NDArray[np.float64],
+        threads: int | None = None,
+    ) -> list[MotifMatch]:
         """`align` of one motif against each structure of a sequence of any sizes.
 
         Each structure carries its own labels and cell; the cell of a structure smaller than the
@@ -718,7 +917,7 @@ class CommonSearch:
     another thread while a call runs.
     """
 
-    def __init__(self, tolerance, method: str = "frames", invert: bool = False, k_ref: int = 4,
+    def __init__(self, tolerance: float, method: str = "frames", invert: bool = False, k_ref: int = 4,
                  n_frames: int = 16, max_pairs: int = 64, min_matched: int = 3,
                  max_iter: int = 50, max_nodes: int = 4000, max_expansions: int = 1_000_000,
                  strict: bool = False, max_work: int | float | None = None):
@@ -742,24 +941,62 @@ class CommonSearch:
             self.strict, self.max_work,
         ))
 
-    tolerance = property(lambda self: self._core.tolerance)
-    method = property(lambda self: self._core.method_name)
-    invert = property(lambda self: self._core.invert)
-    k_ref = property(lambda self: self._core.k_ref)
-    n_frames = property(lambda self: self._core.n_frames)
-    max_pairs = property(lambda self: self._core.max_pairs)
-    min_matched = property(lambda self: self._core.min_matched)
-    max_iter = property(lambda self: self._core.max_iter)
-    max_nodes = property(lambda self: self._core.max_nodes)
-    max_expansions = property(lambda self: self._core.max_expansions)
-    max_work = property(lambda self: self._core.max_work)
-    strict = property(lambda self: self._core.strict)
+    @property
+    def tolerance(self) -> float:
+        return self._core.tolerance
 
-    def align(self, a, b) -> CommonMatch | None:
+    @property
+    def method(self) -> str:
+        return self._core.method_name
+
+    @property
+    def invert(self) -> bool:
+        return self._core.invert
+
+    @property
+    def k_ref(self) -> int:
+        return self._core.k_ref
+
+    @property
+    def n_frames(self) -> int:
+        return self._core.n_frames
+
+    @property
+    def max_pairs(self) -> int:
+        return self._core.max_pairs
+
+    @property
+    def min_matched(self) -> int:
+        return self._core.min_matched
+
+    @property
+    def max_iter(self) -> int:
+        return self._core.max_iter
+
+    @property
+    def max_nodes(self) -> int:
+        return self._core.max_nodes
+
+    @property
+    def max_expansions(self) -> int:
+        return self._core.max_expansions
+
+    @property
+    def max_work(self) -> int | None:
+        return self._core.max_work
+
+    @property
+    def strict(self) -> bool:
+        return self._core.strict
+
+    def align(self, a: StructureLike, b: StructureLike) -> CommonMatch | None:
         """The largest common part of `a` and `b`, or `None` below `min_matched` pairs."""
         return _common_match(self._core.align(_pack(a, "a"), _pack(b, "b")))
 
-    def align_many(self, a, structures, threads=None) -> list[CommonMatch | None]:
+    def align_many(
+        self, a: StructureLike, structures: Sequence[StructureLike] | NDArray[np.float64],
+        threads: int | None = None,
+    ) -> list[CommonMatch | None]:
         """`align` of `a` against each structure of a sequence of any sizes.
 
         Each structure carries its own labels and cell, a cell going with the larger structure
@@ -791,7 +1028,7 @@ def _default_aligner(periodic):
     return PeriodicAlign() if periodic else BestOf([SphericalAlign(), FrameAlign()])
 
 
-def align(reference, target, method=None) -> Alignment:
+def align(reference: StructureLike, target: StructureLike, method: Aligner | None = None) -> Alignment:
     """Align `target` onto `reference` with `method`, by default `BestOf([SphericalAlign(), FrameAlign()])`.
 
     Structures that carry a cell (a `Structure` with `cell`, or an `ase.Atoms` with all `pbc` true)
@@ -807,31 +1044,29 @@ def align(reference, target, method=None) -> Alignment:
     )
 
 
-def align_many(reference, targets, method=None, threads=None, distances_only=False) -> Alignments:
+def align_many(
+    reference: StructureLike, targets: Sequence[StructureLike] | NDArray[np.float64],
+    method: Aligner | None = None, threads: int | None = None, distances_only: bool = False,
+) -> Alignments:
     """`method.align_many` with the default method of `align`."""
     reference = as_structure(reference, "reference")
-    if not isinstance(targets, np.ndarray):
-        targets = list(targets)
-    flags = [reference.cell is not None]
-    if not isinstance(targets, np.ndarray):
-        flags += [_has_cell(t) for t in targets]
-    else:
-        flags += [False] * len(targets)
+    targets = _listed(targets, "targets")
+    flags = [reference.cell is not None, *_cell_flags(targets, "targets")]
     return _resolve(method, flags).align_many(reference, targets, threads, distances_only)
 
 
-def pairwise(structures, others=None, method=None, threads=None,
-             distances_only=False) -> Alignments:
+def pairwise(
+    structures: Sequence[StructureLike] | NDArray[np.float64],
+    others: Sequence[StructureLike] | NDArray[np.float64] | None = None,
+    method: Aligner | None = None, threads: int | None = None, distances_only: bool = False,
+) -> Alignments:
     """`method.pairwise` with the default method of `align`."""
-    if not isinstance(structures, np.ndarray):
-        structures = list(structures)
-    if others is not None and not isinstance(others, np.ndarray):
-        others = list(others)
-    flags = [
-        False if isinstance(group, np.ndarray) else _has_cell(x)
-        for group in (structures, () if others is None else others)
-        for x in group
-    ]
+    structures = _listed(structures, "structures")
+    if others is not None:
+        others = _listed(others, "others")
+    flags = _cell_flags(structures, "structures")
+    if others is not None:
+        flags += _cell_flags(others, "others")
     return _resolve(method, flags).pairwise(structures, others, threads, distances_only)
 
 

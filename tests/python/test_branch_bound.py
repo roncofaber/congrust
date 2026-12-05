@@ -146,3 +146,9 @@ def test_best_of_ignores_bound_that_misses_mirror_images(rng):
     assert np.isnan(batch.lower_bound).all()
     assert not batch.certified.any()
     assert np.isnan(best.pairwise(np.stack([reference, target])).lower_bound[0, 1])
+
+
+def test_weights_are_rejected(rng):
+    reference = random_cluster(rng, 6)
+    with pytest.raises(congrust.Error, match="weights"):
+        congrust.BranchBoundAlign().align(congrust.Structure(reference, weights=np.ones(6)), reference)

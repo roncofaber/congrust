@@ -111,12 +111,13 @@ pub(crate) fn euler_to_rotations<'py>(
         return Err(value_error("angles must have shape (n, 3)"));
     }
     let flat = angles.as_slice().map_err(value_error)?;
-    let out: Vec<f64> = flat
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|a| euler_to_matrix(a[0], a[1], a[2]).into_iter().flatten())
-        .collect();
+    let out: Vec<f64> = py.detach(|| {
+        flat.as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|a| euler_to_matrix(a[0], a[1], a[2]).into_iter().flatten())
+            .collect()
+    });
     Ok(PyArray1::from_vec(py, out))
 }
 
@@ -125,12 +126,15 @@ pub(crate) fn rotations_to_euler<'py>(
     py: Python<'py>,
     rotations: PyReadonlyArray3<'py, f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let out: Vec<f64> = rotation_stack(&rotations)?
-        .iter()
-        .flat_map(|r| {
-            let (a, b, g) = matrix_to_euler(r);
-            [a, b, g]
-        })
-        .collect();
+    let stack = rotation_stack(&rotations)?;
+    let out: Vec<f64> = py.detach(|| {
+        stack
+            .iter()
+            .flat_map(|r| {
+                let (a, b, g) = matrix_to_euler(r);
+                [a, b, g]
+            })
+            .collect()
+    });
     Ok(PyArray1::from_vec(py, out))
 }

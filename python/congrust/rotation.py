@@ -6,8 +6,10 @@ All rotations are active 3x3 matrices acting on column vectors, the convention o
 from __future__ import annotations
 
 import operator
+from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 
 from . import _core
 from ._errors import Error
@@ -44,8 +46,8 @@ def _degree(l, name="l"):
 
 def _rotations(rotation):
     a = _real_array(rotation, "rotation", copy=False)
-    if a.ndim not in (2, 3) or a.shape[-2:] != (3, 3):
-        raise Error(f"rotation must have shape (3, 3) or (n, 3, 3), got {a.shape}")
+    if a.ndim < 2 or a.shape[-2:] != (3, 3):
+        raise Error(f"rotation must have shape (..., 3, 3), got {a.shape}")
     if not np.isfinite(a).all():
         raise Error("rotation contains NaN or infinity")
     if a.size:
@@ -55,10 +57,10 @@ def _rotations(rotation):
     return a
 
 
-def wigner_d(l, rotation, basis="real", order="standard"):
+def wigner_d(l: int, rotation: ArrayLike, basis: str = "real", order: str = "standard") -> NDArray[Any]:
     """Wigner D matrix of degree `l` (at most 64) for a rotation or a stack of rotations.
 
-    `rotation` is (3, 3) or (n, 3, 3); the result is (2l+1, 2l+1) or (n, 2l+1, 2l+1).
+    `rotation` is (3, 3) or a stack (..., 3, 3); the result is (2l+1, 2l+1) or (..., 2l+1, 2l+1).
     With `basis="real"` (float64) a function f with real-harmonic coefficients c has coefficients
     `D @ c` for the rotated function r -> f(R.T @ r), the function moved by R. `order` ("standard",
     "pyscf" or "qe") gives the arrangement and signs of the real functions within the block:
@@ -76,18 +78,18 @@ def wigner_d(l, rotation, basis="real", order="standard"):
     if basis == "complex" and order != "standard":
         raise Error("order applies to the real basis only; use basis='real' for it")
     rotations = _rotations(rotation)
-    single = rotations.ndim == 2
     stack = np.ascontiguousarray(rotations.reshape(-1, 3, 3))
-    w = 2 * l + 1
+    shape = (*rotations.shape[:-2], 2 * l + 1, 2 * l + 1)
     if basis == "real":
-        out = _core.real_wigner_d(l, stack, order).reshape(-1, w, w)
-    else:
-        re, im = _core.complex_wigner_d(l, stack)
-        out = (re + 1j * im).reshape(-1, w, w)
-    return out[0] if single else out
+        return _core.real_wigner_d(l, stack, order).reshape(shape)
+    re, im = _core.complex_wigner_d(l, stack)
+    return (re + 1j * im).reshape(shape)
 
 
-def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standard"):
+def rotate_l_resolved(
+    data: ArrayLike, ls: ArrayLike, rotation: ArrayLike, axis: int = -1, inverted: bool = False,
+    order: str = "standard",
+) -> NDArray[np.float64]:
     """Rotates l-resolved real-harmonic coefficients, returning a new array.
 
     Along `axis` the data holds consecutive blocks of 2l+1 coefficients, one per entry of `ls`.
@@ -97,15 +99,15 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
     `result.permutation` order, is brought into the reference frame by
     `rotate_l_resolved(data[result.permutation], ls, result.rotation, inverted=result.inverted)`.
     """
-    data = _real_array(data, "data", copy=False, hint="; rotate the real and imaginary parts separately")
-    if data.ndim == 0:
+    values = _real_array(data, "data", copy=False, hint="; rotate the real and imaginary parts separately")
+    if values.ndim == 0:
         raise Error("data must have at least one dimension")
     try:
         axis = operator.index(axis)
     except TypeError:
         raise Error(f"axis must be an integer, got {axis!r}") from None
-    if not -data.ndim <= axis < data.ndim:
-        raise Error(f"axis {axis} is out of range for data with {data.ndim} dimensions")
+    if not -values.ndim <= axis < values.ndim:
+        raise Error(f"axis {axis} is out of range for data with {values.ndim} dimensions")
     layout = np.asarray(ls)
     if layout.ndim != 1 or (layout.size and layout.dtype.kind not in "iu"):
         raise Error("ls must be a 1-D sequence of non-negative integers")
@@ -115,22 +117,22 @@ def rotate_l_resolved(data, ls, rotation, axis=-1, inverted=False, order="standa
         raise Error(f"ls must be at most {MAX_L}, got {int(layout.max())}")
     layout = layout.astype(np.int64).tolist()
     order = _order(order)
-    rotation = _rotations(rotation)
-    if rotation.ndim != 2:
-        raise Error(f"rotation must have shape (3, 3), got {rotation.shape}")
+    matrix = _rotations(rotation)
+    if matrix.ndim != 2:
+        raise Error(f"rotation must have shape (3, 3), got {matrix.shape}")
     total = sum(2 * l + 1 for l in layout)
-    if data.shape[axis] != total:
+    if values.shape[axis] != total:
         raise Error(
-            f"ls covers {total} coefficients but data has {data.shape[axis]} along axis {axis}"
+            f"ls covers {total} coefficients but data has {values.shape[axis]} along axis {axis}"
         )
-    moved = np.moveaxis(data, axis, -1)
+    moved = np.moveaxis(values, axis, -1)
     rows = int(np.prod(moved.shape[:-1], dtype=np.int64))
     flat = np.ascontiguousarray(moved).reshape(rows, total)
-    out = _core.rotate_l(flat, layout, np.ascontiguousarray(rotation), _flag(inverted, "inverted"), order)
+    out = _core.rotate_l(flat, layout, np.ascontiguousarray(matrix), _flag(inverted, "inverted"), order)
     return np.ascontiguousarray(np.moveaxis(out.reshape(moved.shape), -1, axis))
 
 
-def from_euler_zyz(alpha, beta, gamma):
+def from_euler_zyz(alpha: ArrayLike, beta: ArrayLike, gamma: ArrayLike) -> NDArray[np.float64]:
     """Rotation matrices Rz(alpha) Ry(beta) Rz(gamma) for angles in radians (broadcast together).
 
     Returns (3, 3) for scalars, otherwise `(..., 3, 3)`.
@@ -147,14 +149,12 @@ def from_euler_zyz(alpha, beta, gamma):
     return _core.euler_to_rotations(stacked).reshape(*shape, 3, 3)
 
 
-def to_euler_zyz(rotation):
+def to_euler_zyz(rotation: ArrayLike) -> NDArray[np.float64]:
     """Angles `(alpha, beta, gamma)` with beta in [0, pi] such that `from_euler_zyz` gives back the rotation.
 
-    Accepts (3, 3) or (n, 3, 3) and returns (3,) or (n, 3). At the poles (beta near 0 or pi) only
+    Accepts (3, 3) or a stack (..., 3, 3) and returns (3,) or (..., 3). At the poles (beta near 0 or pi) only
     the sum or difference of alpha and gamma is defined, and exactly at the poles (sin beta <= 1e-12) gamma is set to 0 with alpha carrying the angle.
     """
     rotations = _rotations(rotation)
-    single = rotations.ndim == 2
     stack = np.ascontiguousarray(rotations.reshape(-1, 3, 3))
-    out = _core.rotations_to_euler(stack).reshape(-1, 3)
-    return out[0] if single else out
+    return _core.rotations_to_euler(stack).reshape(*rotations.shape[:-2], 3)

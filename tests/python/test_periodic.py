@@ -186,3 +186,23 @@ def test_pickle_and_validation():
     )
     with pytest.raises(congrust.Error, match="method"):
         congrust.PeriodicAlign(method="grid")
+
+
+def test_invert_without_symmetries_is_rejected():
+    with pytest.raises(congrust.Error, match="symmetries"):
+        congrust.PeriodicAlign(invert=True)
+    assert congrust.PeriodicAlign(invert=True, symmetries=True).invert is True
+
+
+def test_branch_bound_budget_and_strict(rng):
+    reference, _ = make_pair(rng)
+    target, _ = make_pair(rng)
+    budget = congrust.PeriodicAlign(method="branch_bound", max_cubes=3, abs_tol=1e-12, rel_tol=0.0)
+    result = budget.align(cs(reference), cs(target))
+    assert not result.certified and result.lower_bound is not None
+    assert result.lower_bound <= result.distance
+    strict = congrust.PeriodicAlign(
+        method="branch_bound", max_cubes=3, abs_tol=1e-12, rel_tol=0.0, strict=True
+    )
+    with pytest.raises(congrust.Error, match="max_cubes"):
+        strict.align(cs(reference), cs(target))

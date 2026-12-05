@@ -4,12 +4,28 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass, fields
+from typing import Any, Protocol, TypeGuard, Union, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ._errors import Error
 
-__all__ = ["Structure"]
+__all__ = ["AtomsLike", "Structure", "StructureLike"]
+
+
+class AtomsLike(Protocol):
+    """The part of `ase.Atoms` that is read."""
+
+    def get_positions(self) -> Any: ...
+
+    def get_pbc(self) -> Any: ...
+
+    def get_cell(self) -> Any: ...
+
+    def get_chemical_symbols(self) -> list[str]: ...
+
+    def get_masses(self) -> Any: ...
 
 
 def _readonly(a):
@@ -103,13 +119,29 @@ def _weight_array(weights, n):
     return a
 
 
+def _same(a, b):
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        if not (isinstance(a, np.ndarray) and isinstance(b, np.ndarray)) or a.shape != b.shape:
+            return False
+        if (a.dtype.kind == "U") != (b.dtype.kind == "U"):
+            return False
+        return bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc" and b.dtype.kind in "fc"))
+    return bool(a == b)
+
+
 class _Reducible:
-    """Pickles and copies through the constructor so that arrays come back read-only."""
+    """Pickles and copies through the constructor so that arrays come back read-only, and compares by value."""
 
     __slots__ = ()
+    __hash__ = None  # type: ignore[assignment]
 
     def __reduce__(self):
         return (type(self), tuple(getattr(self, f.name) for f in fields(self)))
+
+    def __eq__(self, other):
+        if type(other) is not type(self):
+            return NotImplemented
+        return all(_same(getattr(self, f.name), getattr(other, f.name)) for f in fields(self))
 
 
 class _Cached(_Reducible):
@@ -149,17 +181,17 @@ class Structure(_Cached):
         if self.cell is not None:
             object.__setattr__(self, "cell", _readonly(_lattice_array(self.cell)))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.positions)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         extras = [
             name for name in ("labels", "weights", "cell") if getattr(self, name) is not None
         ]
         return f"Structure(n={len(self)}, {', '.join(extras) if extras else 'positions only'})"
 
     @classmethod
-    def from_ase(cls, atoms, weights=None) -> Structure:
+    def from_ase(cls, atoms: AtomsLike, weights: Any = None) -> Structure:
         """A structure from an `ase.Atoms`.
 
         Chemical symbols become labels. The cell is taken only when `pbc` is all true (none when
@@ -184,18 +216,21 @@ class Structure(_Cached):
         )
 
 
-def _is_atoms(x) -> bool:
+StructureLike = Union[Structure, ArrayLike, AtomsLike]
+
+
+def _is_atoms(x: Any) -> TypeGuard[AtomsLike]:
     ase = sys.modules.get("ase")
     return ase is not None and isinstance(x, getattr(ase, "Atoms", ()))
 
 
-def as_structure(x, name="structure") -> Structure:
+def as_structure(x: StructureLike, name: str = "structure") -> Structure:
     """A `Structure` from a `Structure`, an (n, 3) array-like or an `ase.Atoms`."""
     if isinstance(x, Structure):
         return x
     if _is_atoms(x):
-        return Structure.from_ase(x)
+        return Structure.from_ase(cast(AtomsLike, x))
     try:
-        return Structure(x)
+        return Structure(cast(Any, x))
     except Error as e:
         raise Error(f"{name}: {e}") from None

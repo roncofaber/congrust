@@ -219,6 +219,63 @@ impl CommonMatch {
         worst
     }
 
+    /// The matched atoms in pair order: the A atoms and the aligned B atoms, the periodic side unwrapped by `images` with `cell`, which that side needs.
+    pub fn matched_positions(
+        &self,
+        a: &[Point],
+        b: &[Point],
+        cell: Option<&Cell>,
+    ) -> Result<(Vec<Point>, Vec<Point>)> {
+        let lattice = match (&self.images, self.periodic) {
+            (Some(images), Some(_)) => {
+                if images.len() != self.pairs_a.len() {
+                    return Err(Error::InvalidParameter(
+                        "images and pairs have different lengths".into(),
+                    ));
+                }
+                let cell = cell.ok_or_else(|| {
+                    Error::InvalidParameter(
+                        "a periodic match needs the cell to unwrap its atoms".into(),
+                    )
+                })?;
+                Some(cell.lattice())
+            }
+            _ => None,
+        };
+        let pick = |points: &[Point], index: u32| {
+            points
+                .get(index as usize)
+                .copied()
+                .ok_or(Error::ShapeMismatch {
+                    expected: index as usize + 1,
+                    found: points.len(),
+                })
+        };
+        let s = if self.inverted { -1.0 } else { 1.0 };
+        let mut matched_a = Vec::with_capacity(self.pairs_a.len());
+        let mut matched_b = Vec::with_capacity(self.pairs_a.len());
+        for (k, (&i, &j)) in self.pairs_a.iter().zip(&self.pairs_b).enumerate() {
+            let (mut pa, mut pb) = (pick(a, i)?, pick(b, j)?);
+            if let (Some(lattice), Some(images)) = (lattice, &self.images) {
+                let unwrap = |p: Point| -> Point {
+                    std::array::from_fn(|c| {
+                        p[c] + (0..3)
+                            .map(|v| f64::from(images[k][v]) * lattice[v][c])
+                            .sum::<f64>()
+                    })
+                };
+                match self.periodic {
+                    Some(Side::A) => pa = unwrap(pa),
+                    Some(Side::B) => pb = unwrap(pb),
+                    None => {}
+                }
+            }
+            matched_a.push(pa);
+            matched_b.push(transform_point(&self.rotation, s, pb, &self.translation));
+        }
+        Ok((matched_a, matched_b))
+    }
+
     /// Moves every B atom with the rigid transform; not defined when B is the periodic side, whose atoms need unwrapping first.
     pub fn apply(&self, b: &[Point]) -> Result<Vec<Point>> {
         if self.periodic == Some(Side::B) {
@@ -309,5 +366,64 @@ mod tests {
             common.periodic = Some(Side::B);
             assert!(matches!(common.apply(&b), Err(Error::InvalidParameter(_))));
         }
+    }
+
+    #[test]
+    fn matched_positions_unwraps_the_periodic_side() {
+        let cell = Cell::new([[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]]).unwrap();
+        let reference = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [9.0, 9.0, 9.0],
+        ];
+        let wrapped = [
+            [9.0, 9.0, 9.0],
+            [0.0, 0.0, 0.0],
+            [-19.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        let mut common = CommonMatch {
+            distance: 0.0,
+            max_deviation: 0.0,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            inverted: false,
+            translation: [0.0; 3],
+            matched_centroid: [0.0; 3],
+            pairs_a: vec![0, 1, 2],
+            pairs_b: vec![1, 2, 3],
+            unmatched_a: vec![3],
+            unmatched_b: vec![0],
+            images: Some(vec![[0, 0, 0], [1, 0, 0], [0, 0, 0]]),
+            periodic: Some(Side::B),
+            tolerance: 0.1,
+            source: Source::Direct,
+            upper_bound: None,
+            exact_completed: false,
+            search_complete: true,
+        };
+        let (a, b) = common
+            .matched_positions(&reference, &wrapped, Some(&cell))
+            .unwrap();
+        assert_eq!(a, reference[..3]);
+        for (x, y) in a.iter().zip(&b) {
+            for c in 0..3 {
+                assert_abs_diff_eq!(x[c], y[c], epsilon = 1e-12);
+            }
+        }
+        common.periodic = Some(Side::A);
+        common.images = Some(vec![[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+        let (a, _) = common
+            .matched_positions(&reference, &wrapped, Some(&cell))
+            .unwrap();
+        assert_eq!(a, reference[..3]);
+        assert!(matches!(
+            common.matched_positions(&reference, &wrapped, None),
+            Err(Error::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            common.matched_positions(&reference[..2], &wrapped, Some(&cell)),
+            Err(Error::ShapeMismatch { .. })
+        ));
     }
 }
