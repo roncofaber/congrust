@@ -8,9 +8,9 @@ use crate::blocks::bnb_bounds;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{check_finite, dot, norm};
 use crate::blocks::groups::Groups;
-use crate::blocks::lattice::{lattice_ops, LatticeOp};
+use crate::blocks::lattice::{lattice_ops, LatticeOp, IDENTITY};
 use crate::blocks::structure_factors::{
-    overlap_grid, peaks, Factors, Grid3, Layout, Workspace as FftWorkspace,
+    overlap_grid, peaks, Factors, Grid3, Layout, PeakWorkspace, Workspace as FftWorkspace,
 };
 use crate::methods::spherical::{check_scale, check_tolerance};
 use crate::{Error, Point, Result};
@@ -132,7 +132,7 @@ pub enum PeriodicMethod {
 
 /// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within labels, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 ///
-/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. Allocation failures are reported as [`Error::OutOfMemory`].
+/// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. With symmetries, the aligner keeps an index map of 4 bytes per mode (about 144 bytes per atom at the default scale) for each lattice operation other than the identity, and falls back to slower lookups when these cannot be allocated. Allocation failures are reported as [`Error::OutOfMemory`].
 ///
 /// `Fourier` can miss the global optimum on unrelated configurations; use `BranchBound` or a best-of with it there. Branch and bound costs about 1 s per pair at 64 atoms and about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`.
 #[derive(Debug, Clone)]
@@ -150,6 +150,8 @@ pub(crate) struct PeriodicKernel {
     max_cubes: usize,
     strict: bool,
     ops: Vec<LatticeOp>,
+    /// Index maps of `ops` on `layout`, empty when they could not be allocated.
+    maps: Vec<Vec<u32>>,
     layout: Arc<Layout>,
 }
 
@@ -188,6 +190,7 @@ impl PeriodicKernel {
         let layout = Layout::for_default_scale(&cell, default_scale(&cell, groups.n_atoms()))?;
         let mut method = PeriodicKernel {
             ops: Vec::new(),
+            maps: Vec::new(),
             cell,
             groups,
             method: PeriodicMethod::Fourier,
@@ -211,6 +214,10 @@ impl PeriodicKernel {
         if !self.symmetries {
             ops.truncate(1);
         }
+        self.maps = self
+            .layout
+            .index_maps(ops.iter().map(|op| &op.m))
+            .unwrap_or_default();
         self.ops = ops;
     }
 
@@ -519,19 +526,26 @@ impl PeriodicKernel {
             slot => slot.insert(FourierBuffers {
                 fft: FftWorkspace::new(&self.layout)?,
                 grid: Grid3::new(&self.layout)?,
+                peaks: PeakWorkspace::default(),
             }),
         };
         let mut candidates = Vec::new();
         for (o, op) in self.ops.iter().enumerate() {
             let rotated = ws.rotated.get_or_insert_with(|| target.factors.clone());
-            target.factors.rotated_into(&op.m, rotated);
+            if op.m == IDENTITY {
+                target.factors.copy_into(rotated);
+            } else if let Some(map) = self.maps.get(o) {
+                target.factors.mapped_into(map, rotated);
+            } else {
+                target.factors.rotated_into(&op.m, rotated);
+            }
             overlap_grid(
                 &reference.factors,
                 rotated,
                 &mut buffers.grid,
                 &mut buffers.fft,
             )?;
-            for (index, value) in peaks(&buffers.grid, self.n_peaks) {
+            for (index, value) in peaks(&buffers.grid, self.n_peaks, &mut buffers.peaks) {
                 candidates.push(Candidate {
                     value,
                     op: o,
@@ -695,6 +709,7 @@ pub(crate) struct PeriodicPrepared {
 struct FourierBuffers {
     fft: FftWorkspace,
     grid: Grid3,
+    peaks: PeakWorkspace,
 }
 
 #[derive(Debug)]

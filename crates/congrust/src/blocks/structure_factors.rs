@@ -8,7 +8,7 @@ use crate::batch::zeroed;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{check_finite, norm};
 use crate::blocks::groups::Groups;
-use crate::blocks::lattice::{inverse, IntMatrix};
+use crate::blocks::lattice::{inverse, IntMatrix, IDENTITY};
 use crate::{Error, Point, Result};
 
 /// Smallest overlap weight `exp(-k^2 sigma^2)` kept.
@@ -145,6 +145,29 @@ impl Layout {
         Some((idx[0] * self.dims[1] + idx[1]) * self.dims[2] + idx[2])
     }
 
+    /// For each matrix, the source mode of every mode under `Factors::rotated` (`u32::MAX` where it falls outside the layout), empty for the identity; `None` when the maps cannot be allocated.
+    pub fn index_maps<'m>(
+        &self,
+        ms: impl IntoIterator<Item = &'m IntMatrix>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let mut maps = Vec::new();
+        for m in ms {
+            let mut map = Vec::new();
+            if *m == IDENTITY {
+                maps.push(map);
+                continue;
+            }
+            map.try_reserve_exact(self.modes.len()).ok()?;
+            map.extend(self.modes.iter().map(|mode| {
+                let n = mode.n;
+                let mn = [0, 1, 2].map(|i| (0..3).map(|j| m[i][j] * n[j]).sum::<i32>());
+                self.dense(mn).map_or(NO_MODE, |d| self.lookup[d])
+            }));
+            maps.push(map);
+        }
+        Some(maps)
+    }
+
     fn compatible(&self, other: &Layout) -> bool {
         self.dims == other.dims
             && self.sigma == other.sigma
@@ -173,30 +196,46 @@ impl Factors {
         }
         check_finite(points)?;
         let nmax = layout.nmax;
+        let zero = Complex64::new(0.0, 0.0);
         let mut tables = [
-            vec![Complex64::new(0.0, 0.0); layout.dims[0]],
-            vec![Complex64::new(0.0, 0.0); layout.dims[1]],
-            vec![Complex64::new(0.0, 0.0); layout.dims[2]],
+            vec![zero; layout.dims[0]],
+            vec![zero; layout.dims[1]],
+            vec![zero; layout.dims[2]],
         ];
+        let len = layout.modes.len();
+        let centre = len / 2;
         let mut s = Vec::new();
         for group in groups.iter() {
-            let mut acc = zeroed(layout.modes.len(), Complex64::new(0.0, 0.0))?;
+            let mut acc = zeroed(len, zero)?;
             for &j in group {
                 let p = points[j as usize];
-                for a in 0..3 {
+                for (a, table) in tables.iter_mut().enumerate() {
                     let f: f64 = (0..3).map(|c| p[c] * layout.inverse[c][a]).sum();
                     let f = f - f.floor();
-                    for (i, t) in tables[a].iter_mut().enumerate() {
-                        let n = i as f64 - nmax[a] as f64;
-                        let phase = (n * f).fract();
+                    let (negative, positive) = table.split_at_mut(nmax[a]);
+                    for (n, t) in positive.iter_mut().enumerate() {
+                        let phase = (n as f64 * f).fract();
                         let (sin, cos) = (-2.0 * PI * phase).sin_cos();
                         *t = Complex64::new(cos, sin);
                     }
+                    for (k, t) in negative.iter_mut().enumerate() {
+                        *t = positive[nmax[a] - k].conj();
+                    }
                 }
-                for (m, mode) in layout.modes.iter().enumerate() {
+                let mut last = None;
+                let mut t01 = zero;
+                for (mode, v) in layout.modes[..=centre].iter().zip(&mut acc[..=centre]) {
                     let i = |a: usize| (mode.n[a] + nmax[a] as i32) as usize;
-                    acc[m] += tables[0][i(0)] * tables[1][i(1)] * tables[2][i(2)];
+                    if last != Some((i(0), i(1))) {
+                        last = Some((i(0), i(1)));
+                        t01 = tables[0][i(0)] * tables[1][i(1)];
+                    }
+                    *v += t01 * tables[2][i(2)];
                 }
+            }
+            let (low, high) = acc.split_at_mut(centre + 1);
+            for (dst, src) in high.iter_mut().zip(low[..centre].iter().rev()) {
+                *dst = src.conj();
             }
             s.push(acc);
         }
@@ -214,6 +253,26 @@ impl Factors {
         let mut out = self.clone();
         self.rotated_into(m, &mut out);
         out
+    }
+
+    /// Copies the factors into `out`, reusing its buffers.
+    pub fn copy_into(&self, out: &mut Factors) {
+        out.layout = Arc::clone(&self.layout);
+        out.s.clone_from(&self.s);
+    }
+
+    /// Like `rotated_into` with a map from `Layout::index_maps`.
+    pub fn mapped_into(&self, map: &[u32], out: &mut Factors) {
+        let zero = Complex64::new(0.0, 0.0);
+        out.layout = Arc::clone(&self.layout);
+        out.s.resize_with(self.s.len(), Vec::new);
+        for (src, dst) in self.s.iter().zip(out.s.iter_mut()) {
+            dst.clear();
+            dst.extend(
+                map.iter()
+                    .map(|&k| src.get(k as usize).copied().unwrap_or(zero)),
+            );
+        }
     }
 
     /// Like `rotated`, writing into `out` so its buffers are reused.
@@ -372,40 +431,108 @@ pub fn overlap_grid(
     Ok(())
 }
 
+/// Scratch planes for `peaks`.
+#[derive(Debug, Default, Clone)]
+pub struct PeakWorkspace {
+    row_max: Vec<i64>,
+    first: Vec<i64>,
+    prev: Vec<i64>,
+    cur: Vec<i64>,
+    next: Vec<i64>,
+}
+
+/// Integer key ordered as `f64::total_cmp` orders the values.
+#[inline(always)]
+fn key(x: f64) -> i64 {
+    let b = x.to_bits() as i64;
+    b ^ (((b >> 63) as u64) >> 1) as i64
+}
+
+/// Writes into `out` the largest key of each point's 3x3 neighbourhood within one periodic plane of `n1` rows of `n2`.
+fn plane_max(vals: &[f64], n1: usize, n2: usize, row_max: &mut Vec<i64>, out: &mut Vec<i64>) {
+    row_max.resize(n1 * n2, 0);
+    out.resize(n1 * n2, 0);
+    for (src, dst) in vals.chunks_exact(n2).zip(row_max.chunks_exact_mut(n2)) {
+        if n2 == 1 {
+            dst[0] = key(src[0]);
+            continue;
+        }
+        dst[0] = key(src[n2 - 1]).max(key(src[0])).max(key(src[1]));
+        for p in 1..n2 - 1 {
+            dst[p] = key(src[p - 1]).max(key(src[p])).max(key(src[p + 1]));
+        }
+        dst[n2 - 1] = key(src[n2 - 2]).max(key(src[n2 - 1])).max(key(src[0]));
+    }
+    for (i1, dst) in out.chunks_exact_mut(n2).enumerate() {
+        let row = |i: usize| &row_max[i * n2..(i + 1) * n2];
+        let (a, b, c) = (row((i1 + n1 - 1) % n1), row(i1), row((i1 + 1) % n1));
+        for (k, d) in dst.iter_mut().enumerate() {
+            *d = a[k].max(b[k]).max(c[k]);
+        }
+    }
+}
+
 /// Periodic 3D local maxima of the grid, largest first. Ties are broken towards the lower flat
-/// index: of two equal neighbouring values only the lower-index one is a peak.
-pub fn peaks(grid: &Grid3, n: usize) -> Vec<([usize; 3], f64)> {
+/// index: of two equal neighbouring values only the lower-index one is a peak. The 3x3x3
+/// neighbourhood maximum, built from separable passes, selects the candidates, which are then
+/// checked against their 26 neighbours.
+pub fn peaks(grid: &Grid3, n: usize, ws: &mut PeakWorkspace) -> Vec<([usize; 3], f64)> {
     let [n0, n1, n2] = grid.dims;
     let v = &grid.values;
+    let plane = n1 * n2;
     let beats = |a: usize, b: usize| v[a].total_cmp(&v[b]).then(b.cmp(&a)).is_gt();
-    let mut found: Vec<usize> = Vec::new();
-    for i0 in 0..n0 {
-        for i1 in 0..n1 {
-            for i2 in 0..n2 {
-                let idx = (i0 * n1 + i1) * n2 + i2;
-                let mut is_peak = true;
-                'scan: for d0 in [n0 - 1, 0, 1] {
-                    for d1 in [n1 - 1, 0, 1] {
-                        for d2 in [n2 - 1, 0, 1] {
-                            let nb = (((i0 + d0) % n0) * n1 + (i1 + d1) % n1) * n2 + (i2 + d2) % n2;
-                            if nb != idx && !beats(idx, nb) {
-                                is_peak = false;
-                                break 'scan;
-                            }
-                        }
+    let is_peak = |idx: usize| {
+        let (i0, i1, i2) = (idx / plane, (idx / n2) % n1, idx % n2);
+        for d0 in [n0 - 1, 0, 1] {
+            for d1 in [n1 - 1, 0, 1] {
+                for d2 in [n2 - 1, 0, 1] {
+                    let nb = (((i0 + d0) % n0) * n1 + (i1 + d1) % n1) * n2 + (i2 + d2) % n2;
+                    if nb != idx && !beats(idx, nb) {
+                        return false;
                     }
-                }
-                if is_peak {
-                    found.push(idx);
                 }
             }
         }
+        true
+    };
+    let PeakWorkspace {
+        row_max,
+        first,
+        prev,
+        cur,
+        next,
+    } = ws;
+    let at = |i0: usize| &v[i0 * plane..(i0 + 1) * plane];
+    plane_max(at(0), n1, n2, row_max, first);
+    plane_max(at(n0 - 1), n1, n2, row_max, prev);
+    cur.clone_from(first);
+    let mut found: Vec<usize> = Vec::new();
+    for i0 in 0..n0 {
+        if i0 + 1 < n0 {
+            plane_max(at(i0 + 1), n1, n2, row_max, next);
+        } else {
+            next.clone_from(first);
+        }
+        let base = i0 * plane;
+        for (i, &x) in at(i0).iter().enumerate() {
+            if key(x) >= prev[i].max(cur[i]).max(next[i]) && is_peak(base + i) {
+                found.push(base + i);
+            }
+        }
+        std::mem::swap(prev, cur);
+        std::mem::swap(cur, next);
     }
-    found.sort_by(|&a, &b| v[b].total_cmp(&v[a]).then(a.cmp(&b)));
-    found.truncate(n);
+    let order = |&a: &usize, &b: &usize| v[b].total_cmp(&v[a]).then(a.cmp(&b));
+    if found.len() > n {
+        if n > 0 {
+            found.select_nth_unstable_by(n - 1, order);
+        }
+        found.truncate(n);
+    }
+    found.sort_unstable_by(order);
     found
         .into_iter()
-        .map(|idx| ([idx / (n1 * n2), (idx / n2) % n1, idx % n2], v[idx]))
+        .map(|idx| ([idx / plane, (idx / n2) % n1, idx % n2], v[idx]))
         .collect()
 }
 
@@ -495,8 +622,19 @@ mod tests {
             .map(|f| [0, 1, 2].map(|c| (0..3).map(|a| f[a] * lat[a][c]).sum()))
             .collect();
         let layout = Layout::new(cell, 0.8).unwrap();
+        let modes = &layout.modes;
+        for (m, mirror) in modes.iter().zip(modes.iter().rev()) {
+            assert_eq!(m.n, mirror.n.map(|x| -x));
+        }
         let fb = Factors::new(&layout, &b, &groups).unwrap();
-        for op in lattice_ops(cell, true) {
+        let ops = lattice_ops(cell, true);
+        let maps = layout.index_maps(ops.iter().map(|op| &op.m)).unwrap();
+        let mut mapped = fb.clone();
+        for (op, map) in ops.iter().zip(&maps).skip(1) {
+            fb.mapped_into(map, &mut mapped);
+            assert_eq!(mapped.s, fb.rotated(&op.m).s);
+        }
+        for op in ops {
             let moved: Vec<Point> = b
                 .iter()
                 .map(|p| {
@@ -523,6 +661,82 @@ mod tests {
         ));
     }
 
+    /// The 27-neighbour scan that `peaks` replaces.
+    fn peaks_reference(grid: &Grid3, n: usize) -> Vec<([usize; 3], f64)> {
+        let [n0, n1, n2] = grid.dims;
+        let v = &grid.values;
+        let beats = |a: usize, b: usize| v[a].total_cmp(&v[b]).then(b.cmp(&a)).is_gt();
+        let mut found: Vec<usize> = Vec::new();
+        for i0 in 0..n0 {
+            for i1 in 0..n1 {
+                for i2 in 0..n2 {
+                    let idx = (i0 * n1 + i1) * n2 + i2;
+                    let mut is_peak = true;
+                    'scan: for d0 in [n0 - 1, 0, 1] {
+                        for d1 in [n1 - 1, 0, 1] {
+                            for d2 in [n2 - 1, 0, 1] {
+                                let nb =
+                                    (((i0 + d0) % n0) * n1 + (i1 + d1) % n1) * n2 + (i2 + d2) % n2;
+                                if nb != idx && !beats(idx, nb) {
+                                    is_peak = false;
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                    if is_peak {
+                        found.push(idx);
+                    }
+                }
+            }
+        }
+        found.sort_by(|&a, &b| v[b].total_cmp(&v[a]).then(a.cmp(&b)));
+        found.truncate(n);
+        found
+            .into_iter()
+            .map(|idx| ([idx / (n1 * n2), (idx / n2) % n1, idx % n2], v[idx]))
+            .collect()
+    }
+
+    #[test]
+    fn peaks_match_reference() {
+        let mut rng = ChaCha8Rng::seed_from_u64(9);
+        let mut ws = PeakWorkspace::default();
+        for dims in [
+            [1, 1, 1],
+            [1, 3, 5],
+            [2, 2, 3],
+            [5, 7, 3],
+            [4, 4, 4],
+            [9, 7, 11],
+        ] {
+            for case in 0..200 {
+                let levels = [0u32, 2, 4][case % 3];
+                let values = (0..dims.iter().product::<usize>())
+                    .map(|_| match rng.gen_range(0..40) {
+                        0 if case % 4 == 3 => f64::NAN,
+                        1 if case % 4 == 3 => -f64::NAN,
+                        2 => -0.0,
+                        _ if levels == 0 => rng.gen_range(-1.0..1.0),
+                        _ => f64::from(rng.gen_range(0..levels)),
+                    })
+                    .collect();
+                let grid = Grid3 { dims, values };
+                for n in [1, 4, 1000] {
+                    let want = peaks_reference(&grid, n);
+                    let got = peaks(&grid, n, &mut ws);
+                    assert_eq!(got.len(), want.len(), "dims {dims:?} case {case}");
+                    for (g, w) in got.iter().zip(&want) {
+                        assert!(
+                            g.0 == w.0 && g.1.to_bits() == w.1.to_bits(),
+                            "dims {dims:?} case {case}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn peak_ties_go_to_the_lower_index() {
         let layout = Layout::new(&ortho([11.0; 3]), 1.5).unwrap();
@@ -533,7 +747,7 @@ mod tests {
         grid.values[at(1, 1, 1)] = 1.0;
         grid.values[at(1, 1, 2)] = 1.0;
         grid.values[at(3, 3, 3)] = 0.5;
-        let found = peaks(&grid, 5);
+        let found = peaks(&grid, 5, &mut PeakWorkspace::default());
         assert_eq!(found, vec![([1, 1, 1], 1.0), ([3, 3, 3], 0.5)]);
     }
 
@@ -558,7 +772,7 @@ mod tests {
             .collect();
         let fb = Factors::new(&layout, &b, &groups).unwrap();
         overlap_grid(&fa, &fb, &mut grid, &mut ws).unwrap();
-        let found = peaks(&grid, 4);
+        let found = peaks(&grid, 4, &mut PeakWorkspace::default());
         assert_eq!(found[0].0, target);
         assert!(found.windows(2).all(|w| w[0].1 >= w[1].1));
     }

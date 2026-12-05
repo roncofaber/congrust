@@ -99,50 +99,68 @@ pub fn real_d(lmax: usize, r: &Rotation) -> Vec<Vec<f64>> {
     big_d(lmax, r)
         .into_iter()
         .enumerate()
-        .map(|(l, dc)| {
-            let w = 2 * l + 1;
-            let a = real_from_complex(l);
-            // conj(A) D A^T
-            let mut ad = vec![Complex64::new(0.0, 0.0); w * w];
-            for i in 0..w {
-                for j in 0..w {
-                    ad[i * w + j] = (0..w).map(|k| a[i * w + k].conj() * dc[k * w + j]).sum();
-                }
-            }
-            let mut out = vec![0.0; w * w];
-            for i in 0..w {
-                for j in 0..w {
-                    let v: Complex64 = (0..w).map(|k| ad[i * w + k] * a[j * w + k]).sum();
-                    out[i * w + j] = v.re;
-                }
-            }
-            out
-        })
+        .map(|(l, dc)| real_block(l, &dc))
         .collect()
+}
+
+/// `conj(A) D A^T` for the complex block `dc` of degree `l`. Each row of `A` has at most two nonzero entries; they are summed in ascending column order, as in the dense product, so the values are the same up to the sign of zeros.
+fn real_block(l: usize, dc: &[Complex64]) -> Vec<f64> {
+    let w = 2 * l + 1;
+    let a = real_from_complex(l);
+    let support = |i: usize| {
+        let m = i.abs_diff(l);
+        if m == 0 { l..=l } else { l - m..=l + m }.step_by(2 * m.max(1))
+    };
+    let mut ad = vec![Complex64::new(0.0, 0.0); w * w];
+    for i in 0..w {
+        for j in 0..w {
+            ad[i * w + j] = support(i)
+                .map(|k| a[i * w + k].conj() * dc[k * w + j])
+                .sum();
+        }
+    }
+    let mut out = vec![0.0; w * w];
+    for i in 0..w {
+        for j in 0..w {
+            let v: Complex64 = support(j).map(|k| ad[i * w + k] * a[j * w + k]).sum();
+            out[i * w + j] = v.re;
+        }
+    }
+    out
+}
+
+/// The standard-order block `blk` of degree `l` in the basis `order`.
+fn reorder(l: usize, blk: Vec<f64>, order: RealOrder) -> Result<Vec<f64>> {
+    if order == RealOrder::Standard {
+        return Ok(blk);
+    }
+    let w = 2 * l + 1;
+    let idx = order_indices(order, l)?;
+    let sg = order_signs(order, l)?;
+    let mut out = vec![0.0; w * w];
+    for (i, &si) in idx.iter().enumerate() {
+        for (j, &sj) in idx.iter().enumerate() {
+            out[i * w + j] = sg[i] * sg[j] * blk[si * w + sj];
+        }
+    }
+    Ok(out)
 }
 
 /// Real Wigner D blocks for `l <= lmax`, row-major `(2l+1)^2` per degree, in the basis `order`. For `f(r) = sum_m c_m O_m(r)`, the function `f(R^T r)` has coefficients `D c`. Fails when `lmax` exceeds [`MAX_L`].
 pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec<Vec<f64>>> {
     check_degrees(&[lmax])?;
-    let std = real_d(lmax, r);
-    if order == RealOrder::Standard {
-        return Ok(std);
-    }
-    std.into_iter()
+    real_d(lmax, r)
+        .into_iter()
         .enumerate()
-        .map(|(l, blk)| {
-            let w = 2 * l + 1;
-            let idx = order_indices(order, l)?;
-            let sg = order_signs(order, l)?;
-            let mut out = vec![0.0; w * w];
-            for (i, &si) in idx.iter().enumerate() {
-                for (j, &sj) in idx.iter().enumerate() {
-                    out[i * w + j] = sg[i] * sg[j] * blk[si * w + sj];
-                }
-            }
-            Ok(out)
-        })
+        .map(|(l, blk)| reorder(l, blk, order))
         .collect()
+}
+
+/// The real Wigner D block of degree `l` alone, row-major `(2l+1)^2`, in the basis `order`; equal to block `l` of [`real_d_ordered`] without converting the lower degrees. Fails when `l` exceeds [`MAX_L`].
+pub fn real_d_block(l: usize, r: &Rotation, order: RealOrder) -> Result<Vec<f64>> {
+    check_degrees(&[l])?;
+    let dc = big_d(l, r).swap_remove(l);
+    reorder(l, real_block(l, &dc), order)
 }
 
 /// Rotates, in place, a vector made of consecutive l blocks (`layout` lists the l of each block) by the block-diagonal D, multiplying each block by `(-1)^l` when `inverted`.
@@ -306,6 +324,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn dense_real_d(lmax: usize, r: &Rotation) -> Vec<Vec<f64>> {
+        big_d(lmax, r)
+            .into_iter()
+            .enumerate()
+            .map(|(l, dc)| {
+                let w = 2 * l + 1;
+                let a = real_from_complex(l);
+                let mut ad = vec![Complex64::new(0.0, 0.0); w * w];
+                for i in 0..w {
+                    for j in 0..w {
+                        ad[i * w + j] = (0..w).map(|k| a[i * w + k].conj() * dc[k * w + j]).sum();
+                    }
+                }
+                let mut out = vec![0.0; w * w];
+                for i in 0..w {
+                    for j in 0..w {
+                        let v: Complex64 = (0..w).map(|k| ad[i * w + k] * a[j * w + k]).sum();
+                        out[i * w + j] = v.re;
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    #[test]
+    fn real_d_block_matches_dense_conversion() {
+        let mut rng = ChaCha8Rng::seed_from_u64(23);
+        for _ in 0..4 {
+            let r = rand_rot(&mut rng);
+            let dense = dense_real_d(12, &r);
+            assert_eq!(real_d(12, &r), dense);
+            for order in ORDERS {
+                let top = if order == RealOrder::Qe { 3 } else { 12 };
+                let all = real_d_ordered(top, &r, order).unwrap();
+                for l in 0..=top {
+                    let block = real_d_block(l, &r, order).unwrap();
+                    assert_eq!(block, all[l], "order={order:?} l={l}");
+                    let idx = order_indices(order, l).unwrap();
+                    let sg = order_signs(order, l).unwrap();
+                    let w = 2 * l + 1;
+                    for (i, &si) in idx.iter().enumerate() {
+                        for (j, &sj) in idx.iter().enumerate() {
+                            assert_eq!(block[i * w + j], sg[i] * sg[j] * dense[l][si * w + sj]);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(real_d_block(MAX_L + 1, &rand_rot(&mut rng), RealOrder::Standard).is_err());
     }
 
     #[test]

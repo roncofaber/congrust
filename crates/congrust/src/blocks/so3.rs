@@ -84,10 +84,14 @@ impl Grid {
     ) {
         let n = self.n;
         let w = 2 * l + 1;
-        for m in 0..w {
-            let row = (m + n - l) % n * n;
-            for mp in 0..w {
-                target[row + (mp + n - l) % n] += cl[m * w + mp] * (dl[m * w + mp] * sign);
+        for (m, (c, d)) in cl.chunks_exact(w).zip(dl.chunks_exact(w)).enumerate() {
+            let row = if m < l { m + n - l } else { m - l } * n;
+            let t = &mut target[row..row + n];
+            for (x, (c, d)) in t[n - l..].iter_mut().zip(c[..l].iter().zip(&d[..l])) {
+                *x += c * (d * sign);
+            }
+            for (x, (c, d)) in t[..=l].iter_mut().zip(c[l..].iter().zip(&d[l..])) {
+                *x += c * (d * sign);
             }
         }
     }

@@ -235,10 +235,12 @@ pub(super) fn mirror_rotation(a: &Rotation, b: &Rotation) -> Rotation {
     matmul(&transposed(a), &mirrored(b)).map(|row| row.map(|x| -x))
 }
 
-/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, at most `limits.max_pairs` of them; only when more candidates exist are they ranked, best first with ties by index, and otherwise they are left in generation order. Pairs with any single deviation above `limits.slack` are dropped.
+/// Fills `pairs` with the target atom pairs of `near` (labels `wanted`, `near_norms[k]` the norm of `points[near[k]]`) whose two distances to the origin and mutual distance deviate least from the reference basis pair `(ri, rj, dij)`, at most `limits.max_pairs` of them; only when more candidates exist are they ranked, best first with ties by index, and otherwise they are left in generation order. Pairs with any single deviation above `limits.slack` are dropped.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ranked_pairs(
     pairs: &mut Vec<(f64, u32, u32)>,
     near: &[u32],
+    near_norms: &[f64],
     points: &[Point],
     label_of: impl Fn(u32) -> u32,
     wanted: (u32, u32),
@@ -246,21 +248,21 @@ pub(super) fn ranked_pairs(
     limits: PairLimits,
 ) {
     pairs.clear();
-    for &p in near {
+    for (&p, &np) in near.iter().zip(near_norms) {
         if label_of(p) != wanted.0 {
             continue;
         }
         let bp = points[p as usize];
-        let dp = (norm(bp) - ri).abs();
+        let dp = (np - ri).abs();
         if dp > limits.slack {
             continue;
         }
-        for &q in near {
+        for (&q, &nq) in near.iter().zip(near_norms) {
             if p == q || label_of(q) != wanted.1 {
                 continue;
             }
             let bq = points[q as usize];
-            let dq = (norm(bq) - rj).abs();
+            let dq = (nq - rj).abs();
             let dd = (norm(sub(bp, bq)) - dij).abs();
             if dq > limits.slack || dd > limits.slack {
                 continue;
@@ -269,8 +271,14 @@ pub(super) fn ranked_pairs(
         }
     }
     if pairs.len() > limits.max_pairs {
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let order = |a: &(f64, u32, u32), b: &(f64, u32, u32)| {
+            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+        };
+        if limits.max_pairs > 0 {
+            pairs.select_nth_unstable_by(limits.max_pairs - 1, order);
+        }
         pairs.truncate(limits.max_pairs);
+        pairs.sort_unstable_by(order);
     }
 }
 
@@ -331,6 +339,7 @@ pub(super) fn candidate_rotations(
         }
         return;
     }
+    let near_norms: Vec<f64> = near.iter().map(|&p| norm(relative[p as usize])).collect();
     for &i in reference.basis {
         for &j in reference.basis {
             if i == j {
@@ -346,6 +355,7 @@ pub(super) fn candidate_rotations(
             ranked_pairs(
                 pairs,
                 near,
+                &near_norms,
                 relative,
                 |p| env_ids[p as usize],
                 (reference.ids[i as usize], reference.ids[j as usize]),
@@ -552,6 +562,10 @@ impl FrameKernel {
         } else {
             &[false]
         };
+        let near_norms: Vec<f64> = near
+            .iter()
+            .map(|&p| norm(target.centred[p as usize]))
+            .collect();
         for &i in basis {
             for &j in basis {
                 if i == j {
@@ -565,6 +579,7 @@ impl FrameKernel {
                 ranked_pairs(
                     pairs,
                     near,
+                    &near_norms,
                     &target.centred,
                     |p| self.labels[p as usize],
                     (self.labels[i as usize], self.labels[j as usize]),

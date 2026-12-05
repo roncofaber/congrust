@@ -5,7 +5,7 @@ use crate::blocks::rotation::Rotation;
 pub(crate) type IntMatrix = [[i32; 3]; 3];
 
 const METRIC_TOL: f64 = 1e-8;
-const IDENTITY: IntMatrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+pub(crate) const IDENTITY: IntMatrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
 /// A lattice point-group operation. In fractional row vectors `f' = f M`; on Cartesian column
 /// vectors it acts as `s * rotation`.

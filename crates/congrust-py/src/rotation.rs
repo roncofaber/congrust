@@ -1,8 +1,7 @@
 use crate::errors::*;
 use congrust::rotation::{
     check_degrees, from_euler_zyz as euler_to_matrix, rotate_l_resolved as rotate_l_rows,
-    to_euler_zyz as matrix_to_euler, wigner_d_complex as big_d, wigner_d_real as real_d_ordered,
-    RealOrder,
+    to_euler_zyz as matrix_to_euler, wigner_d_complex as big_d, wigner_d_real_block, RealOrder,
 };
 use congrust::Error;
 use numpy::{PyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
@@ -58,7 +57,7 @@ pub(crate) fn real_wigner_d<'py>(
         .detach(|| {
             rotations
                 .iter()
-                .map(|r| real_d_ordered(l, r, order).map(|mut d| d.swap_remove(l)))
+                .map(|r| wigner_d_real_block(l, r, order))
                 .collect::<Result<Vec<_>, Error>>()
         })
         .map_err(core_error)?;

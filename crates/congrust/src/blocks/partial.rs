@@ -49,29 +49,24 @@ pub fn assign(
     for (rows, cols) in reference_groups.iter().zip(target_groups.iter()) {
         let (n_r, n_t) = (rows.len(), cols.len());
         let n = n_r + n_t;
-        // Larger than any feasible total, so a forbidden cell is never chosen while the all-dummy assignment exists.
+        // Each reference atom takes a target atom at its squared distance or its own dummy column at `tol2`, the cost of leaving both atoms unmatched; this differs from the total by a constant. Forbidden exceeds any feasible total, so it is never chosen while the all-dummy assignment exists.
         let forbidden = tol2 * (2 * n + 2) as f64;
         cost.clear();
-        cost.resize(n * n, 0.0);
+        cost.resize(n_r * n, forbidden);
         for (a, &i) in rows.iter().enumerate() {
             let r = reference[i as usize];
+            let row = &mut cost[a * n..(a + 1) * n];
             for (b, &j) in cols.iter().enumerate() {
                 let t = target[j as usize];
                 let d2: f64 = (0..3).map(|c| (r[c] - t[c]).powi(2)).sum();
-                cost[a * n + b] = if d2 <= tol2 { d2 } else { forbidden };
+                if d2 <= tol2 {
+                    row[b] = d2;
+                }
             }
-            for b in 0..n_r {
-                cost[a * n + n_t + b] = if a == b { unmatched } else { forbidden };
-            }
+            row[n_t + a] = tol2;
         }
-        for b in 0..n_t {
-            let row = (n_r + b) * n;
-            for c in 0..n_t {
-                cost[row + c] = if b == c { unmatched } else { forbidden };
-            }
-        }
-        let (chosen, _) = solve_with(&mut ws.lap, &cost, n, n)?;
-        for (a, &c) in chosen.iter().take(n_r).enumerate() {
+        let (chosen, _) = solve_with(&mut ws.lap, &cost, n_r, n)?;
+        for (a, &c) in chosen.iter().enumerate() {
             if (c as usize) < n_t {
                 let (i, j) = (rows[a], cols[c as usize]);
                 let d2: f64 = (0..3)
