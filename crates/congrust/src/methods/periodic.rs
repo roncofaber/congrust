@@ -362,8 +362,7 @@ impl PeriodicKernel {
         let mut t = t0;
         let mut best: Option<(f64, Point, Vec<u32>)> = None;
         let mut previous: Vec<u32> = Vec::new();
-        let mut images: Vec<[i32; 3]> = Vec::new();
-        let mut previous_images: Vec<[i32; 3]> = Vec::new();
+        ws.previous_images.clear();
         for iteration in 0..=self.max_iter {
             let distance = self.assign(reference, moved, t, weights, ws)?.sqrt();
             if best.as_ref().is_none_or(|b| distance < b.0) {
@@ -373,7 +372,7 @@ impl PeriodicKernel {
                 break;
             }
             let mut sum = [0.0; 3];
-            images.clear();
+            ws.images.clear();
             for (i, &j) in ws.perm.iter().enumerate() {
                 let (a, b) = (reference[i], moved[j as usize]);
                 let (d, image) = self.cell.min_image([
@@ -381,20 +380,20 @@ impl PeriodicKernel {
                     a[1] - b[1] - t[1],
                     a[2] - b[2] - t[2],
                 ]);
-                images.push(image);
+                ws.images.push(image);
                 let w = weights.map_or(1.0, |w| w[i]);
                 for k in 0..3 {
                     sum[k] += w * d[k];
                 }
             }
-            if previous == ws.perm && previous_images == images {
+            if previous == ws.perm && ws.previous_images == ws.images {
                 break;
             }
             for k in 0..3 {
                 t[k] += sum[k] / n;
             }
             std::mem::swap(&mut previous, &mut ws.perm);
-            std::mem::swap(&mut previous_images, &mut images);
+            std::mem::swap(&mut ws.previous_images, &mut ws.images);
         }
         best.ok_or_else(|| Error::Degenerate("the refinement produced no alignment".into()))
     }
@@ -720,6 +719,8 @@ pub(crate) struct PeriodicWorkspace {
     bounds: bnb_bounds::Workspace,
     cost: Vec<f64>,
     perm: Vec<u32>,
+    images: Vec<[i32; 3]>,
+    previous_images: Vec<[i32; 3]>,
 }
 
 impl GroupAligner for PeriodicKernel {
@@ -776,6 +777,8 @@ impl GroupAligner for PeriodicKernel {
             bounds: bnb_bounds::Workspace::default(),
             cost: Vec::new(),
             perm: Vec::new(),
+            images: Vec::new(),
+            previous_images: Vec::new(),
         }
     }
 

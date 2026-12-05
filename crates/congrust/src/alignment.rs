@@ -452,7 +452,7 @@ impl Alignment {
             .collect()
     }
 
-    /// The alignment of the reference onto the target that undoes this one: `R^T`, the same inversion, `t' = -s R^T t` (wrapped to [-L/2, L/2) for a periodic result) and the inverse permutation.
+    /// The alignment of the reference onto the target that undoes this one: `R^T`, the same inversion, `t' = -s R^T t` (wrapped along each cell vector for a periodic result) and the inverse permutation.
     pub fn inverse(&self) -> Result<Alignment> {
         let r = &self.rotation;
         let rotation = std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]));

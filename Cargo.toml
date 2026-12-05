@@ -6,3 +6,6 @@ members = ["crates/*"]
 edition = "2021"
 version = "0.1.0"
 rust-version = "1.88"
+repository = "https://github.com/roncofaber/congrust"
+keywords = ["alignment", "atomic-structures", "permutation", "periodic", "rotation"]
+categories = ["science", "algorithms"]

@@ -589,9 +589,7 @@ mod tests {
     fn cells_agree_is_symmetric() {
         let x = 10.0;
         let y = x + CELL_ATOL + CELL_RTOL * x * 1.0000005;
-        assert_eq!(
-            cells_agree(&diagonal(x), &diagonal(y)),
-            cells_agree(&diagonal(y), &diagonal(x))
-        );
+        assert!(cells_agree(&diagonal(x), &diagonal(y)));
+        assert!(cells_agree(&diagonal(y), &diagonal(x)));
     }
 }

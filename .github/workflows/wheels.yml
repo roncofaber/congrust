@@ -6,6 +6,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
   wheels:
     name: wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -37,6 +50,39 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+
+  test-wheels:
+    name: test (${{ matrix.name }}, py${{ matrix.python }})
+    needs: wheels
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64]
+        python: ["3.10", "3.12", "3.14"]
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-aarch64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-latest
+          - name: windows-x86_64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist
+      - uses: actions/setup-python@v5
+        if: matrix.name != 'linux-aarch64'
+        with:
+          python-version: ${{ matrix.python }}
       - name: Test the wheel
         if: matrix.name != 'linux-aarch64'
         shell: bash
@@ -55,12 +101,29 @@ jobs:
         run: |
           # QEMU's default "max" CPU exposes SVE, and numpy's OpenBLAS SVE kernels give wrong
           # matmul results under emulation, which corrupts the test inputs; pin a CPU without SVE.
-          docker run --rm --platform linux/arm64 -e QEMU_CPU=neoverse-n1 -e CI=1 -v "$PWD:/work" -w /work python:3.12 bash -c '
+          docker run --rm --platform linux/arm64 -e QEMU_CPU=neoverse-n1 -e CI=1 -v "$PWD:/work" -w /work python:${{ matrix.python }} bash -c '
             python -m venv /tmp/env &&
             /tmp/env/bin/pip install numpy pytest ase &&
             /tmp/env/bin/pip install --no-index --no-deps --find-links dist congrust &&
             /tmp/env/bin/python -m pytest tests/python -q -rs -p no:cacheprovider'
-      - uses: actions/upload-artifact@v4
+
+  test-sdist:
+    needs: sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
         with:
-          name: wheel-${{ matrix.name }}
-          path: dist/*.whl
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - name: Install the sdist and test it
+        run: |
+          python -m venv test-env
+          test-env/bin/python -m pip install numpy pytest ase
+          test-env/bin/python -m pip install --no-deps dist/*.tar.gz
+          mkdir run && cp -r tests run/tests
+          cd run && ../test-env/bin/python -m pytest tests/python -q -rs

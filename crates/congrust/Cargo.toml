@@ -4,6 +4,9 @@ description = "Alignment of atomic structures"
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 nalgebra = "0.33"

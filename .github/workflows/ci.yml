@@ -41,14 +41,19 @@ jobs:
       - run: pytest tests/python -q -rs
 
   lint:
+    name: lint (py${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - run: pip install "ruff==0.17.6" "mypy==2.3.1" numpy maturin
       - run: maturin build --release --out dist
       - run: pip install "congrust @ file://$(ls $PWD/dist/*.whl)"

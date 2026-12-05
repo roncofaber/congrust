@@ -259,9 +259,8 @@ class Alignment(_Reducible):
     def inverse(self) -> Alignment:
         """The alignment of the reference onto the target that undoes this one.
 
-        Rotation is transposed, inversion kept, `translation = -s R^T t` (wrapped to
-        [-L/2, L/2) when periodic) and the permutation inverted; the metrics are those of the
-        original.
+        Rotation is transposed, inversion kept, `translation = -s R^T t` (wrapped along each cell
+        vector when periodic) and the permutation inverted; the metrics are those of the original.
         """
         _check_permutation(self.permutation)
         r, t = self.rotation, self.translation

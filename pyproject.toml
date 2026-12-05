@@ -7,8 +7,25 @@ name = "congrust"
 description = "Alignment of atomic structures"
 readme = "README.md"
 requires-python = ">=3.10"
+keywords = ["alignment", "atomic structures", "permutation", "periodic", "rotation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = ["numpy>=1.21"]
 dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/roncofaber/congrust"
 
 [project.optional-dependencies]
 ase = ["ase"]
