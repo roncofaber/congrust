@@ -13,7 +13,6 @@
 
 ## Planned
 
-- First release on PyPI and crates.io.
 - `PeriodicAlign` for triclinic cells.
 - Faster periodic branch and bound for larger cells.
 - Matching of angular-momentum (orbital) data attached to atoms.

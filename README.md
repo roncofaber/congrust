@@ -4,13 +4,12 @@ congrust aligns atomic structures: it finds the rotation, optional inversion and
 
 ## Install
 
-Until the first release, install from a checkout (Rust 1.88 or newer, Python 3.10 or newer):
-
 ```
-pip install .            # or ".[ase]" for ASE integration
+pip install congrust          # Python 3.10+; "congrust[ase]" for ASE integration
+cargo add congrust            # Rust 1.88+
 ```
 
-For development, `maturin develop --release` builds the extension in place; see [CONTRIBUTING.md](https://github.com/roncofaber/congrust/blob/main/CONTRIBUTING.md).
+To build from a checkout, see [CONTRIBUTING.md](https://github.com/roncofaber/congrust/blob/main/CONTRIBUTING.md).
 
 ## Quick start
 
