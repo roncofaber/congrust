@@ -1,3 +1,32 @@
+//! Alignment of atomic structures: the rotation, optional inversion and atom permutation that bring one structure onto another.
+//!
+//! Every method implements [`Aligner`] (`align`, `align_many`, `pairwise`) on [`Structure`] values that borrow their positions:
+//!
+//! ```
+//! use congrust::{Aligner, IterativeAlign, Structure};
+//!
+//! fn main() -> congrust::Result<()> {
+//!     let reference = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.5, 0.0], [0.0, 0.0, 2.0]];
+//!     let labels = ["O", "H", "H", "H"];
+//!     // The target is the reference rotated by 90 degrees about z, with its atoms listed in another order.
+//!     let target = [[-1.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, 0.0]];
+//!     let target_labels = ["H", "H", "H", "O"];
+//!
+//!     let reference = Structure::new(&reference).with_labels(&labels)?;
+//!     let target_structure = Structure::new(&target).with_labels(&target_labels)?;
+//!
+//!     let aligner = IterativeAlign::new().with_invert(false);
+//!     let alignment = aligner.align(&reference, &target_structure)?;
+//!     println!("distance {:.3e}, rmsd {:.3e}", alignment.distance(), alignment.rmsd());
+//!
+//!     let moved = alignment.apply(&target)?;
+//!     println!("first atom moved to {:?}", moved[0]);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Aligners: [`IterativeAlign`], [`SphericalAlign`], [`FrameAlign`], [`BranchBoundAlign`], [`BestOf`] and [`PeriodicAlign`]. [`MotifSearch`] finds a smaller structure inside a larger one and [`CommonSearch`] the largest common part of two structures. [`rotation`] gives Wigner D matrices. Conventions and the papers each method builds on are in the [README](https://github.com/roncofaber/congrust#readme).
+
 mod aligner;
 mod alignment;
 mod batch;

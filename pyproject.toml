@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.5,<2"]
+requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
@@ -7,6 +7,8 @@ name = "congrust"
 description = "Alignment of atomic structures"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 keywords = ["alignment", "atomic structures", "permutation", "periodic", "rotation"]
 classifiers = [
     "Development Status :: 3 - Alpha",

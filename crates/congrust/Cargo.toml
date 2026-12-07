@@ -4,7 +4,10 @@ description = "Alignment of atomic structures"
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/congrust"
+readme = "../../README.md"
 keywords.workspace = true
 categories.workspace = true
 

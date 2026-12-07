@@ -1,18 +1,18 @@
 # congrust
 
-congrust is a Rust library, with Python bindings, for aligning atomic structures: it finds the rotation, optional inversion and atom permutation that bring one structure onto another and reports the resulting distance.
+congrust aligns atomic structures: it finds the rotation, optional inversion and atom permutation that bring one structure onto another and reports the resulting distance. It is a Rust library with Python bindings, for clusters, periodic cells, motifs inside larger structures and common parts of two structures.
 
 ## Install
 
-No release has been published yet, so install from a checkout; this needs a Rust toolchain of 1.88 or newer and Python 3.10 or later.
+Until the first release, install from a checkout (Rust 1.88 or newer, Python 3.10 or newer):
 
 ```
-pip install .
+pip install .            # or ".[ase]" for ASE integration
 ```
 
-Add the `ase` extra (`pip install ".[ase]"`) for ASE integration. For development, `maturin develop --release` builds the extension in place.
+For development, `maturin develop --release` builds the extension in place; see [CONTRIBUTING.md](https://github.com/roncofaber/congrust/blob/main/CONTRIBUTING.md).
 
-## Usage
+## Quick start
 
 ```python
 import numpy as np
@@ -27,12 +27,28 @@ print(result.distance)        # ~0 for a rotated, shuffled copy
 aligned = result.apply(target)  # target moved onto reference
 ```
 
-When labels are given, for example the element in `congrust.Structure(positions, symbols)`, matching is restricted to atoms with equal labels; a structure has a label for every atom or for none, an unlabelled structure matches all atoms freely, and pairing a labelled with an unlabelled structure raises. Every method takes a `Structure`, an (n, 3) array or an `ase.Atoms` (element symbols become labels), and `Structure` also carries `weights` and a `cell` (any lattice; `PeriodicAlign` needs an orthorhombic one). Every aligner has `align(reference, target)`, `align_many(reference, targets)` and `pairwise(structures, others=None)`, and `congrust.align`, `congrust.align_many` and `congrust.pairwise` are shortcuts that take the method as an argument.
+Every aligner has `align(reference, target)`, `align_many(reference, targets)` and `pairwise(structures, others=None)`; `congrust.align`, `congrust.align_many` and `congrust.pairwise` take the method as an argument. Inputs are a `congrust.Structure` (positions, labels, weights, cell), an (n, 3) array or an `ase.Atoms` (element symbols become labels). Batch calls take a `threads` argument and give the same results for any thread count.
 
-Without a method the shortcuts use `BestOf([SphericalAlign(), FrameAlign()])`, or `PeriodicAlign()` when a structure carries a cell (an `ase.Atoms` with all `pbc` true counts). The defaults do not search mirror images or lattice symmetries: `invert=False` on every method and `symmetries=False` on `PeriodicAlign`, so pass `invert=True` (or `symmetries=True`) to a method that should. The shortcuts keep one default aligner per kind alive; an aligner caches its tables (the rotation grid of `SphericalAlign`, the inner aligner built for each label composition), so for control over that reuse hold your own aligner object and call its methods.
+Without a method the shortcuts use `BestOf([SphericalAlign(), FrameAlign()])`, or `PeriodicAlign()` when a structure carries a cell (an `ase.Atoms` with all `pbc` true counts). No method searches mirror images or lattice symmetries unless asked: pass `invert=True`, and `symmetries=True` on `PeriodicAlign`. An aligner caches its tables (rotation grid, per-label inner aligners), so hold one aligner object for repeated calls.
+
+## Methods
+
+| Method | Approach | Based on |
+|---|---|---|
+| `IterativeAlign` | Principal-axis starts refined by alternating assignment and rotation fits | [1-5] |
+| `SphericalAlign` | Gaussian overlap on a rotation grid by SO(3) FFT; every peak refined | [6, 7] |
+| `FrameAlign` | Candidate rotations from local atomic frames, refined | [10] |
+| `BranchBoundAlign` | Best-first branch and bound over rotations; returns a proven `lower_bound` | [6, 8, 9] |
+| `BestOf` | Runs several methods and keeps the lowest distance; a proven lower bound carries over | |
+| `PeriodicAlign` | Translation (and lattice symmetry) search in an orthorhombic cell, by FFT peaks (`fourier`) or branch and bound | [6, 8] |
+| `MotifSearch` | Best (or every) occurrence of a smaller structure inside a larger one | [10] |
+| `CommonSearch` | Largest set of atom pairs that one rigid motion brings within a tolerance | [10, 11] |
+
+`BranchBoundAlign` and `PeriodicAlign(method="branch_bound")` set `certified` when the distance is within `abs_tol + rel_tol * distance` of the global minimum; when the `max_cubes` budget runs out first the gap stays visible, or `strict=True` raises. Branch and bound suits small clusters; periodic branch and bound costs about 1 s per pair at 64 atoms and 19 s at 256. The `fourier` periodic method is fast but heuristic and can miss the global optimum on unrelated configurations. Known limits and plans are in [ROADMAP.md](https://github.com/roncofaber/congrust/blob/main/ROADMAP.md).
 
 ## Conventions
 
+- Labels: when given (for example element symbols), atoms only match atoms with an equal label. A structure has a label for every atom or for none; an unlabelled structure matches all atoms freely, and pairing a labelled with an unlabelled structure raises.
 - Units: coordinates, cells, `distance`, `max_deviation` and length settings such as `scale` are in the unit of the input and nothing is converted; `rmsd` is in the same unit.
 - Transform: `aligned = s * target[permutation] @ rotation.T + translation` with `s = -1` if `inverted`, so `translation` is absolute and acts on the target coordinates as given. For periodic results `aligned = wrap(...)` into the cell and the comparison with the reference is by minimum image. `result.apply(x)` does this for an array, `Structure` or `Atoms` and `result.inverse()` gives the reverse alignment. `permutation` indexes the caller's atoms of the target.
 - Metrics: `distance = sqrt(sum w_i |d_i|^2)`, `rmsd = sqrt(sum w_i |d_i|^2 / sum w_i)` and `max_deviation = max |d_i|` (unweighted), with `d_i` the displacement of atom i after alignment and `w_i = 1` without weights.
@@ -41,7 +57,9 @@ Without a method the shortcuts use `BestOf([SphericalAlign(), FrameAlign()])`, o
 - Cells: any non-singular lattice, a 3x3 array of lattice rows or a length-3 diagonal; `PeriodicAlign` supports orthorhombic cells only and raises `congrust.Error` otherwise. Periodic methods need the same cell on both structures and cluster methods reject a cell. `MotifSearch` and `CommonSearch` use only the cell of the larger structure (that of `b` when the sizes are equal, where both cells must then agree); a motif is always a finite set of atoms, so the cell of the smaller structure is ignored, and `periodic` of the result names the side whose cell was used.
 - Errors: every input or consistency error raises `congrust.Error`, a subclass of `ValueError`.
 
-In Rust the same verbs are the `Aligner` trait on `Structure` values that borrow their positions:
+## Rust
+
+The same verbs are the `Aligner` trait on `Structure` values that borrow their positions:
 
 ```rust
 use congrust::{Aligner, IterativeAlign, Structure};
@@ -65,12 +83,6 @@ fn main() -> congrust::Result<()> {
     Ok(())
 }
 ```
-
-`congrust.SphericalAlign(scale=0.8, lmax=10)` has the same interface and finds the rotation by an FFT over the rotation group instead of principal-axis starts. `congrust.FrameAlign()` builds candidate rotations from local atomic frames, and `congrust.BestOf([congrust.SphericalAlign(), congrust.FrameAlign()])` keeps the lowest distance of several methods. `congrust.BranchBoundAlign()` searches the whole rotation ball by branch and bound and returns a proven `lower_bound` with a `certified` flag: when it is true the distance is the global minimum within `abs_tol + rel_tol * distance`, and when the `max_cubes` budget runs out first the gap stays visible (or `strict=True` raises). It suits small clusters; `BestOf` keeps its certificate when another member wins.
-
-`congrust.PeriodicAlign()` aligns two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation (`symmetries=True`), and a permutation within labels, by minimum-image distance. The default `method="fourier"` finds translation peaks of the density overlap on an FFT grid and is fast but a heuristic, so it can miss the global optimum on unrelated configurations; `method="branch_bound"` searches the translations with proven bounds and returns `lower_bound` and `certified` as above. Branch and bound costs about 1 s per pair at 64 atoms, about 19 s at 256, and over 10 minutes at 256 atoms with symmetries at the default `max_cubes`, so lower `max_cubes` for larger systems. Each prepared structure keeps about 577 bytes per atom per label of structure factors, and a batch keeps all of them in memory.
-
-Batch calls (`align_many`, `pairwise`) take a `threads` argument and give the same results for any thread count.
 
 ## Rotating angular-momentum data
 
@@ -114,3 +126,21 @@ moved = common.apply(b)                                # b moved onto a
 ```
 
 `pairs_a` and `pairs_b` give the matched atoms and `unmatched_a` and `unmatched_b` the rest; every pair is within `tolerance` after the motion and `rmsd` is taken over the matched pairs. The frames method also handles a periodic cell (of the larger structure, `b` when equal) and returns the best match it finds; `periodic` of the result is `'a'` or `'b'` and names the structure that `images` unwrap (the larger one). `method="exact"` searches a consistency graph, reports a proven `upper_bound` (`certified` when the match reaches it) and does not support a cell; when it reaches `max_nodes` or `max_expansions` it returns the frames result with `exact_completed=False`, or raises with `strict=True`.
+
+## References
+
+1. W. Kabsch, "A solution for the best rotation to relate two sets of vectors", Acta Cryst. A 32, 922 (1976). [doi:10.1107/S0567739476001873](https://doi.org/10.1107/S0567739476001873)
+2. D. L. Theobald, "Rapid calculation of RMSDs using a quaternion-based characteristic polynomial", Acta Cryst. A 61, 478 (2005). [doi:10.1107/S0108767305015266](https://doi.org/10.1107/S0108767305015266)
+3. P. Liu, D. K. Agrafiotis, D. L. Theobald, "Fast determination of the optimal rotational matrix for macromolecular superpositions", J. Comput. Chem. 31, 1561 (2010). [doi:10.1002/jcc.21439](https://doi.org/10.1002/jcc.21439)
+4. R. Jonker, A. Volgenant, "A shortest augmenting path algorithm for dense and sparse linear assignment problems", Computing 38, 325 (1987). [doi:10.1007/BF02278710](https://doi.org/10.1007/BF02278710)
+5. D. F. Crouse, "On implementing 2D rectangular assignment algorithms", IEEE Trans. Aerosp. Electron. Syst. 52, 1679 (2016). [doi:10.1109/TAES.2016.140952](https://doi.org/10.1109/TAES.2016.140952)
+6. M. Griffiths, S. P. Niblett, D. J. Wales, "Optimal alignment of structures for finite and periodic systems", J. Chem. Theory Comput. 13, 4914 (2017). [doi:10.1021/acs.jctc.7b00543](https://doi.org/10.1021/acs.jctc.7b00543)
+7. P. J. Kostelec, D. N. Rockmore, "FFTs on the rotation group", J. Fourier Anal. Appl. 14, 145 (2008). [doi:10.1007/s00041-008-9013-5](https://doi.org/10.1007/s00041-008-9013-5)
+8. R. I. Hartley, F. Kahl, "Global optimization through rotation space search", Int. J. Comput. Vis. 82, 64 (2009). [doi:10.1007/s11263-008-0186-9](https://doi.org/10.1007/s11263-008-0186-9)
+9. J. Yang, H. Li, D. Campbell, Y. Jia, "Go-ICP: A globally optimal solution to 3D ICP point-set registration", IEEE Trans. Pattern Anal. Mach. Intell. 38, 2241 (2016). [doi:10.1109/TPAMI.2015.2513405](https://doi.org/10.1109/TPAMI.2015.2513405)
+10. M. Gunde, N. Salles, A. Hémeryck, L. Martin-Samos, "IRA: A shape matching approach for recognition and comparison of generic atomic patterns", J. Chem. Inf. Model. 61, 5446 (2021). [doi:10.1021/acs.jcim.1c00567](https://doi.org/10.1021/acs.jcim.1c00567); code: [IterativeRotationsAssignments](https://github.com/mammasmias/IterativeRotationsAssignments)
+11. E. Tomita, Y. Sutani, T. Higashi, S. Takahashi, M. Wakatsuki, "A simple and faster branch-and-bound algorithm for finding a maximum clique", WALCOM 2010, LNCS 5942, 191 (2010). [doi:10.1007/978-3-642-11440-3_18](https://doi.org/10.1007/978-3-642-11440-3_18)
+
+## License
+
+Licensed under either of [Apache License 2.0](https://github.com/roncofaber/congrust/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/roncofaber/congrust/blob/main/LICENSE-MIT) at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in congrust, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
