@@ -127,6 +127,10 @@ moved = common.apply(b)                                # b moved onto a
 
 `pairs_a` and `pairs_b` give the matched atoms and `unmatched_a` and `unmatched_b` the rest; every pair is within `tolerance` after the motion and `rmsd` is taken over the matched pairs. The frames method also handles a periodic cell (of the larger structure, `b` when equal) and returns the best match it finds; `periodic` of the result is `'a'` or `'b'` and names the structure that `images` unwrap (the larger one). `method="exact"` searches a consistency graph, reports a proven `upper_bound` (`certified` when the match reaches it) and does not support a cell; when it reaches `max_nodes` or `max_expansions` it returns the frames result with `exact_completed=False`, or raises with `strict=True`.
 
+## Citing
+
+If you use congrust, cite it with the metadata in [CITATION.cff](https://github.com/roncofaber/congrust/blob/main/CITATION.cff) and the papers of the methods you use.
+
 ## References
 
 1. W. Kabsch, "A solution for the best rotation to relate two sets of vectors", Acta Cryst. A 32, 922 (1976). [doi:10.1107/S0567739476001873](https://doi.org/10.1107/S0567739476001873)
@@ -138,8 +142,14 @@ moved = common.apply(b)                                # b moved onto a
 7. P. J. Kostelec, D. N. Rockmore, "FFTs on the rotation group", J. Fourier Anal. Appl. 14, 145 (2008). [doi:10.1007/s00041-008-9013-5](https://doi.org/10.1007/s00041-008-9013-5)
 8. R. I. Hartley, F. Kahl, "Global optimization through rotation space search", Int. J. Comput. Vis. 82, 64 (2009). [doi:10.1007/s11263-008-0186-9](https://doi.org/10.1007/s11263-008-0186-9)
 9. J. Yang, H. Li, D. Campbell, Y. Jia, "Go-ICP: A globally optimal solution to 3D ICP point-set registration", IEEE Trans. Pattern Anal. Mach. Intell. 38, 2241 (2016). [doi:10.1109/TPAMI.2015.2513405](https://doi.org/10.1109/TPAMI.2015.2513405)
-10. M. Gunde, N. Salles, A. Hémeryck, L. Martin-Samos, "IRA: A shape matching approach for recognition and comparison of generic atomic patterns", J. Chem. Inf. Model. 61, 5446 (2021). [doi:10.1021/acs.jcim.1c00567](https://doi.org/10.1021/acs.jcim.1c00567); code: [IterativeRotationsAssignments](https://github.com/mammasmias/IterativeRotationsAssignments)
+10. M. Gunde, N. Salles, A. Hémeryck, L. Martin-Samos, "IRA: A shape matching approach for recognition and comparison of generic atomic patterns", J. Chem. Inf. Model. 61, 5446 (2021). [doi:10.1021/acs.jcim.1c00567](https://doi.org/10.1021/acs.jcim.1c00567)
 11. E. Tomita, Y. Sutani, T. Higashi, S. Takahashi, M. Wakatsuki, "A simple and faster branch-and-bound algorithm for finding a maximum clique", WALCOM 2010, LNCS 5942, 191 (2010). [doi:10.1007/978-3-642-11440-3_18](https://doi.org/10.1007/978-3-642-11440-3_18)
+
+## Acknowledgements
+
+- [fastoverlap](https://github.com/matthewghgriffiths/fastoverlap) by M. Griffiths, the implementation accompanying [6], inspired this work and served to check results during development. congrust is an independent implementation written from the papers and contains no fastoverlap code.
+- [IterativeRotationsAssignments](https://github.com/mammasmias/IterativeRotationsAssignments), the implementation accompanying [10], inspired `FrameAlign`, `MotifSearch` and the frames method of `CommonSearch`.
+- congrust builds on [nalgebra](https://nalgebra.rs), [RustFFT](https://github.com/ejmahler/RustFFT), [Rayon](https://github.com/rayon-rs/rayon), [PyO3](https://pyo3.rs), [rust-numpy](https://github.com/PyO3/rust-numpy) and [maturin](https://www.maturin.rs).
 
 ## License
 
