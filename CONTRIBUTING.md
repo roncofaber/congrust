@@ -35,11 +35,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p congrust --no-deps
 - Alignment results are deterministic; a change that alters them must say which results change and why.
 - The extension and `python/congrust` exchange positional tuples documented at the top of `crates/congrust-py/src/convert.rs`; change both sides together.
 - Keep `python/congrust/_core.pyi` in line with the extension (stubtest checks it).
-- Add a line to `CHANGELOG.md` under `[Unreleased]`.
+- Add a line to `CHANGELOG.md` under the upcoming version.
 
 ## Releases
 
-Bump the version in `Cargo.toml`, move the `[Unreleased]` changelog entries under the new version, and push a `vX.Y.Z` tag. The Wheels workflow builds and tests the wheels and sdist, then publishes to PyPI and crates.io.
+Set the version in `Cargo.toml` (the Python package takes it from there), date its `CHANGELOG.md` section, and push a `vX.Y.Z` tag. The Wheels workflow builds and tests the wheels and sdist, then publishes to PyPI and crates.io.
 
 ## License
 
