@@ -25,7 +25,7 @@
 //! }
 //! ```
 //!
-//! Aligners: [`IterativeAlign`], [`SphericalAlign`], [`FrameAlign`], [`BranchBoundAlign`], [`BestOf`] and [`PeriodicAlign`]. [`MotifSearch`] finds a smaller structure inside a larger one and [`CommonSearch`] the largest common part of two structures. [`rotation`] gives Wigner D matrices. Conventions and the papers each method builds on are in the [README](https://github.com/roncofaber/congrust#readme).
+//! Aligners: [`IterativeAlign`], [`SphericalAlign`], [`FrameAlign`], [`BranchBoundAlign`], [`BestOf`] and [`PeriodicAlign`]. [`MotifSearch`] finds a smaller structure inside a larger one and [`CommonSearch`] the largest common part of two structures. [`rotation`] gives Wigner D matrices. Conventions are in the [documentation](https://github.com/roncofaber/congrust/blob/main/docs/README.md) and the papers each method builds on in the [README](https://github.com/roncofaber/congrust#references).
 
 mod aligner;
 mod alignment;

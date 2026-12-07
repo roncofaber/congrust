@@ -43,4 +43,4 @@ Set the version in `Cargo.toml` (the Python package takes it from there), date i
 
 ## License
 
-Contributions are dual licensed under MIT or Apache-2.0, as described in the README.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in congrust, as defined in the Apache-2.0 license, shall be dual licensed under MIT or Apache-2.0, without any additional terms or conditions.
