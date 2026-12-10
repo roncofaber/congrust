@@ -750,6 +750,18 @@ def _real(value, name):
         raise Error(f"{name} must be a number, got {value!r}") from None
 
 
+def _centres(centres):
+    if centres is None:
+        return None
+    if isinstance(centres, (str, bytes)):
+        raise Error("centres must be a sequence of motif atom indices")
+    try:
+        centres = list(centres)
+    except TypeError:
+        raise Error("centres must be a sequence of motif atom indices") from None
+    return [_count(c, "centres", 0) for c in centres]
+
+
 class MotifSearch(_Settings):
     """Finds a smaller structure (the motif) inside a larger one, a cluster or a periodic box.
 
@@ -761,7 +773,9 @@ class MotifSearch(_Settings):
     Structures with weights are rejected.
 
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
-    nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
+    nearest the motif centroid, or of each motif atom indexed by `centres`; each runs the whole
+    search, `align` keeps the lowest distance (ties to the earlier centre) and `find_all` pools
+    the matches. Frames from ordered pairs among the `k_ref` motif atoms nearest
     that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
     pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`) are matched
     to frames around each centre within `cutoff_factor` times the largest
@@ -784,19 +798,22 @@ class MotifSearch(_Settings):
 
     def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.5,
                  n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
-                 strict: bool = False):
+                 strict: bool = False, centres: Sequence[int] | None = None):
         self._core = _core.Motif(
             _flag(invert, "invert"), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
             _count(n_frames, "n_frames", 1), _count(n_per_centre, "n_per_centre", 1),
-            _count(max_iter, "max_iter", 1), _flag(strict, "strict"),
+            _count(max_iter, "max_iter", 1), _flag(strict, "strict"), _centres(centres),
         )
 
-    _settings = ("invert", "k_ref", "cutoff_factor", "n_frames", "n_per_centre", "max_iter", "strict")
+    _settings = (
+        "invert", "k_ref", "cutoff_factor", "n_frames", "n_per_centre", "max_iter", "strict",
+        "centres",
+    )
 
     def __reduce__(self):
         return (MotifSearch, (
             self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.n_per_centre,
-            self.max_iter, self.strict,
+            self.max_iter, self.strict, self.centres,
         ))
 
     @property
@@ -826,6 +843,11 @@ class MotifSearch(_Settings):
     @property
     def strict(self) -> bool:
         return self._core.strict
+
+    @property
+    def centres(self) -> tuple[int, ...] | None:
+        centres = self._core.centres
+        return None if centres is None else tuple(centres)
 
     def align(self, motif: StructureLike, structure: StructureLike) -> MotifMatch:
         """The best match of the smaller of `motif` and `structure` inside the larger."""

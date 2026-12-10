@@ -26,6 +26,8 @@ Whichever structure is smaller is the motif and `swapped` records that the large
 
 Candidates are scored within 1.2 times the motif's radius around its central atom and, when `cutoff_factor` (default 1.5) is larger, again within that factor, keeping the better fit, so a motif atom displaced outward by up to about that factor is still found without worsening tight matches; raise it for motifs that are strongly distorted in the target.
 
+The central atom is the motif atom nearest its centroid; `centres=[i, j, ...]` runs the search from each listed motif atom instead, which finds motifs whose central atom is itself displaced in the target, at a cost that grows with the number of centres.
+
 ## Largest common part of two structures
 
 `congrust.CommonSearch(tolerance)` finds the largest set of same-label atom pairs that one rigid motion brings within `tolerance`, when each structure has atoms the other lacks:

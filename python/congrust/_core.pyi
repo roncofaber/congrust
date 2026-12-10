@@ -152,9 +152,10 @@ class Motif:
     n_per_centre: int
     max_iter: int
     strict: bool
+    centres: list[int] | None
     def __new__(
         cls, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int, n_per_centre: int,
-        max_iter: int, strict: bool,
+        max_iter: int, strict: bool, centres: list[int] | None,
     ) -> Self: ...
     def align(self, motif: _In, target: _In) -> _Match: ...
     def find_all(

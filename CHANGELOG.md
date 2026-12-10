@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `MotifSearch` `centres` (Rust `with_centres`) searches from each listed motif atom and keeps the best match, finding motifs whose central atom is displaced in the target.
+
 ### Changed
 
 - `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2) and scores in a second, wider pass beside the 1.2 one, which finds motifs with outer atoms displaced beyond 1.2 times the motif radius and never fits worse than 1.2 alone.

@@ -258,7 +258,7 @@ def test_aligners_have_a_repr():
     )
     assert repr(congrust.MotifSearch(k_ref=3)) == (
         "MotifSearch(invert=False, k_ref=3, cutoff_factor=1.5, n_frames=8, n_per_centre=8, "
-        "max_iter=50, strict=False)"
+        "max_iter=50, strict=False, centres=None)"
     )
     assert repr(congrust.CommonSearch(0.5)).startswith(
         "CommonSearch(tolerance=0.5, method='frames', invert=False"

@@ -20,7 +20,7 @@ use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, CUTOFF_SL
 use crate::structure::{reject_weights, search_cell, search_labels};
 use crate::{Error, Label, MotifMatch, Point, Result, Side, Structure};
 
-/// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid; frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
+/// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid (or of each motif atom given by `with_centres`); frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
 #[derive(Debug, Clone)]
 pub struct MotifSearch {
     invert: bool,
@@ -30,6 +30,7 @@ pub struct MotifSearch {
     n_per_centre: usize,
     max_iter: usize,
     strict: bool,
+    centres: Option<Vec<usize>>,
 }
 
 impl Default for MotifSearch {
@@ -48,6 +49,7 @@ impl MotifSearch {
             n_per_centre: 8,
             max_iter: 50,
             strict: false,
+            centres: None,
         }
     }
 
@@ -114,6 +116,24 @@ impl MotifSearch {
         self
     }
 
+    /// Motif atoms to use as central atoms in place of the one nearest the centroid. Each runs the whole search, and `align` keeps the lowest distance (ties to the earlier centre), while `find_all` pools the matches of all centres. Indices refer to the motif, the smaller structure; they must be distinct and are checked against its size at search time.
+    pub fn with_centres(mut self, centres: Vec<usize>) -> Result<Self> {
+        if centres.is_empty() {
+            return Err(Error::InvalidParameter(
+                "centres must name at least one motif atom".into(),
+            ));
+        }
+        for (k, &c) in centres.iter().enumerate() {
+            if centres[..k].contains(&c) {
+                return Err(Error::InvalidParameter(format!(
+                    "centres lists motif atom {c} more than once"
+                )));
+            }
+        }
+        self.centres = Some(centres);
+        Ok(self)
+    }
+
     pub fn invert(&self) -> bool {
         self.invert
     }
@@ -140,6 +160,10 @@ impl MotifSearch {
 
     pub fn strict(&self) -> bool {
         self.strict
+    }
+
+    pub fn centres(&self) -> Option<&[usize]> {
+        self.centres.as_deref()
     }
 }
 
@@ -242,9 +266,14 @@ impl Motif {
         (self.basis.len() > self.n_plain).then_some(&self.basis[..])
     }
 
-    fn new(points: &[Point], k_ref: usize, ids: Vec<u32>) -> (Motif, usize) {
+    fn new(
+        points: &[Point],
+        k_ref: usize,
+        ids: Vec<u32>,
+        central: Option<usize>,
+    ) -> (Motif, usize) {
         let (centred, centroid) = centered(points);
-        let central = central_atom(&centred);
+        let central = central.unwrap_or_else(|| central_atom(&centred));
         let c = points[central];
         let relative: Vec<Point> = points.iter().map(|&p| sub(p, c)).collect();
         let mut basis: Vec<u32> = (0..points.len() as u32)
@@ -350,25 +379,21 @@ impl MotifSearch {
         cell: Option<&Cell>,
         ws: &mut MotifWorkspace,
     ) -> Result<MotifMatch> {
-        self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let candidates = run.candidates(run.motif.plain_basis(), false, ws)?;
-            let plain = if candidates.is_empty() {
-                None
-            } else {
-                Some(run.refine(&candidates, ws)?)
-            };
-            let mut extended = None;
-            if let Some(basis) = run.motif.extended_basis() {
-                let candidates = run.candidates(basis, false, ws)?;
-                if !candidates.is_empty() {
-                    extended = Some(run.refine(&candidates, ws)?);
+        self.with_run(a, a_labels, b, b_labels, cell, |runs, swapped| {
+            let mut best: Option<(&Run, Found)> = None;
+            for run in runs {
+                if let Some(found) = run.best_frame_match(ws)? {
+                    if best
+                        .as_ref()
+                        .is_none_or(|(_, b)| found.distance < b.distance)
+                    {
+                        best = Some((run, found));
+                    }
                 }
             }
-            let found = match (plain, extended) {
-                (Some(p), Some(e)) if improves(e.distance, p.distance) => e,
-                (Some(p), _) => p,
-                (None, Some(e)) => e,
-                (None, None) => run.no_candidates(ws)?,
+            let (run, found) = match best {
+                Some(best) => best,
+                None => no_candidates(runs, ws)?,
             };
             run.finish(found, swapped)
         })
@@ -428,38 +453,16 @@ impl MotifSearch {
                 "max_rmsd must be a non-negative number".into(),
             ));
         }
-        self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let candidates = run.candidates(run.motif.plain_basis(), true, ws)?;
+        self.with_run(a, a_labels, b, b_labels, cell, |runs, swapped| {
+            let run = &runs[0];
             let mut found: Vec<Found> = Vec::new();
             let mut ranks = vec![0u32; run.points.len()];
-            let n_tight = candidates.iter().take_while(|c| !c.wide).count();
-            for c in &candidates {
-                let f = run.refine_one(c, ranks[c.centre], ws)?;
-                ranks[c.centre] += 1;
-                let repeated = c.wide
-                    && found[..n_tight]
-                        .iter()
-                        .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
-                if !repeated {
-                    found.push(f);
-                }
+            let mut any = false;
+            for r in runs {
+                any |= r.refine_all(&mut found, &mut ranks, ws)?;
             }
-            let extended = match run.motif.extended_basis() {
-                Some(basis) => run.candidates(basis, true, ws)?,
-                None => Vec::new(),
-            };
-            for c in &extended {
-                let f = run.refine_one(c, ranks[c.centre], ws)?;
-                ranks[c.centre] += 1;
-                let repeated = found
-                    .iter()
-                    .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
-                if !repeated {
-                    found.push(f);
-                }
-            }
-            if candidates.is_empty() && extended.is_empty() {
-                found.push(run.no_candidates(ws)?);
+            if !any {
+                found.push(no_candidates(runs, ws)?.1);
             }
             found.sort_by(|x, y| {
                 x.distance
@@ -525,7 +528,7 @@ impl MotifSearch {
         b: &[Point],
         b_labels: &[L],
         cell: Option<&Cell>,
-        f: impl FnOnce(&Run<'_>, bool) -> Result<T>,
+        f: impl FnOnce(&[Run<'_>], bool) -> Result<T>,
     ) -> Result<T> {
         for (points, labels) in [(a, a_labels), (b, b_labels)] {
             if points.len() != labels.len() {
@@ -565,21 +568,37 @@ impl MotifSearch {
             }
         }
         let counts: Vec<usize> = motif_groups.iter().map(|m| m.len()).collect();
-        let (motif, central) = Motif::new(motif_points, self.k_ref, ids);
-        let run = Run {
-            cfg: self,
-            central_id: motif.ids[central],
-            motif,
-            ref_groups: motif_groups,
-            counts,
-            target_ids,
-            n_ids,
-            points,
-            motif_points,
-            cell,
+        let centres: Vec<Option<usize>> = match &self.centres {
+            None => vec![None],
+            Some(centres) => {
+                if let Some(&c) = centres.iter().find(|&&c| c >= motif_points.len()) {
+                    return Err(Error::InvalidParameter(format!(
+                        "centres index {c} is out of range for a motif of {} atoms",
+                        motif_points.len()
+                    )));
+                }
+                centres.iter().map(|&c| Some(c)).collect()
+            }
         };
-
-        f(&run, swapped)
+        let runs: Vec<Run> = centres
+            .into_iter()
+            .map(|centre| {
+                let (motif, central) = Motif::new(motif_points, self.k_ref, ids.clone(), centre);
+                Run {
+                    cfg: self,
+                    central_id: motif.ids[central],
+                    motif,
+                    ref_groups: motif_groups.clone(),
+                    counts: counts.clone(),
+                    target_ids: target_ids.clone(),
+                    n_ids,
+                    points,
+                    motif_points,
+                    cell,
+                }
+            })
+            .collect();
+        f(&runs, swapped)
     }
 }
 
@@ -643,11 +662,65 @@ impl Run<'_> {
         Ok(found)
     }
 
-    fn no_candidates(&self, ws: &mut MotifWorkspace) -> Result<Found> {
-        if self.cfg.strict {
-            return Err(Error::Degenerate(self.no_candidates_cause().into()));
+    /// The better of the refined plain-basis and extended-basis matches, or `None` when neither basis gives a frame candidate.
+    fn best_frame_match(&self, ws: &mut MotifWorkspace) -> Result<Option<Found>> {
+        let candidates = self.candidates(self.motif.plain_basis(), false, ws)?;
+        let plain = if candidates.is_empty() {
+            None
+        } else {
+            Some(self.refine(&candidates, ws)?)
+        };
+        let mut extended = None;
+        if let Some(basis) = self.motif.extended_basis() {
+            let candidates = self.candidates(basis, false, ws)?;
+            if !candidates.is_empty() {
+                extended = Some(self.refine(&candidates, ws)?);
+            }
         }
-        self.fallback(ws)
+        Ok(match (plain, extended) {
+            (Some(p), Some(e)) if improves(e.distance, p.distance) => Some(e),
+            (Some(p), _) => Some(p),
+            (None, e) => e,
+        })
+    }
+
+    /// Adds the `find_all` matches of this centre to `found`, dropping those that repeat a match of an earlier centre, wide-pass matches that repeat a tight-pass one, and extended-basis matches that repeat any; returns whether there was a frame candidate.
+    fn refine_all(
+        &self,
+        found: &mut Vec<Found>,
+        ranks: &mut [u32],
+        ws: &mut MotifWorkspace,
+    ) -> Result<bool> {
+        let repeats = |seen: &[Found], f: &Found| {
+            seen.iter()
+                .any(|t| t.inverted == f.inverted && t.permutation == f.permutation)
+        };
+        let start = found.len();
+        let candidates = self.candidates(self.motif.plain_basis(), true, ws)?;
+        let mut tight_end = start;
+        for c in &candidates {
+            let f = self.refine_one(c, ranks[c.centre], ws)?;
+            ranks[c.centre] += 1;
+            let scope = if c.wide { tight_end } else { start };
+            if !repeats(&found[..scope], &f) {
+                found.push(f);
+            }
+            if !c.wide {
+                tight_end = found.len();
+            }
+        }
+        let extended = match self.motif.extended_basis() {
+            Some(basis) => self.candidates(basis, true, ws)?,
+            None => Vec::new(),
+        };
+        for c in &extended {
+            let f = self.refine_one(c, ranks[c.centre], ws)?;
+            ranks[c.centre] += 1;
+            if !repeats(found, &f) {
+                found.push(f);
+            }
+        }
+        Ok(!(candidates.is_empty() && extended.is_empty()))
     }
 
     fn radius(&self, factor: f64) -> f64 {
@@ -949,19 +1022,14 @@ impl Run<'_> {
         );
     }
 
-    fn no_candidates_cause(&self) -> &'static str {
+    fn has_usable_basis(&self) -> bool {
         let m = &self.motif;
-        let usable = m.axis.is_some()
+        m.axis.is_some()
             || m.plain_basis().iter().any(|&i| {
                 m.plain_basis().iter().any(|&j| {
                     i != j && frame(m.relative[i as usize], m.relative[j as usize]).is_some()
                 })
-            });
-        if usable {
-            "no frame candidates: no target atom with the central label has a usable atom or atom pair of the motif labels around it"
-        } else {
-            "no frame candidates: the motif has no atom away from its central atom, or its atoms nearest the central atom are collinear with it while farther ones are not"
-        }
+            })
     }
 
     fn found(
@@ -1051,7 +1119,7 @@ impl Run<'_> {
     }
 
     /// Principal-axes starts of the motif against the widened environment of every centre.
-    fn fallback(&self, ws: &mut MotifWorkspace) -> Result<Found> {
+    fn fallback(&self, ws: &mut MotifWorkspace) -> Result<Option<Found>> {
         let mut best: Option<Found> = None;
         for centre in 0..self.points.len() {
             if self.target_ids[centre] != self.central_id {
@@ -1090,8 +1158,35 @@ impl Run<'_> {
                 ));
             }
         }
-        best.ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
+        Ok(best)
     }
+}
+
+/// The principal-axes fallback of the run with the lowest distance (ties to the earlier one), or the `strict` error.
+fn no_candidates<'r, 'a>(
+    runs: &'r [Run<'a>],
+    ws: &mut MotifWorkspace,
+) -> Result<(&'r Run<'a>, Found)> {
+    if runs[0].cfg.strict {
+        let cause = if runs.iter().any(Run::has_usable_basis) {
+            "no frame candidates: no target atom with the central label has a usable atom or atom pair of the motif labels around it"
+        } else {
+            "no frame candidates: the motif has no atom away from its central atom, or its atoms nearest the central atom are collinear with it while farther ones are not"
+        };
+        return Err(Error::Degenerate(cause.into()));
+    }
+    let mut best: Option<(&Run, Found)> = None;
+    for run in runs {
+        if let Some(found) = run.fallback(ws)? {
+            if best
+                .as_ref()
+                .is_none_or(|(_, b)| found.distance < b.distance)
+            {
+                best = Some((run, found));
+            }
+        }
+    }
+    best.ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
 }
 
 #[cfg(test)]
@@ -1258,8 +1353,8 @@ mod tests {
                         ..MotifWorkspace::default()
                     };
                     search
-                        .with_run(&motif, &ml, &host, &hl, None, |run, _| {
-                            run.candidates(run.motif.plain_basis(), per_centre, &mut ws)
+                        .with_run(&motif, &ml, &host, &hl, None, |runs, _| {
+                            runs[0].candidates(runs[0].motif.plain_basis(), per_centre, &mut ws)
                         })
                         .unwrap()
                 };

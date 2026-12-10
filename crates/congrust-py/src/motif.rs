@@ -83,13 +83,16 @@ pub(crate) struct Motif {
     max_iter: usize,
     #[pyo3(get)]
     strict: bool,
+    #[pyo3(get)]
+    centres: Option<Vec<usize>>,
     method: MotifSearch,
 }
 
 #[pymethods]
 impl Motif {
     #[new]
-    #[pyo3(signature = (invert, k_ref, cutoff_factor, n_frames, n_per_centre, max_iter, strict))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (invert, k_ref, cutoff_factor, n_frames, n_per_centre, max_iter, strict, centres))]
     fn new(
         invert: bool,
         k_ref: usize,
@@ -98,8 +101,9 @@ impl Motif {
         n_per_centre: usize,
         max_iter: usize,
         strict: bool,
+        centres: Option<Vec<usize>>,
     ) -> PyResult<Self> {
-        let method = MotifSearch::new()
+        let mut method = MotifSearch::new()
             .with_invert(invert)
             .with_k_ref(k_ref)
             .and_then(|m| m.with_cutoff_factor(cutoff_factor))
@@ -108,6 +112,9 @@ impl Motif {
             .and_then(|m| m.with_max_iter(max_iter))
             .map_err(core_error)?
             .with_strict(strict);
+        if let Some(centres) = &centres {
+            method = method.with_centres(centres.clone()).map_err(core_error)?;
+        }
         Ok(Motif {
             invert,
             k_ref,
@@ -116,6 +123,7 @@ impl Motif {
             n_per_centre,
             max_iter,
             strict,
+            centres,
             method,
         })
     }

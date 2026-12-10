@@ -226,10 +226,17 @@ def test_settings_and_pickle(rng):
     for bad in ({"k_ref": 1}, {"n_per_centre": 0}, {"cutoff_factor": 0.5}):
         with pytest.raises(ValueError):
             congrust.MotifSearch(**bad)
+    for bad, cause in (([], "at least one"), ([1, 1], "more than once"), (["a"], "integer")):
+        with pytest.raises(congrust.Error, match=cause):
+            congrust.MotifSearch(centres=bad)
+    with pytest.raises(congrust.Error, match="out of range"):
+        congrust.MotifSearch(centres=[0, 5]).align(S(MOTIF), S(rng.normal(size=(8, 3))))
     clone = pickle.loads(pickle.dumps(search))
     assert (clone.invert, clone.k_ref, clone.n_per_centre, clone.strict) == (
         False, 3, 2, True,
     )
+    centred = congrust.MotifSearch(centres=[2, 0])
+    assert pickle.loads(pickle.dumps(centred)).centres == (2, 0)
 
     target, symbols = plant(rng, np.zeros(3), far_extras(rng, 2, np.zeros(3)), ["A", "B"])
     result = congrust.MotifSearch().align(S(MOTIF, SYMBOLS), S(target, symbols))
@@ -308,3 +315,35 @@ def test_default_radius_scores_a_displaced_outer_atom(rng):
         shuffled = (target @ random_rotation(rng).T)[order]
         result = congrust.MotifSearch().align(S(motif), S(shuffled))
         np.testing.assert_array_equal(order[result.permutation], np.arange(6))
+
+
+def test_second_centre_finds_a_displaced_central_atom():
+    rng = np.random.default_rng(0)
+    host = []
+    while len(host) < 40:
+        p = rng.uniform(-3.5, 3.5, 3)
+        if all(np.linalg.norm(p - q) >= 2.0 for q in host):
+            host.append(p)
+    host = np.array(host)
+    labels = rng.integers(0, 2, len(host))
+    nn = np.sort(np.linalg.norm(host[:, None] - host[None], axis=2), 1)[:, 1].mean()
+    c = int(np.argmin(np.linalg.norm(host, axis=1)))
+    planted = np.argsort(((host - host[c]) ** 2).sum(1))[:13][rng.permutation(13)]
+    shift = rng.normal(size=3)
+    distorted = host.copy()
+    distorted[c] += 0.5 * nn * shift / np.linalg.norm(shift)
+    distorted += rng.normal(size=host.shape) * 0.01
+    motif = host[planted] @ random_rotation(rng).T + rng.normal(size=3)
+    c0, c1 = np.argsort(np.linalg.norm(motif - motif.mean(0), axis=1), kind="stable")[:2]
+    m, h = S(motif, labels[planted]), S(distorted, labels)
+
+    def run(centres=None):
+        return congrust.MotifSearch(invert=True, centres=centres).align(m, h)
+
+    default, first, second, both = run(), run([c0]), run([c1]), run([c0, c1])
+    assert set(default.permutation) != set(planted)
+    assert set(both.permutation) == set(planted)
+    assert (first.distance, list(first.permutation)) == (default.distance, list(default.permutation))
+    assert both.distance == min(default.distance, second.distance)
+    found = congrust.MotifSearch(invert=True, centres=[c0, c1]).find_all(m, h, top_k=1)
+    assert set(found[0].permutation) == set(planted)
