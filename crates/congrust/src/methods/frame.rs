@@ -151,7 +151,7 @@ impl FrameKernel {
         Ok(self)
     }
 
-    /// With `strict`, a pair with no frame candidates is an `Error::Degenerate` instead of principal-axes starts tagged `Source::Fallback`.
+    /// With `strict`, a pair with no frame candidates is an `Error::Degenerate` instead of principal-axes starts tagged `Source::Fallback`. A candidate found only by the extended basis counts: its refined result is returned and `strict` does not raise.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self

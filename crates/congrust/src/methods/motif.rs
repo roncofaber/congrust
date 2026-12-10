@@ -69,7 +69,7 @@ impl MotifSearch {
         Ok(self)
     }
 
-    /// Candidates are also scored in environments of `cutoff_factor` times the largest distance of a motif atom from its central atom, beside the tight pass at 1.2 times, and the wide result wins only if it fits better.
+    /// Candidates are also scored in environments of `cutoff_factor` times the largest distance of a motif atom from its central atom, beside the tight pass at `min(cutoff_factor, 1.2)` times, and the wide result wins only if it fits better. `align` and `align_many` are never worse than the tight pass alone when it has a candidate; `find_all` only adds results. The wide radius is capped at half the shortest cell width, the tight one is an error beyond it.
     pub fn with_cutoff_factor(mut self, cutoff_factor: f64) -> Result<Self> {
         if !(cutoff_factor.is_finite() && cutoff_factor >= 1.0) {
             return Err(Error::InvalidParameter(format!(
@@ -110,13 +110,13 @@ impl MotifSearch {
         Ok(self)
     }
 
-    /// With `strict`, a search with no frame candidates is an `Error::Degenerate` instead of principal-axes starts tagged `Source::Fallback`.
+    /// With `strict`, a search with no frame candidates is an `Error::Degenerate` instead of principal-axes starts tagged `Source::Fallback`. A candidate found only by the wide pass or the extended basis counts: its refined result is returned and `strict` does not raise.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
     }
 
-    /// Motif atoms to use as central atoms in place of the one nearest the centroid. Each runs the whole search, and `align` keeps the lowest distance (ties to the earlier centre), while `find_all` pools the matches of all centres. Indices refer to the motif, the smaller structure; they must be distinct and are checked against its size at search time.
+    /// Motif atoms to use as central atoms in place of the one nearest the centroid. Each runs the whole search, and `align` keeps the lowest distance (ties to the earlier centre), while `find_all` pools the matches of all centres. Indices refer to the motif, the smaller structure, whichever order the structures are passed; they must be distinct and are checked against its size at search time.
     pub fn with_centres(mut self, centres: Vec<usize>) -> Result<Self> {
         if centres.is_empty() {
             return Err(Error::InvalidParameter(

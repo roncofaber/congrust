@@ -367,12 +367,14 @@ class FrameAlign(_Aligner):
     """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
 
     Reference frames come from ordered non-collinear pairs among the `k_ref` atoms nearest the
-    reference centroid. When those hold fewer than `min(3, k_ref * (k_ref - 1) / 2)` pairs
-    whose angle at the centroid has a sine of at least 0.5, a second search runs from a longer
-    basis and its result is kept only if it fits better (see docs/methods.md). Target atom pairs within `cutoff_factor` times the largest reference
-    basis radius of the target centroid, matching in group, give candidate rotations (and
-    mirrored ones when `invert`); the best `n_frames` by Hausdorff distance of a greedy
-    label-wise assignment are refined.
+    reference centroid. When those hold fewer than `min(3, k_ref * (k_ref - 1) / 2)` pairs whose
+    angle at the centroid has a sine of at least 0.5, a second search runs from a longer basis and
+    its result is kept only if it fits better (see docs/methods.md). Target atom pairs within
+    `cutoff_factor` times the largest reference basis radius of the target centroid, matching in
+    group, give candidate rotations (and mirrored ones when `invert`); the best `n_frames` by
+    Hausdorff distance of a greedy label-wise assignment are refined. When the k_ref basis has a
+    candidate the result is never worse than its single pass; when it has none, the longer basis
+    result is used instead of the principal-axis fallback.
     Settings are fixed at construction.
 
     For each ordered reference pair only the 64 target pairs whose two distances to the
@@ -391,10 +393,10 @@ class FrameAlign(_Aligner):
 
     The method falls back to principal-axis starts, reported as source `fallback`, only when
     no frame can be built: the reference has fewer than two atoms away from its centroid, or
-    all its frame pairs are collinear with it, or the target has no usable atom pair in the
-    matching labels. With `strict=True` that raises `Error` instead. Atoms within 1e-8
-    length units of a centre are not used for frames; coordinates are expected in units like
-    Angstrom, and much smaller units (metres) make the frame methods fall back.
+    all its frame pairs are collinear with it (and no longer basis helps), or the target has no
+    usable atom pair in the matching labels. With `strict=True` that raises `Error` instead. Atoms
+    within 1e-8 length units of a centre are not used for frames; coordinates are expected in units
+    like Angstrom, and much smaller units (metres) make the frame methods fall back.
     """
 
     def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2,
@@ -775,22 +777,29 @@ class MotifSearch(_Settings):
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
     nearest the motif centroid, or of each motif atom indexed by `centres`; each runs the whole
     search, `align` keeps the lowest distance (ties to the earlier centre) and `find_all` pools
-    the matches. Frames from ordered pairs among the `k_ref` motif atoms nearest
+    the matches (the indices refer to the motif, the smaller structure, whichever order the
+    structures are passed). Frames from ordered pairs among the `k_ref` motif atoms nearest
     that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
     pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`) are matched
-    to frames around each centre within `cutoff_factor` times the largest
-    distance of a motif atom from it (at least 1; scoring runs at 1.2 and, above that, again at `cutoff_factor`, keeping the better fit, so the default 1.5 also finds atoms displaced beyond the motif), the best `n_frames` are refined by rectangular
-    assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
-    `find_all` refines the best `n_per_centre` distinct candidates of each centre. Atoms within
-    1e-8 length units of a centre are not used for frames; coordinates are expected in units
-    like Angstrom, and much smaller units (metres) make the method fall back. If no
-    centre yields a candidate the method falls back to principal-axis starts reported as source
-    `fallback`, or with `strict=True` raises `Error`.
+    to frames around each centre within `cutoff_factor` times the largest distance of a motif
+    atom from it (at least 1). Scoring runs at `min(cutoff_factor, 1.2)` and, when
+    `cutoff_factor` is larger, again at `cutoff_factor`, keeping the better fit, so the default
+    1.5 also finds atoms displaced beyond the motif. The best `n_frames` are refined by
+    rectangular assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror
+    images. `align` is never worse than the single pass at 1.2 (or the `k_ref` basis) when that pass
+    has a candidate; `find_all` only adds results. `find_all` refines the best `n_per_centre`
+    distinct candidates of each centre. Atoms within 1e-8 length units of a centre are not used for
+    frames; coordinates are expected in units like Angstrom, and much smaller units (metres) make
+    the method fall back. If no centre yields a candidate the method falls back to principal-axis
+    starts reported as source `fallback`, or with `strict=True` raises `Error`. When only the wide
+    pass or the longer basis yields a candidate, its result is used instead and `strict` does not
+    raise.
 
     Only the larger structure's cell is used (the periodic box; `b`'s of the two when the sizes
     are equal, and both cells must then agree), the motif is always a finite set of atoms, and the
-    result's `periodic` names the side whose cell was used. The extraction radius must not exceed
-    half the shortest perpendicular width of the cell, otherwise `Error` names the supercell needed.
+    result's `periodic` names the side whose cell was used. The tight extraction radius must not
+    exceed half the shortest perpendicular width of the cell, otherwise `Error` names the
+    supercell needed; the wide radius is capped at that width.
     Settings are fixed at construction.
     Arrays are read without holding the GIL, so they must not be modified from another thread
     while a call runs.
@@ -954,10 +963,11 @@ class CommonSearch(_Settings):
     each with its own `max_expansions` budget so the cost can double, and the better result kept,
     so the order of the arguments does not matter. Atoms within 1e-8 length units of a centre are
     not used for frames; coordinates are expected in units like Angstrom, and much smaller units
-    (metres) make the frame search fall back. The cell of the larger structure (of `b` when equal, where both cells must agree) is used, `images` of the result belong to its atoms, and `periodic` names that
-    side. Centres whose environment (the extent of the smaller structure around the atom plus twice
-    the tolerance) exceeds half the shortest perpendicular width of the cell are skipped; if none
-    fits, `Error` names the supercell needed. Settings are fixed at
+    (metres) make the frame search fall back. The cell of the larger structure (of `b` when equal,
+    where both cells must agree) is used, `images` of the result belong to its atoms, and `periodic`
+    names that side. Centres whose environment (the extent of the smaller structure around the atom
+    plus twice the tolerance) exceeds half the shortest perpendicular width of the cell are skipped;
+    if none fits, `Error` names the supercell needed. Settings are fixed at
     construction. Arrays are read without holding the GIL, so they must not be modified from
     another thread while a call runs.
     """
