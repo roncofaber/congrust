@@ -352,20 +352,24 @@ impl MotifSearch {
     ) -> Result<MotifMatch> {
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
             let candidates = run.candidates(run.motif.plain_basis(), false, ws)?;
-            let mut found = if candidates.is_empty() {
-                run.no_candidates(ws)?
+            let plain = if candidates.is_empty() {
+                None
             } else {
-                run.refine(&candidates, ws)?
+                Some(run.refine(&candidates, ws)?)
             };
+            let mut extended = None;
             if let Some(basis) = run.motif.extended_basis() {
                 let candidates = run.candidates(basis, false, ws)?;
                 if !candidates.is_empty() {
-                    let extended = run.refine(&candidates, ws)?;
-                    if improves(extended.distance, found.distance) {
-                        found = extended;
-                    }
+                    extended = Some(run.refine(&candidates, ws)?);
                 }
             }
+            let found = match (plain, extended) {
+                (Some(p), Some(e)) if improves(e.distance, p.distance) => e,
+                (Some(p), _) => p,
+                (None, Some(e)) => e,
+                (None, None) => run.no_candidates(ws)?,
+            };
             run.finish(found, swapped)
         })
     }
@@ -428,34 +432,34 @@ impl MotifSearch {
             let candidates = run.candidates(run.motif.plain_basis(), true, ws)?;
             let mut found: Vec<Found> = Vec::new();
             let mut ranks = vec![0u32; run.points.len()];
-            if candidates.is_empty() {
-                found.push(run.no_candidates(ws)?);
-            } else {
-                let n_tight = candidates.iter().take_while(|c| !c.wide).count();
-                for c in &candidates {
-                    let f = run.refine_one(c, ranks[c.centre], ws)?;
-                    ranks[c.centre] += 1;
-                    let repeated = c.wide
-                        && found[..n_tight]
-                            .iter()
-                            .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
-                    if !repeated {
-                        found.push(f);
-                    }
-                }
-            }
-            if let Some(basis) = run.motif.extended_basis() {
-                let n_plain = found.len();
-                for c in &run.candidates(basis, true, ws)? {
-                    let f = run.refine_one(c, ranks[c.centre], ws)?;
-                    ranks[c.centre] += 1;
-                    let repeated = found[..n_plain]
+            let n_tight = candidates.iter().take_while(|c| !c.wide).count();
+            for c in &candidates {
+                let f = run.refine_one(c, ranks[c.centre], ws)?;
+                ranks[c.centre] += 1;
+                let repeated = c.wide
+                    && found[..n_tight]
                         .iter()
                         .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
-                    if !repeated {
-                        found.push(f);
-                    }
+                if !repeated {
+                    found.push(f);
                 }
+            }
+            let extended = match run.motif.extended_basis() {
+                Some(basis) => run.candidates(basis, true, ws)?,
+                None => Vec::new(),
+            };
+            for c in &extended {
+                let f = run.refine_one(c, ranks[c.centre], ws)?;
+                ranks[c.centre] += 1;
+                let repeated = found
+                    .iter()
+                    .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
+                if !repeated {
+                    found.push(f);
+                }
+            }
+            if candidates.is_empty() && extended.is_empty() {
+                found.push(run.no_candidates(ws)?);
             }
             found.sort_by(|x, y| {
                 x.distance

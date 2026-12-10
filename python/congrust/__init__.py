@@ -367,9 +367,9 @@ class FrameAlign(_Aligner):
     """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
 
     Reference frames come from ordered non-collinear pairs among the `k_ref` atoms nearest the
-    reference centroid. When those hold too few pairs at an angle of 30 to 150 degrees, a second
-    search runs from a longer basis and its result is kept only if it fits better (see
-    docs/methods.md). Target atom pairs within `cutoff_factor` times the largest reference
+    reference centroid. When those hold fewer than `min(3, k_ref * (k_ref - 1) / 2)` pairs
+    whose angle at the centroid has a sine of at least 0.5, a second search runs from a longer
+    basis and its result is kept only if it fits better (see docs/methods.md). Target atom pairs within `cutoff_factor` times the largest reference
     basis radius of the target centroid, matching in group, give candidate rotations (and
     mirrored ones when `invert`); the best `n_frames` by Hausdorff distance of a greedy
     label-wise assignment are refined.
@@ -762,8 +762,9 @@ class MotifSearch(_Settings):
 
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
     nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
-    that atom (and from a longer basis when they are nearly collinear, as in `FrameAlign`) are
-    matched to frames around each centre within `cutoff_factor` times the largest
+    that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
+    pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`) are matched
+    to frames around each centre within `cutoff_factor` times the largest
     distance of a motif atom from it (at least 1; scoring runs at 1.2 and, above that, again at `cutoff_factor`, keeping the better fit, so the default 1.5 also finds atoms displaced beyond the motif), the best `n_frames` are refined by rectangular
     assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
     `find_all` refines the best `n_per_centre` distinct candidates of each centre. Atoms within
@@ -899,8 +900,9 @@ class CommonSearch(_Settings):
     common part and `align` returns `None`.
 
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
-    `k_ref` atoms nearest the centre (and from a longer basis when they are nearly collinear, as
-    in `FrameAlign`), scores them by a greedy count within the tolerance and
+    `k_ref` atoms nearest the centre (and from a longer basis when they hold fewer than
+    `min(3, k_ref * (k_ref - 1) / 2)` pairs whose angle at the centre has a sine of at least 0.5,
+    as in `FrameAlign`), scores them by a greedy count within the tolerance and
     refines the best `n_frames` (`max_iter` rounds); it also handles periodic structures.
     `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
     most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique
@@ -923,7 +925,8 @@ class CommonSearch(_Settings):
     false; with `strict=True` `Error` naming `max_work` is raised instead. The limit is
     applied to each role separately when equal sizes are searched twice. A search stopped by the
     limit that finds no common part of `min_matched` atoms raises `Error` too, since
-    there is no result to flag.
+    there is no result to flag. The search from a longer basis (see above) also counts towards
+    the limit and stops there silently, keeping the result found without it.
 
     The smaller structure is the reference; equal sizes without a cell are searched with both roles,
     each with its own `max_expansions` budget so the cost can double, and the better result kept,

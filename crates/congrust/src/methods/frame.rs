@@ -445,20 +445,19 @@ impl GroupAligner for FrameKernel {
             }
         }
         let plain = reference.by_radius.len().min(self.k_ref);
-        let mut best = match self.search(reference, target, &reference.by_radius[..plain], ws)? {
-            Some(found) => found,
-            None => self.fallback(reference, target, ws)?,
-        };
+        let found = self.search(reference, target, &reference.by_radius[..plain], ws)?;
         let extended = basis_len(&reference.by_radius, &reference.centred, self.k_ref);
-        if extended > plain {
-            if let Some(found) =
-                self.search(reference, target, &reference.by_radius[..extended], ws)?
-            {
-                if improves(found.distance, best.distance) {
-                    best = found;
-                }
-            }
-        }
+        let extended = if extended > plain {
+            self.search(reference, target, &reference.by_radius[..extended], ws)?
+        } else {
+            None
+        };
+        let best = match (found, extended) {
+            (Some(p), Some(e)) if improves(e.distance, p.distance) => e,
+            (Some(p), _) => p,
+            (None, Some(e)) => e,
+            (None, None) => self.fallback(reference, target, ws)?,
+        };
         Ok(best.finish_centred(
             &reference.centred,
             &target.centred,

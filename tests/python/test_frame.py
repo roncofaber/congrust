@@ -50,11 +50,25 @@ def test_degenerate_reference_falls_back_or_raises(rng):
         congrust.FrameAlign(strict=True).align(line, moved)
 
 
-@pytest.mark.parametrize("seed", [72, 82, 211])
-def test_collinear_nearest_atoms_reach_the_optimum(seed):
+def collinear_nearest():
     axis = [[0.0, 0.0, 0.4], [0.0, 0.0, -0.4], [0.0, 0.0, 0.9], [0.0, 0.0, -0.9]]
     v = np.array([[2.5, 0.3, 0.1], [-0.7, 2.4, 0.5], [0.5, -0.6, 2.6]])
-    points = np.vstack([axis, v, -v])
+    return np.vstack([axis, v, -v])
+
+
+@pytest.mark.parametrize("method", [congrust.FrameAlign, congrust.MotifSearch])
+def test_collinear_nearest_atoms_give_frames_without_noise(rng, method):
+    points = np.vstack([np.zeros(3), collinear_nearest()])
+    moved = moved_copy(rng, points)
+    for strict in (False, True):
+        result = method(invert=True, strict=strict).align(points, moved)
+        assert result.source == "frame"
+        assert result.distance < 1e-8
+
+
+@pytest.mark.parametrize("seed", [72, 82, 211])
+def test_collinear_nearest_atoms_reach_the_optimum(seed):
+    points = collinear_nearest()
     rng = np.random.default_rng(seed)
     a = points + rng.normal(scale=0.05, size=points.shape)
     b = ((points + rng.normal(scale=0.05, size=points.shape)) @ random_rotation(rng).T)[rng.permutation(len(points))]
