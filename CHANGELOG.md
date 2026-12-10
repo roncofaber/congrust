@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2): a second, wider scoring pass finds outer motif atoms displaced beyond 1.2 times the motif radius, and `align` never returns a worse fit than the 1.2 pass.
+- `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2): a second, wider scoring pass finds outer motif atoms displaced beyond 1.2 times the motif radius, and `align` never returns a worse fit than the 1.2 pass when that pass finds a candidate.
 - `MotifSearch` is 9-22x and `FrameAlign` 1.1-2.1x faster than 0.1.0 on the benchmark.
 - `FrameAlign`, `MotifSearch` and `CommonSearch` also search from a longer frame basis when the nearest atoms are nearly collinear and keep it only when it fits better, removing most `FrameAlign` gross misses on such structures.
 - When only the wider pass or the longer basis finds a candidate, its result replaces the principal-axes fallback and `strict` no longer raises.

@@ -10,7 +10,6 @@
 - `CommonSearch(method="exact")` does not support a cell.
 - `SphericalAlign`: `lmax` is at most 64 and memory grows as `lmax**4`.
 - `congrust.rotation` with `order="qe"` covers l <= 3.
-
 ## Planned
 
 - `PeriodicAlign` for triclinic cells.
@@ -18,3 +17,5 @@
 - Matching of angular-momentum (orbital) data attached to atoms.
 - GPU backend for batch alignment.
 - A hosted Python API reference.
+- Point-group symmetry analysis of clusters.
+- A Hausdorff pre-filter for frame candidates, for speed on symmetric clusters.
