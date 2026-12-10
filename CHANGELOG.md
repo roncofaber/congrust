@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2), which finds motifs whose outer atoms are displaced beyond 1.2 times the motif radius.
+- `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2) and scores in a second, wider pass beside the 1.2 one, which finds motifs with outer atoms displaced beyond 1.2 times the motif radius and never fits worse than 1.2 alone.
 - `MotifSearch` is 14-39x faster on the benchmark motifs, results unchanged on them.
 - `FrameAlign` is up to 2.3x faster on the benchmark pairs, with unchanged results.
 

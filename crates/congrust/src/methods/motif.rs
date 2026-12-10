@@ -67,7 +67,7 @@ impl MotifSearch {
         Ok(self)
     }
 
-    /// Environments extend to `cutoff_factor` times the largest distance of a motif atom from its central atom.
+    /// Candidates are also scored in environments of `cutoff_factor` times the largest distance of a motif atom from its central atom, beside the tight pass at 1.2 times, and the wide result wins only if it fits better.
     pub fn with_cutoff_factor(mut self, cutoff_factor: f64) -> Result<Self> {
         if !(cutoff_factor.is_finite() && cutoff_factor >= 1.0) {
             return Err(Error::InvalidParameter(format!(
@@ -156,7 +156,7 @@ pub struct MotifWorkspace {
     near: Vec<u32>,
     rotations: Vec<(Rotation, bool)>,
     env_groups: Option<Groups>,
-    cached: Option<usize>,
+    cached: Option<(usize, Option<u64>)>,
     radii: Vec<f64>,
     /// Test reference: score every candidate in full.
     #[cfg(test)]
@@ -166,9 +166,16 @@ pub struct MotifWorkspace {
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const UNBOUNDED_RADIUS: f64 = 1e150;
 const DEFAULT_MAX_OVERLAP: f64 = 0.5;
+/// A larger `cutoff_factor` adds a second scoring pass at this factor, so widening the radius cannot lose the candidates it keeps.
+const TIGHT_FACTOR: f64 = 1.2;
+/// Relative margin by which a wide-pass match must beat the tight-pass one, so that equal fits keep the tight result.
+const WIDE_MARGIN: f64 = 1e-9;
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
+    /// Extraction radius of the scored environment; `None` for the widened one.
+    radius: Option<f64>,
+    wide: bool,
     score: f64,
     centre: usize,
     rotation: Rotation,
@@ -331,16 +338,11 @@ impl MotifSearch {
         ws: &mut MotifWorkspace,
     ) -> Result<MotifMatch> {
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let mut widen = false;
-            let mut candidates = run.collect(false, false, ws)?;
-            if candidates.is_empty() {
-                widen = true;
-                candidates = run.collect(true, false, ws)?;
-            }
+            let candidates = run.candidates(false, ws)?;
             let found = if candidates.is_empty() {
                 run.no_candidates(ws)?
             } else {
-                run.refine(&candidates, widen, ws)?
+                run.refine(&candidates, ws)?
             };
             run.finish(found, swapped)
         })
@@ -401,23 +403,23 @@ impl MotifSearch {
             ));
         }
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let mut widen = false;
-            let mut candidates = run.collect(false, true, ws)?;
-            if candidates.is_empty() {
-                widen = true;
-                candidates = run.collect(true, true, ws)?;
-            }
+            let candidates = run.candidates(true, ws)?;
             let mut found: Vec<Found> = Vec::new();
             if candidates.is_empty() {
                 found.push(run.no_candidates(ws)?);
             } else {
-                let mut rank = 0;
-                for (k, c) in candidates.iter().enumerate() {
-                    if k > 0 && candidates[k - 1].centre != c.centre {
-                        rank = 0;
+                let mut ranks = vec![0u32; run.points.len()];
+                let n_tight = candidates.iter().take_while(|c| !c.wide).count();
+                for c in &candidates {
+                    let f = run.refine_one(c, ranks[c.centre], ws)?;
+                    ranks[c.centre] += 1;
+                    let repeated = c.wide
+                        && found[..n_tight]
+                            .iter()
+                            .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
+                    if !repeated {
+                        found.push(f);
                     }
-                    found.push(run.refine_one(c, rank, widen, ws)?);
-                    rank += 1;
                 }
             }
             found.sort_by(|x, y| {
@@ -609,17 +611,47 @@ impl Run<'_> {
         self.fallback(ws)
     }
 
-    /// Fills `env` with the atoms around `centre` and returns its groups (motif labels first, in motif order), or `None` when the environment lacks atoms of a motif label. Widened environments keep only the `n_m` atoms nearest the centre for each motif label.
+    fn radius(&self, factor: f64) -> f64 {
+        (factor + CUTOFF_SLACK) * self.motif.r_max
+    }
+
+    /// Radius of the second, wide scoring pass, clamped to what the cell holds; `None` when there is no such pass.
+    fn wide_radius(&self) -> Option<f64> {
+        let cf = self.cfg.cutoff_factor;
+        if cf <= TIGHT_FACTOR {
+            return None;
+        }
+        let r = self
+            .radius(cf)
+            .min(self.cell.map_or(f64::INFINITY, |c| c.max_radius()));
+        (r > self.radius(TIGHT_FACTOR)).then_some(r)
+    }
+
+    /// Frame candidates of the tight pass (`cutoff_factor` at most `TIGHT_FACTOR`), or of the widened environments when it has none, followed by those of the wide pass.
+    fn candidates(&self, per_centre: bool, ws: &mut MotifWorkspace) -> Result<Vec<Candidate>> {
+        let tight = self.radius(self.cfg.cutoff_factor.min(TIGHT_FACTOR));
+        let mut out = self.collect(Some(tight), per_centre, false, ws)?;
+        if out.is_empty() {
+            out = self.collect(None, per_centre, false, ws)?;
+        }
+        if let Some(r) = self.wide_radius() {
+            out.extend(self.collect(Some(r), per_centre, true, ws)?);
+        }
+        Ok(out)
+    }
+
+    /// Fills `env` with the atoms within `radius` of `centre` and returns its groups (motif labels first, in motif order), or `None` when the environment lacks atoms of a motif label. Without a radius the environment is widened to the cell (or everything) and keeps only the `n_m` atoms nearest the centre for each motif label.
     fn environment(
         &self,
         centre: usize,
-        widen: bool,
+        radius: Option<f64>,
         env: &mut Environment,
     ) -> Result<Option<Groups>> {
-        let radius = match (widen, self.cell) {
-            (false, _) => (self.cfg.cutoff_factor + CUTOFF_SLACK) * self.motif.r_max,
-            (true, Some(cell)) => cell.max_radius(),
-            (true, None) => UNBOUNDED_RADIUS,
+        let widen = radius.is_none();
+        let radius = match (radius, self.cell) {
+            (Some(r), _) => r,
+            (None, Some(cell)) => cell.max_radius(),
+            (None, None) => UNBOUNDED_RADIUS,
         };
         extract(self.points, centre, radius, self.cell, env)?;
         if widen {
@@ -676,8 +708,9 @@ impl Run<'_> {
     /// With `per_centre`, each centre instead keeps its own best `n_per_centre` candidates, listed by centre.
     fn collect(
         &self,
-        widen: bool,
+        radius: Option<f64>,
         per_centre: bool,
+        wide: bool,
         ws: &mut MotifWorkspace,
     ) -> Result<Vec<Candidate>> {
         let mut top: Vec<Candidate> = Vec::new();
@@ -692,10 +725,18 @@ impl Run<'_> {
                 continue;
             }
             ws.cached = None;
-            let Some(env_groups) = self.environment(centre, widen, &mut ws.env)? else {
+            let Some(env_groups) = self.environment(centre, radius, &mut ws.env)? else {
                 continue;
             };
-            self.score_environment(centre, &env_groups, cap, per_centre, ws, &mut top)?;
+            self.score_environment(
+                centre,
+                (radius, wide),
+                &env_groups,
+                cap,
+                per_centre,
+                ws,
+                &mut top,
+            )?;
             if per_centre {
                 kept.append(&mut top);
             }
@@ -703,9 +744,11 @@ impl Run<'_> {
         Ok(if per_centre { kept } else { top })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn score_environment(
         &self,
         centre: usize,
+        (radius, wide): (Option<f64>, bool),
         env_groups: &Groups,
         cap: usize,
         distinct: bool,
@@ -792,6 +835,8 @@ impl Run<'_> {
             top.insert(
                 at,
                 Candidate {
+                    radius,
+                    wide,
                     score,
                     centre,
                     rotation,
@@ -895,34 +940,31 @@ impl Run<'_> {
         }
     }
 
-    /// Refines each candidate against its own environment. The environment is first moved by the candidate frame rotation onto the motif, so the refinement starts from the identity and its rotation is composed back afterwards.
-    fn refine(
-        &self,
-        candidates: &[Candidate],
-        widen: bool,
-        ws: &mut MotifWorkspace,
-    ) -> Result<Found> {
-        let mut best: Option<Found> = None;
+    /// Refines each candidate against its own environment. The environment is first moved by the candidate frame rotation onto the motif, so the refinement starts from the identity and its rotation is composed back afterwards. The best wide-pass match replaces the best tight-pass one only when it is lower by more than `WIDE_MARGIN`.
+    fn refine(&self, candidates: &[Candidate], ws: &mut MotifWorkspace) -> Result<Found> {
+        let (mut tight, mut wide): (Option<Found>, Option<Found>) = (None, None);
         for (rank, c) in candidates.iter().enumerate() {
-            let found = self.refine_one(c, rank as u32, widen, ws)?;
+            let found = self.refine_one(c, rank as u32, ws)?;
+            let best = if c.wide { &mut wide } else { &mut tight };
             if best.as_ref().is_none_or(|b| found.distance < b.distance) {
-                best = Some(found);
+                *best = Some(found);
             }
         }
-        best.ok_or_else(|| Error::Degenerate("no candidate could be refined".into()))
+        match (tight, wide) {
+            (Some(t), Some(w)) if w.distance < t.distance - WIDE_MARGIN * t.distance.max(1.0) => {
+                Ok(w)
+            }
+            (Some(t), _) => Ok(t),
+            (None, w) => w.ok_or_else(|| Error::Degenerate("no candidate could be refined".into())),
+        }
     }
 
-    fn refine_one(
-        &self,
-        c: &Candidate,
-        rank: u32,
-        widen: bool,
-        ws: &mut MotifWorkspace,
-    ) -> Result<Found> {
-        if ws.cached != Some(c.centre) {
+    fn refine_one(&self, c: &Candidate, rank: u32, ws: &mut MotifWorkspace) -> Result<Found> {
+        let key = (c.centre, c.radius.map(f64::to_bits));
+        if ws.cached != Some(key) {
             ws.cached = None;
-            ws.env_groups = self.environment(c.centre, widen, &mut ws.env)?;
-            ws.cached = ws.env_groups.is_some().then_some(c.centre);
+            ws.env_groups = self.environment(c.centre, c.radius, &mut ws.env)?;
+            ws.cached = ws.env_groups.is_some().then_some(key);
         }
         let Some(env_groups) = ws.env_groups.as_ref() else {
             return Err(Error::Degenerate(
@@ -968,7 +1010,7 @@ impl Run<'_> {
                 continue;
             }
             ws.cached = None;
-            let Some(env_groups) = self.environment(centre, true, &mut ws.env)? else {
+            let Some(env_groups) = self.environment(centre, None, &mut ws.env)? else {
                 continue;
             };
             let (env_centred, _) = centered(&ws.env.positions);
@@ -1086,6 +1128,49 @@ mod tests {
         )
     }
 
+    /// A dense one-label host where wide scoring gives wrong frames lower scores than the planted one.
+    fn crowded_case(seed: u64) -> (Vec<Point>, Vec<u8>, Vec<Point>, Vec<u8>) {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let motif = random_points(&mut rng, 5, 1.0);
+        let ml = vec![b'A'; 5];
+        let mut others = Vec::new();
+        while others.len() < 45 {
+            let p: Point = std::array::from_fn(|_| rng.gen_range(-2.6..2.6));
+            if norm(p) > 0.9 {
+                others.push((p, b'A'));
+            }
+        }
+        let (mut host, hl, _) = plant(&mut rng, &motif, &ml, others, 1.0, [0.0; 3]);
+        host.iter_mut()
+            .for_each(|p| *p = p.map(|x| x + rng.gen_range(-0.15..0.15)));
+        (motif, ml, host, hl)
+    }
+
+    fn distance_at(factor: f64, case: &(Vec<Point>, Vec<u8>, Vec<Point>, Vec<u8>)) -> f64 {
+        MotifSearch::new()
+            .with_cutoff_factor(factor)
+            .unwrap()
+            .align_labelled(
+                &case.0,
+                &case.1,
+                &case.2,
+                &case.3,
+                None,
+                &mut MotifWorkspace::default(),
+            )
+            .unwrap()
+            .distance
+    }
+
+    #[test]
+    fn wide_pass_does_not_lose_the_tight_match() {
+        for seed in [75, 1017, 2937, 2987] {
+            let case = crowded_case(seed);
+            let (tight, wide) = (distance_at(1.2, &case), distance_at(1.5, &case));
+            assert!(wide <= tight + 1e-9, "seed {seed}: {wide} > {tight}");
+        }
+    }
+
     fn sorted_complement(n: usize, taken: &[u32]) -> Vec<u32> {
         (0..n as u32).filter(|i| !taken.contains(i)).collect()
     }
@@ -1126,7 +1211,7 @@ mod tests {
                     };
                     search
                         .with_run(&motif, &ml, &host, &hl, None, |run, _| {
-                            run.collect(false, per_centre, &mut ws)
+                            run.candidates(per_centre, &mut ws)
                         })
                         .unwrap()
                 };
