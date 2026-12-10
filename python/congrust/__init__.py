@@ -787,7 +787,7 @@ class MotifSearch(_Settings):
     1.5 also finds atoms displaced beyond the motif. The best `n_frames` are refined by
     rectangular assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror
     images. `align` is never worse than the single pass at 1.2 (or the `k_ref` basis) when that pass
-    has a candidate; `find_all` only adds results. `find_all` refines the best `n_per_centre`
+    has a candidate; `find_all` pools both passes. `find_all` refines the best `n_per_centre`
     distinct candidates of each centre. Atoms within 1e-8 length units of a centre are not used for
     frames; coordinates are expected in units like Angstrom, and much smaller units (metres) make
     the method fall back. If no centre yields a candidate the method falls back to principal-axis
@@ -799,7 +799,7 @@ class MotifSearch(_Settings):
     are equal, and both cells must then agree), the motif is always a finite set of atoms, and the
     result's `periodic` names the side whose cell was used. The tight extraction radius must not
     exceed half the shortest perpendicular width of the cell, otherwise `Error` names the
-    supercell needed; the wide radius is capped at that width.
+    supercell needed; the wide radius is capped at half the shortest cell width.
     Settings are fixed at construction.
     Arrays are read without holding the GIL, so they must not be modified from another thread
     while a call runs.

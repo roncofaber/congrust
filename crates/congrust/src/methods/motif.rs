@@ -69,7 +69,7 @@ impl MotifSearch {
         Ok(self)
     }
 
-    /// Candidates are also scored in environments of `cutoff_factor` times the largest distance of a motif atom from its central atom, beside the tight pass at `min(cutoff_factor, 1.2)` times, and the wide result wins only if it fits better. `align` and `align_many` are never worse than the tight pass alone when it has a candidate; `find_all` only adds results. The wide radius is capped at half the shortest cell width, the tight one is an error beyond it.
+    /// Candidates are also scored in environments of `cutoff_factor` times the largest distance of a motif atom from its central atom, beside the tight pass at `min(cutoff_factor, 1.2)` times, and the wide result wins only if it fits better. `align` and `align_many` are never worse than the tight pass alone when it has a candidate; `find_all` pools both passes before its overlap filter. The wide radius is capped at half the shortest cell width, the tight one is an error beyond it.
     pub fn with_cutoff_factor(mut self, cutoff_factor: f64) -> Result<Self> {
         if !(cutoff_factor.is_finite() && cutoff_factor >= 1.0) {
             return Err(Error::InvalidParameter(format!(
