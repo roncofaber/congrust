@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `MotifSearch` is 19-44x faster on `align` and about 5x on `find_all`: frame candidates are scored against the worst kept one and hopeless target centres are skipped; results are unchanged.
+- `MotifSearch` is 20-47x faster on the benchmark motifs, with unchanged results.
 
 ## [0.1.0] - 2026-12-07
 
