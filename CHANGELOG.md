@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - `MotifSearch` is 20-47x faster on the benchmark motifs, with unchanged results.
+- `FrameAlign` is up to 2.3x faster on the benchmark pairs, with unchanged results.
 
 ## [0.1.0] - 2026-12-07
 
