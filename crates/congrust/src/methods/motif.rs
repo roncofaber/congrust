@@ -157,6 +157,10 @@ pub struct MotifWorkspace {
     rotations: Vec<(Rotation, bool)>,
     env_groups: Option<Groups>,
     cached: Option<usize>,
+    radii: Vec<f64>,
+    /// Test reference: score every candidate in full.
+    #[cfg(test)]
+    unpruned: bool,
 }
 
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -191,6 +195,7 @@ struct Motif {
     ids: Vec<u32>,
     basis: Vec<u32>,
     r_max: f64,
+    radii: Vec<f64>,
     axes: Axes,
     axis: Option<(Point, u32)>,
 }
@@ -233,7 +238,8 @@ impl Motif {
                 .then(i.cmp(&j))
         });
         basis.truncate(k_ref);
-        let r_max = relative.iter().map(|&p| norm(p)).fold(0.0, f64::max);
+        let radii: Vec<f64> = relative.iter().map(|&p| norm(p)).collect();
+        let r_max = radii.iter().copied().fold(0.0, f64::max);
         let axes = Axes::new(&centred);
         let axis = (0..points.len() as u32)
             .filter(|&i| norm(relative[i as usize]) > MIN_RADIUS)
@@ -258,6 +264,7 @@ impl Motif {
                 ids,
                 basis,
                 r_max,
+                radii,
                 axes,
                 axis,
             },
@@ -714,9 +721,21 @@ impl Run<'_> {
             pairs,
             near,
             rotations,
+            radii,
+            #[cfg(test)]
+            unpruned,
             ..
         } = ws;
+        #[cfg(test)]
+        let prune = !*unpruned;
+        #[cfg(not(test))]
+        let prune = true;
         relative_to_centre(env, relative);
+        let motif = &self.motif;
+        let full = prune && top.len() >= cap;
+        if full && self.radially_excluded(relative, env_groups, radii, top[cap - 1].score) {
+            return Ok(());
+        }
         env_ids.clear();
         env_ids.resize(env.len(), 0);
         for (g, members) in env_groups.iter().enumerate() {
@@ -728,17 +747,30 @@ impl Run<'_> {
         near.extend((1..env.len() as u32).filter(|&p| norm(relative[p as usize]) > MIN_RADIUS));
         self.rotations(near, relative, env_ids, pairs, rotations);
         let mut sets: Vec<Vec<bool>> = Vec::new();
-        let motif = &self.motif;
         for &(rotation, inverted) in rotations.iter() {
             let s = if inverted { -1.0 } else { 1.0 };
             rotate_into(rotated, &rotation, s, relative);
-            let score = cshda::distance(
-                &motif.relative,
-                rotated,
-                &self.ref_groups,
-                env_groups,
-                cshda_ws,
-            )?;
+            let score = if prune && top.len() >= cap {
+                match cshda::distance_below(
+                    &motif.relative,
+                    rotated,
+                    &self.ref_groups,
+                    env_groups,
+                    cshda_ws,
+                    top[cap - 1].score,
+                )? {
+                    Some(score) => score,
+                    None => continue,
+                }
+            } else {
+                cshda::distance(
+                    &motif.relative,
+                    rotated,
+                    &self.ref_groups,
+                    env_groups,
+                    cshda_ws,
+                )?
+            };
             let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
             if at >= cap {
                 continue;
@@ -769,6 +801,32 @@ impl Run<'_> {
             top.truncate(cap);
         }
         Ok(())
+    }
+
+    /// Rotations about the centre keep radii, so every candidate of a centre scores at least the largest, over motif atoms, gap between its radius and the nearest radius of an environment atom of its label.
+    fn radially_excluded(
+        &self,
+        relative: &[Point],
+        env_groups: &Groups,
+        radii: &mut Vec<f64>,
+        threshold: f64,
+    ) -> bool {
+        radii.clear();
+        radii.extend(relative.iter().map(|&p| norm(p)));
+        let limit = threshold * (1.0 + 1e-9) + 1e-12;
+        for (rm, tm) in self.ref_groups.iter().zip(env_groups.iter()) {
+            for &i in rm {
+                let a = self.motif.radii[i as usize];
+                let gap = tm
+                    .iter()
+                    .map(|&j| (a - radii[j as usize]).abs())
+                    .fold(f64::INFINITY, f64::min);
+                if gap > limit {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn rotations(
@@ -1030,6 +1088,58 @@ mod tests {
 
     fn sorted_complement(n: usize, taken: &[u32]) -> Vec<u32> {
         (0..n as u32).filter(|i| !taken.contains(i)).collect()
+    }
+
+    #[test]
+    fn pruned_candidates_match_unpruned() {
+        let mut rng = ChaCha8Rng::seed_from_u64(604);
+        let search = MotifSearch::new().with_invert(true);
+        for case in 0..24 {
+            let (motif, ml, host, hl) = if case % 3 == 0 {
+                let lattice = |rng: &mut ChaCha8Rng, n: usize| -> Vec<Point> {
+                    (0..n)
+                        .map(|_| std::array::from_fn(|_| rng.gen_range(-2..=2) as f64))
+                        .collect()
+                };
+                let labels = |n: usize| -> Vec<u8> { (0..n).map(|i| b"AAB"[i % 3]).collect() };
+                (
+                    lattice(&mut rng, 6),
+                    labels(6),
+                    lattice(&mut rng, 40),
+                    labels(40),
+                )
+            } else {
+                let (motif, ml) = two_label_motif(&mut rng);
+                let others = far_atoms(&mut rng, 40, [0.0; 3], b"ABC");
+                let (mut host, hl, _) = plant(&mut rng, &motif, &ml, others, 1.0, [0.0; 3]);
+                if case % 3 == 2 {
+                    host.iter_mut()
+                        .for_each(|p| *p = p.map(|x| x + rng.gen_range(-0.1..0.1)));
+                }
+                (motif, ml, host, hl)
+            };
+            for per_centre in [false, true] {
+                let collect = |unpruned: bool| {
+                    let mut ws = MotifWorkspace {
+                        unpruned,
+                        ..MotifWorkspace::default()
+                    };
+                    search
+                        .with_run(&motif, &ml, &host, &hl, None, |run, _| {
+                            run.collect(false, per_centre, &mut ws)
+                        })
+                        .unwrap()
+                };
+                let (pruned, full) = (collect(false), collect(true));
+                assert_eq!(pruned.len(), full.len(), "case {case}");
+                for (p, q) in pruned.iter().zip(&full) {
+                    assert_eq!(p.score, q.score, "case {case}");
+                    assert_eq!(p.centre, q.centre, "case {case}");
+                    assert_eq!(p.rotation, q.rotation, "case {case}");
+                    assert_eq!(p.inverted, q.inverted, "case {case}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -60,25 +60,21 @@ pub fn distance_below(
         limit = threshold * threshold * (1.0 + 1e-12);
     }
     // Every reference atom ends at least as far as its nearest same-group target atom.
-    let mut bound = 0.0_f64;
-    for (rm, tm) in reference_groups
-        .iter()
-        .zip(target_groups.iter())
-        .take_while(|_| threshold.is_finite())
-    {
-        for &i in rm {
-            let r = reference[i as usize];
-            let near = tm
-                .iter()
-                .map(|&j| {
-                    let t = target[j as usize];
-                    (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>()
-                })
-                .fold(f64::INFINITY, f64::min);
-            bound = bound.max(near);
-        }
-        if bound.sqrt() >= threshold {
-            return Ok(None);
+    if threshold.is_finite() {
+        for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
+            for &i in rm {
+                let r = reference[i as usize];
+                let near = tm
+                    .iter()
+                    .map(|&j| {
+                        let t = target[j as usize];
+                        (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>()
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                if near.sqrt() >= threshold {
+                    return Ok(None);
+                }
+            }
         }
     }
     let h = run_limited(
