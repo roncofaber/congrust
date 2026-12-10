@@ -6,7 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `MotifSearch` is 20-47x faster on the benchmark motifs, with unchanged results.
+- `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2), which finds motifs whose outer atoms are displaced beyond 1.2 times the motif radius.
+- `MotifSearch` is 14-39x faster on the benchmark motifs, results unchanged on them.
 - `FrameAlign` is up to 2.3x faster on the benchmark pairs, with unchanged results.
 
 ## [0.1.0] - 2026-12-07

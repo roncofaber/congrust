@@ -761,7 +761,7 @@ class MotifSearch(_Settings):
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
     nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
     that atom are matched to frames around each centre within `cutoff_factor` times the largest
-    distance of a motif atom from it (at least 1), the best `n_frames` are refined by rectangular
+    distance of a motif atom from it (at least 1; the default 1.5 scores atoms displaced up to about that far beyond the motif), the best `n_frames` are refined by rectangular
     assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
     `find_all` refines the best `n_per_centre` distinct candidates of each centre. Atoms within
     1e-8 length units of a centre are not used for frames; coordinates are expected in units
@@ -778,7 +778,7 @@ class MotifSearch(_Settings):
     while a call runs.
     """
 
-    def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2,
+    def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.5,
                  n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
                  strict: bool = False):
         self._core = _core.Motif(

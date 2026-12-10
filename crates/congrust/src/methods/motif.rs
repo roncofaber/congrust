@@ -43,7 +43,7 @@ impl MotifSearch {
         MotifSearch {
             invert: false,
             k_ref: 4,
-            cutoff_factor: 1.2,
+            cutoff_factor: 1.5,
             n_frames: 8,
             n_per_centre: 8,
             max_iter: 50,
@@ -1564,7 +1564,7 @@ mod tests {
                 d.max_iter(),
                 d.strict()
             ),
-            (false, 4, 1.2, 8, 8, 50, false)
+            (false, 4, 1.5, 8, 8, 50, false)
         );
     }
 

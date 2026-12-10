@@ -290,3 +290,21 @@ def test_atoms_inputs_match_structures(rng):
     ):
         assert found.periodic == "b" and found.distance == expected.distance
         np.testing.assert_array_equal(found.permutation, expected.permutation)
+
+
+def test_default_radius_scores_a_displaced_outer_atom(rng):
+    motif = np.array(
+        [[0, 0, 0], [1.0, 0, 0], [0, 1.1, 0], [0, 0, 1.2], [-0.9, -0.4, 0.3], [0.3, -1.6, -0.8]]
+    )
+    r_max = np.linalg.norm(motif, axis=1).max()
+    outer = motif[5] / np.linalg.norm(motif[5])
+    extra = np.array([[-1.2, 1.2, -1.0], [1.3, 1.0, 1.1]])
+    filler = np.array([[8, 8, 8], [9, 7, 8], [-8, -8, -8]], dtype=float)
+    for _ in range(5):
+        planted = motif + rng.normal(scale=0.02, size=motif.shape)
+        planted[5] = outer * r_max * 1.3
+        target = np.vstack([planted, extra, filler])
+        order = rng.permutation(len(target))
+        shuffled = (target @ random_rotation(rng).T)[order]
+        result = congrust.MotifSearch().align(S(motif), S(shuffled))
+        np.testing.assert_array_equal(order[result.permutation], np.arange(6))

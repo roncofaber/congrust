@@ -20,6 +20,8 @@ moved = match.matched_positions(box)   # matched atoms, unwrapped and aligned on
 
 Whichever structure is smaller is the motif and `swapped` records that the larger one came first. `permutation` gives the matched atom of the larger structure for each motif atom and `unmatched` the rest; `images` holds the lattice shifts of a periodic match. A cell is a 3x3 array of lattice rows or a length-3 diagonal on the `Structure`.
 
+Candidates are scored within `cutoff_factor` (default 1.5) times the motif's radius around its central atom, so a motif atom displaced outward by up to about that factor is still scored; raise it for motifs that are strongly distorted in the target.
+
 ## Largest common part of two structures
 
 `congrust.CommonSearch(tolerance)` finds the largest set of same-label atom pairs that one rigid motion brings within `tolerance`, when each structure has atoms the other lacks:
