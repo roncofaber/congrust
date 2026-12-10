@@ -50,6 +50,19 @@ def test_degenerate_reference_falls_back_or_raises(rng):
         congrust.FrameAlign(strict=True).align(line, moved)
 
 
+@pytest.mark.parametrize("seed", [72, 82, 211])
+def test_collinear_nearest_atoms_reach_the_optimum(seed):
+    axis = [[0.0, 0.0, 0.4], [0.0, 0.0, -0.4], [0.0, 0.0, 0.9], [0.0, 0.0, -0.9]]
+    v = np.array([[2.5, 0.3, 0.1], [-0.7, 2.4, 0.5], [0.5, -0.6, 2.6]])
+    points = np.vstack([axis, v, -v])
+    rng = np.random.default_rng(seed)
+    a = points + rng.normal(scale=0.05, size=points.shape)
+    b = ((points + rng.normal(scale=0.05, size=points.shape)) @ random_rotation(rng).T)[rng.permutation(len(points))]
+    frame = congrust.FrameAlign(invert=True).align(a, b)
+    optimum = congrust.BranchBoundAlign(invert=True).align(a, b)
+    assert frame.rmsd <= optimum.rmsd + 1e-6
+
+
 def test_best_of_never_worse_than_members_and_mixes_sources(rng):
     references, targets = seeded_pairs(rng)
     members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]

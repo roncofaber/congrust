@@ -6,7 +6,7 @@ use crate::batch::{map_structures, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
-use crate::blocks::frames::frame;
+use crate::blocks::frames::{basis_len, frame, improves};
 use crate::blocks::geometry::{
     centered, centroid, check_finite, check_labelled, check_magnitude, norm, sub,
 };
@@ -56,7 +56,7 @@ impl MotifSearch {
         self
     }
 
-    /// Number of motif atoms nearest the central atom whose ordered pairs define motif frames.
+    /// Number of motif atoms nearest the central atom whose ordered pairs define motif frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -200,7 +200,9 @@ struct Motif {
     centroid: Point,
     offset: Point,
     ids: Vec<u32>,
+    /// The extended basis (`basis_len`); its first `n_plain` atoms are the `k_ref` basis.
     basis: Vec<u32>,
+    n_plain: usize,
     r_max: f64,
     radii: Vec<f64>,
     axes: Axes,
@@ -231,6 +233,15 @@ fn central_atom(centred: &[Point]) -> usize {
 }
 
 impl Motif {
+    fn plain_basis(&self) -> &[u32] {
+        &self.basis[..self.n_plain]
+    }
+
+    /// The extended basis when it is longer than the `k_ref` one.
+    fn extended_basis(&self) -> Option<&[u32]> {
+        (self.basis.len() > self.n_plain).then_some(&self.basis[..])
+    }
+
     fn new(points: &[Point], k_ref: usize, ids: Vec<u32>) -> (Motif, usize) {
         let (centred, centroid) = centered(points);
         let central = central_atom(&centred);
@@ -244,7 +255,8 @@ impl Motif {
                 .total_cmp(&norm(relative[j as usize]))
                 .then(i.cmp(&j))
         });
-        basis.truncate(k_ref);
+        let n_plain = basis.len().min(k_ref);
+        basis.truncate(basis_len(&basis, &relative, k_ref));
         let radii: Vec<f64> = relative.iter().map(|&p| norm(p)).collect();
         let r_max = radii.iter().copied().fold(0.0, f64::max);
         let axes = Axes::new(&centred);
@@ -270,6 +282,7 @@ impl Motif {
                 centroid,
                 ids,
                 basis,
+                n_plain,
                 r_max,
                 radii,
                 axes,
@@ -338,12 +351,21 @@ impl MotifSearch {
         ws: &mut MotifWorkspace,
     ) -> Result<MotifMatch> {
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let candidates = run.candidates(false, ws)?;
-            let found = if candidates.is_empty() {
+            let candidates = run.candidates(run.motif.plain_basis(), false, ws)?;
+            let mut found = if candidates.is_empty() {
                 run.no_candidates(ws)?
             } else {
                 run.refine(&candidates, ws)?
             };
+            if let Some(basis) = run.motif.extended_basis() {
+                let candidates = run.candidates(basis, false, ws)?;
+                if !candidates.is_empty() {
+                    let extended = run.refine(&candidates, ws)?;
+                    if improves(extended.distance, found.distance) {
+                        found = extended;
+                    }
+                }
+            }
             run.finish(found, swapped)
         })
     }
@@ -403,12 +425,12 @@ impl MotifSearch {
             ));
         }
         self.with_run(a, a_labels, b, b_labels, cell, |run, swapped| {
-            let candidates = run.candidates(true, ws)?;
+            let candidates = run.candidates(run.motif.plain_basis(), true, ws)?;
             let mut found: Vec<Found> = Vec::new();
+            let mut ranks = vec![0u32; run.points.len()];
             if candidates.is_empty() {
                 found.push(run.no_candidates(ws)?);
             } else {
-                let mut ranks = vec![0u32; run.points.len()];
                 let n_tight = candidates.iter().take_while(|c| !c.wide).count();
                 for c in &candidates {
                     let f = run.refine_one(c, ranks[c.centre], ws)?;
@@ -417,6 +439,19 @@ impl MotifSearch {
                         && found[..n_tight]
                             .iter()
                             .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
+                    if !repeated {
+                        found.push(f);
+                    }
+                }
+            }
+            if let Some(basis) = run.motif.extended_basis() {
+                let n_plain = found.len();
+                for c in &run.candidates(basis, true, ws)? {
+                    let f = run.refine_one(c, ranks[c.centre], ws)?;
+                    ranks[c.centre] += 1;
+                    let repeated = found[..n_plain]
+                        .iter()
+                        .any(|t| t.inverted == f.inverted && t.permutation == f.permutation);
                     if !repeated {
                         found.push(f);
                     }
@@ -628,14 +663,19 @@ impl Run<'_> {
     }
 
     /// Frame candidates of the tight pass (`cutoff_factor` at most `TIGHT_FACTOR`), or of the widened environments when it has none, followed by those of the wide pass.
-    fn candidates(&self, per_centre: bool, ws: &mut MotifWorkspace) -> Result<Vec<Candidate>> {
+    fn candidates(
+        &self,
+        basis: &[u32],
+        per_centre: bool,
+        ws: &mut MotifWorkspace,
+    ) -> Result<Vec<Candidate>> {
         let tight = self.radius(self.cfg.cutoff_factor.min(TIGHT_FACTOR));
-        let mut out = self.collect(Some(tight), per_centre, false, ws)?;
+        let mut out = self.collect(basis, Some(tight), per_centre, false, ws)?;
         if out.is_empty() {
-            out = self.collect(None, per_centre, false, ws)?;
+            out = self.collect(basis, None, per_centre, false, ws)?;
         }
         if let Some(r) = self.wide_radius() {
-            out.extend(self.collect(Some(r), per_centre, true, ws)?);
+            out.extend(self.collect(basis, Some(r), per_centre, true, ws)?);
         }
         Ok(out)
     }
@@ -708,6 +748,7 @@ impl Run<'_> {
     /// With `per_centre`, each centre instead keeps its own best `n_per_centre` candidates, listed by centre.
     fn collect(
         &self,
+        basis: &[u32],
         radius: Option<f64>,
         per_centre: bool,
         wide: bool,
@@ -730,6 +771,7 @@ impl Run<'_> {
             };
             self.score_environment(
                 centre,
+                basis,
                 (radius, wide),
                 &env_groups,
                 cap,
@@ -748,6 +790,7 @@ impl Run<'_> {
     fn score_environment(
         &self,
         centre: usize,
+        basis: &[u32],
         (radius, wide): (Option<f64>, bool),
         env_groups: &Groups,
         cap: usize,
@@ -788,7 +831,7 @@ impl Run<'_> {
         }
         near.clear();
         near.extend((1..env.len() as u32).filter(|&p| norm(relative[p as usize]) > MIN_RADIUS));
-        self.rotations(near, relative, env_ids, pairs, rotations);
+        self.rotations(basis, near, relative, env_ids, pairs, rotations);
         let mut sets: Vec<Vec<bool>> = Vec::new();
         for &(rotation, inverted) in rotations.iter() {
             let s = if inverted { -1.0 } else { 1.0 };
@@ -876,6 +919,7 @@ impl Run<'_> {
 
     fn rotations(
         &self,
+        basis: &[u32],
         near: &[u32],
         relative: &[Point],
         env_ids: &[u32],
@@ -886,7 +930,7 @@ impl Run<'_> {
         let reference = RefBasis {
             relative: &motif.relative,
             ids: &motif.ids,
-            basis: &motif.basis,
+            basis,
             axis: motif.axis,
         };
         candidate_rotations(
@@ -904,8 +948,8 @@ impl Run<'_> {
     fn no_candidates_cause(&self) -> &'static str {
         let m = &self.motif;
         let usable = m.axis.is_some()
-            || m.basis.iter().any(|&i| {
-                m.basis.iter().any(|&j| {
+            || m.plain_basis().iter().any(|&i| {
+                m.plain_basis().iter().any(|&j| {
                     i != j && frame(m.relative[i as usize], m.relative[j as usize]).is_some()
                 })
             });
@@ -1211,7 +1255,7 @@ mod tests {
                     };
                     search
                         .with_run(&motif, &ml, &host, &hl, None, |run, _| {
-                            run.candidates(per_centre, &mut ws)
+                            run.candidates(run.motif.plain_basis(), per_centre, &mut ws)
                         })
                         .unwrap()
                 };

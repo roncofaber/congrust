@@ -7,7 +7,7 @@ use crate::batch::{map_structures, BatchOptions};
 use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
-use crate::blocks::frames::frame;
+use crate::blocks::frames::{basis_len, frame, improves};
 use crate::blocks::geometry::{centroid, check_labelled, norm, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
@@ -41,7 +41,7 @@ pub enum CommonMethod {
 ///
 /// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i, compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -101,7 +101,7 @@ impl CommonSearch {
         self
     }
 
-    /// Number of atoms nearest a centre whose ordered pairs define reference frames.
+    /// Number of atoms nearest a centre whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -271,6 +271,8 @@ struct RefCentre {
     axis: Option<(Point, u32)>,
     r_nbr: f64,
     r_all: f64,
+    /// The basis extended by `basis_len`, when longer than the `k_ref` one.
+    extension: Option<Vec<u32>>,
 }
 
 impl RefCentre {
@@ -293,6 +295,8 @@ impl RefCentre {
             })
         };
         let mut basis: Vec<u32> = order.iter().copied().take(k_ref).collect();
+        let extended = basis_len(&order, &relative, k_ref);
+        let extension = (extended > basis.len()).then(|| order[..extended].to_vec());
         let mut axis = None;
         if !usable(&basis) {
             let widened = order.first().and_then(|&u| {
@@ -322,8 +326,31 @@ impl RefCentre {
             axis,
             r_nbr,
             r_all,
+            extension,
         }
     }
+
+    /// The same centre with the extended basis, if there is one.
+    fn extended(self) -> Option<RefCentre> {
+        let basis = self.extension?;
+        let r_nbr = basis
+            .iter()
+            .map(|&i| norm(self.relative[i as usize]))
+            .fold(0.0, f64::max);
+        Some(RefCentre {
+            basis,
+            axis: None,
+            r_nbr,
+            extension: None,
+            ..self
+        })
+    }
+}
+
+/// Whether `found` beats `held`: more pairs, or as many at a smaller distance.
+fn more_or_closer(found: &Found, held: &Found) -> bool {
+    found.fit.pairs.len() > held.fit.pairs.len()
+        || (found.fit.pairs.len() == held.fit.pairs.len() && found.fit.distance < held.fit.distance)
 }
 
 struct Run<'a> {
@@ -607,9 +634,9 @@ impl<'a> Run<'a> {
         self.check_cell(ws)?;
         let mut top: Vec<Candidate> = Vec::new();
         ws.work = 0;
-        let mut complete = self.collect(false, &mut top, ws)?;
+        let mut complete = self.collect(false, false, &mut top, ws)?;
         if complete && top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
-            complete = self.collect(true, &mut top, ws)?;
+            complete = self.collect(true, false, &mut top, ws)?;
         }
         let fallback = top.is_empty();
         if fallback {
@@ -631,18 +658,46 @@ impl<'a> Run<'a> {
             let found = self.refine_one(c, source, ws)?;
             let better = match (&found, &best) {
                 (None, _) => false,
-                (Some(f), Some(held)) => {
-                    f.fit.pairs.len() > held.fit.pairs.len()
-                        || (f.fit.pairs.len() == held.fit.pairs.len()
-                            && f.fit.distance < held.fit.distance)
-                }
+                (Some(f), Some(held)) => more_or_closer(f, held),
                 (Some(_), None) => true,
             };
             if better {
                 best = found;
             }
         }
+        if complete {
+            best = self.extend(best, ws)?;
+        }
         Ok((best, complete))
+    }
+
+    /// Replaces `best` by the best result of the frames from the extended bases, if it has more pairs or as many at a distance lower by more than the margin of `improves`. Its work counts towards `max_work`, which stops it without flagging the search.
+    fn extend(&self, best: Option<Found>, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
+        let mut top: Vec<Candidate> = Vec::new();
+        self.collect(false, true, &mut top, ws)?;
+        let mut extended: Option<Found> = None;
+        for (rank, c) in top.iter().enumerate() {
+            let found = self.refine_one(c, Source::Frame { rank: rank as u32 }, ws)?;
+            if let Some(f) = found {
+                if extended
+                    .as_ref()
+                    .is_none_or(|held| more_or_closer(&f, held))
+                {
+                    extended = Some(f);
+                }
+            }
+        }
+        Ok(match (best, extended) {
+            (Some(b), Some(e))
+                if e.fit.pairs.len() > b.fit.pairs.len()
+                    || (e.fit.pairs.len() == b.fit.pairs.len()
+                        && improves(e.fit.distance, b.fit.distance)) =>
+            {
+                Some(e)
+            }
+            (None, e) => e,
+            (b, _) => b,
+        })
     }
 
     /// Whether the work has passed `max_work`: `Ok(false)` to stop, an error with `strict`.
@@ -794,6 +849,7 @@ impl<'a> Run<'a> {
     fn collect(
         &self,
         one_vector: bool,
+        extended: bool,
         top: &mut Vec<Candidate>,
         ws: &mut CommonSearchWorkspace,
     ) -> Result<bool> {
@@ -803,6 +859,14 @@ impl<'a> Run<'a> {
         };
         for i in 0..self.reference.len() {
             let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
+            let centre = if extended {
+                match centre.extended() {
+                    Some(c) => c,
+                    None => continue,
+                }
+            } else {
+                centre
+            };
             if !self.fits(centre.r_all) || (centre.basis.is_empty() && centre.axis.is_none()) {
                 continue;
             }
@@ -862,7 +926,12 @@ impl<'a> Run<'a> {
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
                     self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
-                    if !self.within_limit(ws)? {
+                    let within = if extended {
+                        self.cfg.max_work.is_none_or(|limit| ws.work <= limit)
+                    } else {
+                        self.within_limit(ws)?
+                    };
+                    if !within {
                         ws.rotations = rotations;
                         return Ok(false);
                     }

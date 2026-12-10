@@ -367,7 +367,9 @@ class FrameAlign(_Aligner):
     """Alignment from local atomic frames, each candidate refined by assignment and rotation fits.
 
     Reference frames come from ordered non-collinear pairs among the `k_ref` atoms nearest the
-    reference centroid. Target atom pairs within `cutoff_factor` times the largest reference
+    reference centroid. When those hold too few pairs at an angle of 30 to 150 degrees, a second
+    search runs from a longer basis and its result is kept only if it fits better (see
+    docs/methods.md). Target atom pairs within `cutoff_factor` times the largest reference
     basis radius of the target centroid, matching in group, give candidate rotations (and
     mirrored ones when `invert`); the best `n_frames` by Hausdorff distance of a greedy
     label-wise assignment are refined.
@@ -760,7 +762,8 @@ class MotifSearch(_Settings):
 
     Candidate centres are atoms of the larger structure carrying the label of the motif atom
     nearest the motif centroid. Frames from ordered pairs among the `k_ref` motif atoms nearest
-    that atom are matched to frames around each centre within `cutoff_factor` times the largest
+    that atom (and from a longer basis when they are nearly collinear, as in `FrameAlign`) are
+    matched to frames around each centre within `cutoff_factor` times the largest
     distance of a motif atom from it (at least 1; scoring runs at 1.2 and, above that, again at `cutoff_factor`, keeping the better fit, so the default 1.5 also finds atoms displaced beyond the motif), the best `n_frames` are refined by rectangular
     assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror images.
     `find_all` refines the best `n_per_centre` distinct candidates of each centre. Atoms within
@@ -896,7 +899,8 @@ class CommonSearch(_Settings):
     common part and `align` returns `None`.
 
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
-    `k_ref` atoms nearest the centre, scores them by a greedy count within the tolerance and
+    `k_ref` atoms nearest the centre (and from a longer basis when they are nearly collinear, as
+    in `FrameAlign`), scores them by a greedy count within the tolerance and
     refines the best `n_frames` (`max_iter` rounds); it also handles periodic structures.
     `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
     most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique

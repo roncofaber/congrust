@@ -2,7 +2,7 @@ use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose
 use crate::alignment::{Method, Source};
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
-use crate::blocks::frames::{frame, mirrored};
+use crate::blocks::frames::{basis_len, frame, improves, mirrored};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude, norm, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
@@ -104,7 +104,7 @@ impl FrameKernel {
         }
     }
 
-    /// Number of reference atoms nearest the centroid whose ordered pairs define reference frames.
+    /// Number of reference atoms nearest the centroid whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -444,66 +444,21 @@ impl GroupAligner for FrameKernel {
                 });
             }
         }
-        let FrameWorkspace {
-            refine,
-            scratch,
-            near,
-            taken,
-            starts,
-        } = ws;
-
-        scratch.top.clear();
-        starts.clear();
-        let basis = &reference.by_radius[..reference.by_radius.len().min(self.k_ref)];
-        let r_max = basis
-            .iter()
-            .map(|&i| norm(reference.centred[i as usize]))
-            .fold(0.0, f64::max);
-        let cutoff = (self.cutoff_factor + CUTOFF_SLACK) * r_max;
-        near.clear();
-        near.extend((0..n_atoms as u32).filter(|&p| {
-            let r = norm(target.centred[p as usize]);
-            r > MIN_RADIUS && r <= cutoff
-        }));
-        self.score_candidates(reference, target, basis, near, scratch)?;
-
-        if scratch.top.is_empty() {
-            self.widen(target, basis, near, taken);
-            self.score_candidates(reference, target, basis, near, scratch)?;
+        let plain = reference.by_radius.len().min(self.k_ref);
+        let mut best = match self.search(reference, target, &reference.by_radius[..plain], ws)? {
+            Some(found) => found,
+            None => self.fallback(reference, target, ws)?,
+        };
+        let extended = basis_len(&reference.by_radius, &reference.centred, self.k_ref);
+        if extended > plain {
+            if let Some(found) =
+                self.search(reference, target, &reference.by_radius[..extended], ws)?
+            {
+                if improves(found.distance, best.distance) {
+                    best = found;
+                }
+            }
         }
-
-        if scratch.top.is_empty() {
-            if self.strict {
-                return Err(Error::Degenerate(
-                    "no frame candidates: the reference has fewer than two atoms away from its centroid or all its frame pairs are collinear with it, or the target has no usable atom pair in the matching groups".into(),
-                ));
-            }
-            let base = principal_axes(&reference.axes, &target.axes);
-            starts.extend(base.iter().copied());
-            if self.invert {
-                starts.extend(base.into_iter().map(|s| Start {
-                    inverted: true,
-                    ..s
-                }));
-            }
-            for s in starts.iter_mut() {
-                s.source = Source::Fallback;
-            }
-        } else {
-            starts.extend(scratch.top.iter().enumerate().map(|(rank, c)| Start {
-                source: Source::Frame { rank: rank as u32 },
-                ..c.start
-            }));
-        }
-
-        let best = best_of_starts(
-            &reference.centred,
-            &target.centred,
-            &self.groups,
-            starts,
-            self.max_iter,
-            refine,
-        )?;
         Ok(best.finish_centred(
             &reference.centred,
             &target.centred,
@@ -514,6 +469,92 @@ impl GroupAligner for FrameKernel {
 }
 
 impl FrameKernel {
+    /// Refines the best `n_frames` frame candidates of the reference `basis` on the centred structures; `None` when the basis gives no candidate.
+    fn search(
+        &self,
+        reference: &FramePrepared,
+        target: &FramePrepared,
+        basis: &[u32],
+        ws: &mut FrameWorkspace,
+    ) -> Result<Option<Alignment>> {
+        let FrameWorkspace {
+            refine,
+            scratch,
+            near,
+            taken,
+            starts,
+        } = ws;
+        scratch.top.clear();
+        starts.clear();
+        let r_max = basis
+            .iter()
+            .map(|&i| norm(reference.centred[i as usize]))
+            .fold(0.0, f64::max);
+        let cutoff = (self.cutoff_factor + CUTOFF_SLACK) * r_max;
+        near.clear();
+        near.extend((0..target.centred.len() as u32).filter(|&p| {
+            let r = norm(target.centred[p as usize]);
+            r > MIN_RADIUS && r <= cutoff
+        }));
+        self.score_candidates(reference, target, basis, near, scratch)?;
+
+        if scratch.top.is_empty() {
+            self.widen(target, basis, near, taken);
+            self.score_candidates(reference, target, basis, near, scratch)?;
+        }
+        if scratch.top.is_empty() {
+            return Ok(None);
+        }
+        starts.extend(scratch.top.iter().enumerate().map(|(rank, c)| Start {
+            source: Source::Frame { rank: rank as u32 },
+            ..c.start
+        }));
+        best_of_starts(
+            &reference.centred,
+            &target.centred,
+            &self.groups,
+            starts,
+            self.max_iter,
+            refine,
+        )
+        .map(Some)
+    }
+
+    /// Principal-axes starts, for a reference basis without frame candidates; an error with `strict`.
+    fn fallback(
+        &self,
+        reference: &FramePrepared,
+        target: &FramePrepared,
+        ws: &mut FrameWorkspace,
+    ) -> Result<Alignment> {
+        if self.strict {
+            return Err(Error::Degenerate(
+                "no frame candidates: the reference has fewer than two atoms away from its centroid or all its frame pairs are collinear with it, or the target has no usable atom pair in the matching groups".into(),
+            ));
+        }
+        let starts = &mut ws.starts;
+        starts.clear();
+        let base = principal_axes(&reference.axes, &target.axes);
+        starts.extend(base.iter().copied());
+        if self.invert {
+            starts.extend(base.into_iter().map(|s| Start {
+                inverted: true,
+                ..s
+            }));
+        }
+        for s in starts.iter_mut() {
+            s.source = Source::Fallback;
+        }
+        best_of_starts(
+            &reference.centred,
+            &target.centred,
+            &self.groups,
+            starts,
+            self.max_iter,
+            &mut ws.refine,
+        )
+    }
+
     /// Replaces `near` by the `k_ref` target atoms closest to the centroid in each group of the reference basis, for references whose cutoff leaves too few atoms.
     fn widen(
         &self,
@@ -778,6 +819,53 @@ mod tests {
                 assert_eq!(p.start.inverted, q.start.inverted, "case {case}");
             }
         }
+    }
+
+    #[test]
+    fn extended_basis_never_loses_the_plain_result() {
+        let axis = [
+            [0.0, 0.0, 0.4],
+            [0.0, 0.0, -0.4],
+            [0.0, 0.0, 0.9],
+            [0.0, 0.0, -0.9],
+        ];
+        let v = [[2.5, 0.3, 0.1], [-0.7, 2.4, 0.5], [0.5, -0.6, 2.6]];
+        let points: Vec<Point> = axis
+            .into_iter()
+            .chain(v)
+            .chain(v.map(|p| p.map(|x| -x)))
+            .collect();
+        let n = points.len();
+        let aligner = FrameKernel::new(Groups::new(vec![(0..n as u32).collect()], n).unwrap())
+            .with_invert(true);
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let mut ws = aligner.workspace();
+        let mut improved = 0;
+        for case in 0..30 {
+            let noisy = |rng: &mut ChaCha8Rng| -> Vec<Point> {
+                points
+                    .iter()
+                    .map(|p| p.map(|x| x + rng.gen_range(-0.1..0.1)))
+                    .collect()
+            };
+            let a = noisy(&mut rng);
+            let b = noisy(&mut rng);
+            let mut b = transform(&b, &random_rotation(&mut rng), 1.0, [1.0, 2.0, 3.0]);
+            b.shuffle(&mut rng);
+            let (reference, target) = (aligner.prepare(&a).unwrap(), aligner.prepare(&b).unwrap());
+            let plain = aligner
+                .search(&reference, &target, &reference.by_radius[..4], &mut ws)
+                .unwrap()
+                .unwrap()
+                .distance;
+            let full = aligner
+                .align_prepared(&reference, &target, &mut ws)
+                .unwrap()
+                .distance;
+            assert!(full <= plain, "case {case}: {full} > {plain}");
+            improved += usize::from(full < plain);
+        }
+        assert!(improved > 0);
     }
 
     #[test]

@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2) and scores in a second, wider pass beside the 1.2 one, which finds motifs with outer atoms displaced beyond 1.2 times the motif radius and never fits worse than 1.2 alone.
 - `MotifSearch` is 14-39x faster on the benchmark motifs, results unchanged on them.
 - `FrameAlign` is up to 2.3x faster on the benchmark pairs, with unchanged results.
+- `FrameAlign`, `MotifSearch` and `CommonSearch` also search from a longer frame basis when the `k_ref` nearest atoms hold too few pairs at an angle of 30 to 150 degrees, and keep its result only when it fits better; this removes most `FrameAlign` gross misses on structures whose nearest atoms lie on a line and makes no result worse.
 
 ## [0.1.0] - 2026-12-07
 
