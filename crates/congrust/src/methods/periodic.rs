@@ -330,12 +330,20 @@ impl PeriodicKernel {
         weights: Option<&[f64]>,
         ws: &mut PeriodicWorkspace,
     ) -> Result<f64> {
-        ws.perm.clear();
-        ws.perm.resize(reference.len(), 0);
-        let mut total = 0.0;
+        self.squared_distances(reference, moved, t, &mut ws.cost);
+        self.assign_squared(reference.len(), weights, ws)
+    }
+
+    /// Minimum-image squared distances of every within-group pair at translation `t`, one row-major block per group in group order.
+    fn squared_distances(
+        &self,
+        reference: &[Point],
+        moved: &[Point],
+        t: Point,
+        out: &mut Vec<f64>,
+    ) {
+        out.clear();
         for group in self.groups.iter() {
-            let k = group.len();
-            ws.cost.clear();
             for &i in group {
                 for &j in group {
                     let (a, b) = (reference[i as usize], moved[j as usize]);
@@ -344,13 +352,31 @@ impl PeriodicKernel {
                         a[1] - b[1] - t[1],
                         a[2] - b[2] - t[2],
                     ]);
-                    ws.cost.push(dot(d, d));
+                    out.push(dot(d, d));
                 }
             }
-            let (chosen, _) = assignment::solve_with(&mut ws.assign, &ws.cost, k, k)?;
+        }
+    }
+
+    /// The assignment of `assign` from the distances already in `ws.cost`.
+    fn assign_squared(
+        &self,
+        n: usize,
+        weights: Option<&[f64]>,
+        ws: &mut PeriodicWorkspace,
+    ) -> Result<f64> {
+        ws.perm.clear();
+        ws.perm.resize(n, 0);
+        let mut total = 0.0;
+        let mut offset = 0;
+        for group in self.groups.iter() {
+            let k = group.len();
+            let block = &ws.cost[offset..offset + k * k];
+            offset += k * k;
+            let (chosen, _) = assignment::solve_with(&mut ws.assign, block, k, k)?;
             for (row, &col) in chosen.iter().enumerate() {
                 ws.perm[group[row] as usize] = group[col as usize];
-                let cost = ws.cost[row * k + col as usize];
+                let cost = block[row * k + col as usize];
                 total += weights.map_or(cost, |w| w[group[row] as usize] * cost);
             }
         }
@@ -458,31 +484,22 @@ impl PeriodicKernel {
         centre: Point,
         radius: f64,
         best: f64,
-        ws: &mut bnb_bounds::Workspace,
+        ws: &mut PeriodicWorkspace,
     ) -> Result<Option<f64>> {
-        let squared = best * best;
-        let threshold = squared + PRUNE_MARGIN * squared.max(1.0);
-        let cost = ws.costs_mut();
+        let limit = best * best;
+        let threshold = limit + PRUNE_MARGIN * limit.max(1.0);
+        self.squared_distances(reference, moved, centre, &mut ws.cost);
+        let cost = ws.bounds.costs_mut();
         cost.clear();
-        for group in self.groups.iter() {
-            for &i in group {
-                for &j in group {
-                    let (a, b) = (reference[i as usize], moved[j as usize]);
-                    let (d, _) = self.cell.min_image([
-                        a[0] - b[0] - centre[0],
-                        a[1] - b[1] - centre[1],
-                        a[2] - b[2] - centre[2],
-                    ]);
-                    let gap = (norm(d) - radius).max(0.0);
-                    cost.push(gap * gap);
-                }
-            }
-        }
-        let cheap = bnb_bounds::reduce_matrix(&self.groups, false, ws)?;
+        cost.extend(ws.cost.iter().map(|&d2| {
+            let gap = (d2.sqrt() - radius).max(0.0);
+            gap * gap
+        }));
+        let cheap = bnb_bounds::reduce_matrix(&self.groups, false, &mut ws.bounds)?;
         if cheap > threshold {
             return Ok(None);
         }
-        let exact = bnb_bounds::reduce_matrix(&self.groups, true, ws)?;
+        let exact = bnb_bounds::reduce_matrix(&self.groups, true, &mut ws.bounds)?;
         Ok((exact <= threshold).then_some(exact.max(cheap)))
     }
 
@@ -504,6 +521,7 @@ impl PeriodicKernel {
             domain: None,
             centre: [0.0; 3],
             radius: 0.0,
+            distances_ready: false,
         };
         let outcome = best_first::search(&mut space, |d| self.tolerance(d), self.max_cubes)?;
         let best = space.incumbent;
@@ -612,6 +630,7 @@ struct TranslationSpace<'a> {
     domain: Option<u8>,
     centre: Point,
     radius: f64,
+    distances_ready: bool,
 }
 
 impl Space for TranslationSpace<'_> {
@@ -665,25 +684,31 @@ impl Space for TranslationSpace<'_> {
             .map(|a| (cell.half[a] * widths[a]).powi(2))
             .sum::<f64>()
             .sqrt();
+        self.distances_ready = false;
     }
 
     fn lower_bound(&mut self, _: &TranslationCube) -> Result<Option<f64>> {
+        self.distances_ready = true;
         self.method.bound(
             self.reference,
             &self.moved,
             self.centre,
             self.radius,
             self.incumbent.distance,
-            &mut self.ws.bounds,
+            self.ws,
         )
     }
 
     /// The centre is refined only when its assignment alone beats the incumbent.
     fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
-        let value = self
-            .method
-            .assign(self.reference, &self.moved, self.centre, None, self.ws)?
-            .sqrt();
+        let value = if self.distances_ready {
+            self.method
+                .assign_squared(self.reference.len(), None, self.ws)?
+        } else {
+            self.method
+                .assign(self.reference, &self.moved, self.centre, None, self.ws)?
+        }
+        .sqrt();
         if value >= self.incumbent.distance {
             return Ok(());
         }
@@ -1247,6 +1272,7 @@ mod tests {
                 domain: None,
                 centre: [0.0; 3],
                 radius: 0.0,
+                distances_ready: false,
             };
             let mut cube = space.roots()[0].1;
             for _ in 0..rng.gen_range(0..12) {
@@ -1287,11 +1313,17 @@ mod tests {
                     centre,
                     0.0,
                     f64::INFINITY,
-                    &mut truth_ws.bounds,
+                    &mut truth_ws,
                 )
                 .unwrap()
                 .unwrap();
             assert!((point_bound - at_centre).abs() <= 1e-9 * at_centre.max(1.0));
+            let perm = truth_ws.perm.clone();
+            let reused = method
+                .assign_squared(reference.len(), None, &mut truth_ws)
+                .unwrap();
+            assert_eq!(reused.to_bits(), at_centre.to_bits());
+            assert_eq!(truth_ws.perm, perm);
         }
         assert!(informative > 100, "only {informative} informative boxes");
     }

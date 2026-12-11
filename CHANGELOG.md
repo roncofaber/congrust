@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `CommonSearch` frames is about 2x faster at 60 atoms and more on larger structures, with identical results.
 - `MotifSearch` is 9-22x and `FrameAlign` 1.1-2.1x faster than 0.1.0 on the benchmark.
 - `FrameAlign`, `MotifSearch` and `CommonSearch` also search from a longer frame basis when the nearest atoms are nearly collinear and keep it only when it fits better, removing most `FrameAlign` gross misses on such structures.
+- `PeriodicAlign` branch and bound is about 1.2-1.3x faster on translation-heavy searches, with identical results.
 - When only the wider pass or the longer basis finds a candidate, its result replaces the principal-axes fallback and `strict` no longer raises.
 
 ## [0.1.0] - 2026-12-07
