@@ -10,3 +10,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/roncofaber/congrust"
 keywords = ["alignment", "atomic-structures", "permutation", "periodic", "rotation"]
 categories = ["science", "algorithms"]
+
+[profile.release]
+codegen-units = 1

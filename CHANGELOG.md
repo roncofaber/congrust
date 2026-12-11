@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - American spelling in the public API: Python `MotifSearch(centres=..., n_per_centre=...)` and the `centres` and `n_per_centre` properties are now `centers` and `n_per_center`; Rust `MotifSearch::with_centres`, `with_n_per_centre`, `centres` and `n_per_centre` are now `with_centers`, `with_n_per_center`, `centers` and `n_per_center`. The old names are removed.
 
+### Changed
+
+- `FrameAlign` scores frame candidates in order of how closely their atom pairs match the reference basis, which tightens pruning early: 1.1-5.6x faster on most benchmark sets and unchanged on small molecules and random clusters, with identical results.
+
 ## [0.2.0] - 2026-12-11
 
 ### Breaking

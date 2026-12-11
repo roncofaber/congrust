@@ -204,8 +204,9 @@ struct Scratch {
     cshda: cshda::Workspace,
     rotated: Vec<Point>,
     pairs: Vec<(f64, u32, u32)>,
+    queue: Vec<(f64, u32, Rotation, bool)>,
     top: Vec<Candidate>,
-    /// Test reference: score every candidate in full.
+    /// Test reference: score every candidate in full, in generation order.
     #[cfg(test)]
     unpruned: bool,
 }
@@ -213,6 +214,7 @@ struct Scratch {
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
     score: f64,
+    generation: u32,
     start: Start,
 }
 
@@ -576,7 +578,7 @@ impl FrameKernel {
         near.sort_unstable();
     }
 
-    /// Scores candidate rotations from the `near` target pairs and keeps the best `n_frames` in `scratch.top`, ordered by score and then by generation order. For each ordered reference basis pair only the `MAX_PAIRS_PER_BASIS` target pairs whose two distances to the centroid and mutual distance deviate least from the reference pair are scored; a rotation that maps an exact copy onto the reference has zero deviation and always ranks first.
+    /// Scores candidate rotations from the `near` target pairs and keeps the best `n_frames` in `scratch.top`, ordered by score and then by generation order. Candidates are scored by increasing deviation, so good ones tighten the pruning threshold early; the generation index breaks ties, so the result is that of scoring in generation order. For each ordered reference basis pair only the `MAX_PAIRS_PER_BASIS` target pairs whose two distances to the centroid and mutual distance deviate least from the reference pair are scored; a rotation that maps an exact copy onto the reference has zero deviation and always ranks first.
     fn score_candidates(
         &self,
         reference: &FramePrepared,
@@ -589,6 +591,7 @@ impl FrameKernel {
             cshda: cshda_ws,
             rotated,
             pairs,
+            queue,
             top,
             #[cfg(test)]
             unpruned,
@@ -606,6 +609,7 @@ impl FrameKernel {
             .iter()
             .map(|&p| norm(target.centered[p as usize]))
             .collect();
+        queue.clear();
         for &i in basis {
             for &j in basis {
                 if i == j {
@@ -629,7 +633,7 @@ impl FrameKernel {
                     (ri, rj, dij),
                     PairLimits::UNBOUNDED,
                 );
-                for &(_, p, q) in pairs.iter() {
+                for &(deviation, p, q) in pairs.iter() {
                     let Some(fb) = frame(target.centered[p as usize], target.centered[q as usize])
                     else {
                         continue;
@@ -640,47 +644,59 @@ impl FrameKernel {
                         } else {
                             proper_rotation(&fa, &fb)
                         };
-                        let s = if inverted { -1.0 } else { 1.0 };
-                        rotate_into(rotated, &rotation, s, &target.centered);
-                        let score = if prune && top.len() >= self.n_frames {
-                            let Some(score) = cshda::distance_below(
-                                &reference.centered,
-                                rotated,
-                                &self.groups,
-                                &self.groups,
-                                cshda_ws,
-                                top[self.n_frames - 1].score,
-                            )?
-                            else {
-                                continue;
-                            };
-                            score
-                        } else {
-                            cshda::distance(
-                                &reference.centered,
-                                rotated,
-                                &self.groups,
-                                &self.groups,
-                                cshda_ws,
-                            )?
-                        };
-                        let at = top.partition_point(|c| c.score.total_cmp(&score).is_le());
-                        if at < self.n_frames {
-                            top.insert(
-                                at,
-                                Candidate {
-                                    score,
-                                    start: Start {
-                                        rotation,
-                                        inverted,
-                                        source: Source::Fallback,
-                                    },
-                                },
-                            );
-                            top.truncate(self.n_frames);
-                        }
+                        queue.push((deviation, queue.len() as u32, rotation, inverted));
                     }
                 }
+            }
+        }
+        if prune {
+            queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+        for &(_, generation, rotation, inverted) in queue.iter() {
+            let s = if inverted { -1.0 } else { 1.0 };
+            rotate_into(rotated, &rotation, s, &target.centered);
+            let score = if prune && top.len() >= self.n_frames {
+                let Some(score) = cshda::distance_below(
+                    &reference.centered,
+                    rotated,
+                    &self.groups,
+                    &self.groups,
+                    cshda_ws,
+                    top[self.n_frames - 1].score.next_up(),
+                )?
+                else {
+                    continue;
+                };
+                score
+            } else {
+                cshda::distance(
+                    &reference.centered,
+                    rotated,
+                    &self.groups,
+                    &self.groups,
+                    cshda_ws,
+                )?
+            };
+            let at = top.partition_point(|c| {
+                c.score
+                    .total_cmp(&score)
+                    .then(c.generation.cmp(&generation))
+                    .is_le()
+            });
+            if at < self.n_frames {
+                top.insert(
+                    at,
+                    Candidate {
+                        score,
+                        generation,
+                        start: Start {
+                            rotation,
+                            inverted,
+                            source: Source::Fallback,
+                        },
+                    },
+                );
+                top.truncate(self.n_frames);
             }
         }
         Ok(())
@@ -821,6 +837,47 @@ mod tests {
                 assert_eq!(p.start.inverted, q.start.inverted, "case {case}");
             }
         }
+    }
+
+    #[test]
+    fn frame_candidate_ties_keep_generation_order() {
+        let groups = Groups::new(vec![(0..6).collect(), (6..12).collect()], 12).unwrap();
+        let aligner = FrameKernel::new(groups)
+            .with_n_frames(4)
+            .unwrap()
+            .with_invert(true);
+        let axes = |r: [f64; 3]| -> Vec<Point> {
+            (0..3)
+                .flat_map(|k| {
+                    [1.0, -1.0]
+                        .map(|s| std::array::from_fn(|c| if c == k { s * r[k] } else { 0.0 }))
+                })
+                .collect()
+        };
+        // Signed permutation rotations are exact, and the second group, at the center of the reference and at radius 10 in the target, makes every candidate score exactly 10. The first target pairs deviate from the reference basis and later ones match it.
+        let mut a = axes([1.0, 2.0, 3.0]);
+        a.extend([[0.0; 3]; 6]);
+        let mut b = axes([3.0, 1.0, 2.0]);
+        b.extend(axes([10.0; 3]));
+        let (reference, target) = (aligner.prepare(&a).unwrap(), aligner.prepare(&b).unwrap());
+        let basis = &reference.by_radius[..reference.by_radius.len().min(aligner.k_ref)];
+        let near: Vec<u32> = (0..12).collect();
+        let mut pruned = Scratch::default();
+        let mut full = Scratch {
+            unpruned: true,
+            ..Scratch::default()
+        };
+        aligner
+            .score_candidates(&reference, &target, basis, &near, &mut pruned)
+            .unwrap();
+        aligner
+            .score_candidates(&reference, &target, basis, &near, &mut full)
+            .unwrap();
+        let kept = |s: &Scratch| -> Vec<(f64, u32)> {
+            s.top.iter().map(|c| (c.score, c.generation)).collect()
+        };
+        assert_eq!(kept(&full), [0, 1, 2, 3].map(|g| (10.0, g)));
+        assert_eq!(kept(&pruned), kept(&full));
     }
 
     #[test]
