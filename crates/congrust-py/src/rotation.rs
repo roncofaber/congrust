@@ -1,3 +1,4 @@
+use crate::convert::require_c_order;
 use crate::errors::*;
 use congrust::rotation::{
     check_degrees, from_euler_zyz as euler_to_matrix, rotate_l_resolved as rotate_l_rows,
@@ -7,7 +8,15 @@ use congrust::Error;
 use numpy::{PyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 
+fn c_order<D: numpy::ndarray::Dimension>(
+    array: &numpy::PyReadonlyArray<'_, f64, D>,
+    name: &str,
+) -> PyResult<()> {
+    require_c_order(array).map_err(|_| value_error(format!("{name} must be C-contiguous")))
+}
+
 pub(crate) fn rotation_matrix(array: &PyReadonlyArray2<'_, f64>) -> PyResult<[[f64; 3]; 3]> {
+    c_order(array, "rotation")?;
     let flat = array.as_slice().map_err(value_error)?;
     if array.shape() != [3, 3] {
         return Err(value_error("rotation must have shape (3, 3)"));
@@ -31,6 +40,7 @@ pub(crate) fn parse_order(order: &str) -> PyResult<RealOrder> {
 }
 
 pub(crate) fn rotation_stack(array: &PyReadonlyArray3<'_, f64>) -> PyResult<Vec<[[f64; 3]; 3]>> {
+    c_order(array, "rotations")?;
     let flat = array.as_slice().map_err(value_error)?;
     if array.shape()[1..] != [3, 3] {
         return Err(value_error("rotations must have shape (n, 3, 3)"));
@@ -53,6 +63,14 @@ pub(crate) fn real_wigner_d<'py>(
     check_degrees(&[l]).map_err(core_error)?;
     let order = parse_order(order)?;
     let rotations = rotation_stack(&rotations)?;
+    if rotations.is_empty() {
+        wigner_d_real_block(
+            l,
+            &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            order,
+        )
+        .map_err(core_error)?;
+    }
     let blocks = py
         .detach(|| {
             rotations
@@ -98,6 +116,7 @@ pub(crate) fn rotate_l<'py>(
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let order = parse_order(order)?;
     let r = rotation_matrix(&rotation)?;
+    c_order(&data, "data")?;
     let mut flat = data.as_slice().map_err(value_error)?.to_vec();
     py.detach(|| rotate_l_rows(&mut flat, &ls, &r, inverted, order))
         .map_err(core_error)?;
@@ -112,6 +131,7 @@ pub(crate) fn euler_to_rotations<'py>(
     if angles.shape()[1] != 3 {
         return Err(value_error("angles must have shape (n, 3)"));
     }
+    c_order(&angles, "angles")?;
     let flat = angles.as_slice().map_err(value_error)?;
     let out: Vec<f64> = py.detach(|| {
         flat.as_chunks::<3>()

@@ -2,6 +2,11 @@ import numpy as np
 import pytest
 
 
+def present(value):
+    assert value is not None
+    return value
+
+
 def random_rotation(rng):
     q, r = np.linalg.qr(rng.normal(size=(3, 3)))
     q = q * np.sign(np.diag(r))

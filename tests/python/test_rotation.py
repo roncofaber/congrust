@@ -166,6 +166,10 @@ def test_validation_errors(rng):
         rot.wigner_d(4, R, order="qe")
     with pytest.raises(ValueError, match="l <= 3"):
         rot.rotate_l_resolved(np.zeros(9), [4], R, order="qe")
+    with pytest.raises(ValueError, match="l <= 3"):
+        rot.wigner_d(4, np.zeros((0, 3, 3)), order="qe")
+    with pytest.raises(ValueError, match="ls must be"):
+        rot.rotate_l_resolved(np.zeros(3), [[1], [1, 2]], R)
     with pytest.raises(ValueError, match="non-negative"):
         rot.wigner_d(-1, R)
     with pytest.raises(ValueError, match="shape"):

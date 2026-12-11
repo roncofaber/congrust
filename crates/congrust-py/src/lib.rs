@@ -36,6 +36,7 @@ fn assign<'py>(
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
     let shape = cost.shape();
     let (n_rows, n_cols) = (shape[0], shape[1]);
+    require_c_order(&cost).map_err(|_| value_error("cost must be C-contiguous"))?;
     let flat = cost.as_slice().map_err(value_error)?;
     let (cols, _) = py
         .detach(|| congrust::linear_assignment(flat, n_rows, n_cols))

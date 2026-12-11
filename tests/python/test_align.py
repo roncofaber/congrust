@@ -97,7 +97,7 @@ def test_bool_and_oversized_numbers_are_rejected(rng):
 def test_iterative_settings_are_read_only():
     aligner = congrust.IterativeAlign(invert=False, max_iter=7)
     with pytest.raises(AttributeError):
-        aligner.max_iter = 3
+        aligner.max_iter = 3  # type: ignore[misc]
     clone = pickle.loads(pickle.dumps(aligner))
     assert (clone.invert, clone.max_iter) == (False, 7)
 
@@ -201,7 +201,7 @@ def test_top_level_default_method(rng):
     )
     assert periodic.periodic and periodic.method == "PeriodicAlign"
     with pytest.raises(congrust.Error):
-        congrust.align(reference, target, method="spherical")
+        congrust.align(reference, target, method="spherical")  # type: ignore[arg-type]
 
 
 def test_weights_reach_the_aligner(rng):
@@ -234,7 +234,7 @@ def test_boolean_options_reject_non_bool(value):
         congrust.kabsch(np.eye(3), np.eye(3), inverted=value)
     with pytest.raises(congrust.Error, match="distances_only"):
         congrust.IterativeAlign().align_many(np.eye(3), [np.eye(3)], distances_only=value)
-    assert congrust.IterativeAlign(invert=np.True_).invert is True
+    assert congrust.IterativeAlign(invert=np.True_).invert is True  # type: ignore[arg-type]
 
 
 def test_kabsch_rejects_labels_that_disagree(rng):

@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 import congrust
-from conftest import random_cluster
+from conftest import present, random_cluster, random_rotation
+from congrust import _core
 
 N = 8
 
@@ -24,24 +25,24 @@ def test_shapes(structures):
     aligner = congrust.IterativeAlign()
     b = aligner.pairwise(references, targets)
     assert b.distance.shape == (3, 5)
-    assert b.rotation.shape == (3, 5, 3, 3)
-    assert b.translation.shape == (3, 5, 3)
-    assert b.inverted.shape == (3, 5) and b.inverted.dtype == bool
-    assert b.permutation.shape == (3, 5, N) and b.permutation.dtype == np.uint32
+    assert present(b.rotation).shape == (3, 5, 3, 3)
+    assert present(b.translation).shape == (3, 5, 3)
+    assert present(b.inverted).shape == (3, 5) and present(b.inverted).dtype == bool
+    assert present(b.permutation).shape == (3, 5, N) and present(b.permutation).dtype == np.uint32
     assert b.apply(targets).shape == (3, 5, N, 3)
 
     o = aligner.align_many(references[0], targets)
     assert o.distance.shape == (5,)
-    assert o.rotation.shape == (5, 3, 3)
-    assert o.translation.shape == (5, 3)
-    assert o.inverted.shape == (5,)
-    assert o.permutation.shape == (5, N)
+    assert present(o.rotation).shape == (5, 3, 3)
+    assert present(o.translation).shape == (5, 3)
+    assert present(o.inverted).shape == (5,)
+    assert present(o.permutation).shape == (5, N)
     assert o.apply(targets).shape == (5, N, 3)
     np.testing.assert_array_equal(o.distance, b.distance[0])
 
     p = aligner.pairwise(targets)
     assert p.distance.shape == (5, 5)
-    assert p.permutation.shape == (5, 5, N)
+    assert present(p.permutation).shape == (5, 5, N)
 
 
 def test_apply_matches_distance(structures):
@@ -78,14 +79,14 @@ def test_zero_structures_give_empty_results(structures, distances_only):
     for shape, batch in results.items():
         assert batch.distance.shape == shape
         if not distances_only:
-            assert batch.rotation.shape == (*shape, 3, 3)
-            assert batch.permutation.shape[:-1] == shape
+            assert present(batch.rotation).shape == (*shape, 3, 3)
+            assert present(batch.permutation).shape[:-1] == shape
 
 
 def test_empty_first_set_keeps_the_layout_of_the_others(structures):
     _, targets = structures
     batch = congrust.IterativeAlign().pairwise(np.empty((0, N, 3)), targets)
-    assert batch.permutation.shape == (0, 5, N)
+    assert present(batch.permutation).shape == (0, 5, N)
     assert batch.apply(targets).shape == (0, 5, N, 3)
     cells = [congrust.Structure(np.zeros((4, 3)), cell=[c] * 3) for c in (8.0, 9.0)]
     with pytest.raises(congrust.Error, match="others"):
@@ -199,6 +200,18 @@ def test_core_rejects_fortran_ordered_arrays(rng):
         core.align_many(reference, np.asfortranarray(stack), None, True)
     with pytest.raises(congrust.Error, match="C-contiguous"):
         core.align_many((np.asfortranarray(reference[0]), None, None, None), stack, None, True)
+    f, r = np.asfortranarray, random_rotation(rng)
+    for call in (
+        lambda: _core.assign(f(rng.normal(size=(3, 4)))),
+        lambda: _core.real_wigner_d(1, f(np.stack([r, r])), "standard"),
+        lambda: _core.complex_wigner_d(1, f(np.stack([r, r]))),
+        lambda: _core.rotations_to_euler(f(np.stack([r, r]))),
+        lambda: _core.euler_to_rotations(f(rng.normal(size=(4, 3)))),
+        lambda: _core.rotate_l(f(rng.normal(size=(2, 3))), [1], r, False, "standard"),
+        lambda: _core.rotate_l(rng.normal(size=(2, 3)), [1], f(r), False, "standard"),
+    ):
+        with pytest.raises(congrust.Error, match="C-contiguous"):
+            call()
 
 
 def test_stacked_pairwise_matches_structures(structures):
@@ -287,11 +300,13 @@ def test_bad_batch_inputs_name_the_cause(rng):
     points = random_cluster(rng, N)
     periodic = congrust.Structure(points, cell=[20.0, 20.0, 20.0])
     for call, match in (
-        (lambda: congrust.align_many(points, 5), "targets"),
-        (lambda: congrust.pairwise(5), "structures"),
-        (lambda: congrust.pairwise([points], 5), "others"),
-        (lambda: congrust.align_many(periodic, [periodic, None]), r"targets\[1\]"),
+        (lambda: congrust.align_many(points, 5), "targets"),  # type: ignore[arg-type]
+        (lambda: congrust.pairwise(5), "structures"),  # type: ignore[arg-type]
+        (lambda: congrust.pairwise([points], 5), "others"),  # type: ignore[arg-type]
+        (lambda: congrust.align_many(periodic, [periodic, None]), r"targets\[1\]"),  # type: ignore[list-item]
         (lambda: congrust.pairwise([periodic, np.zeros((2, 2))]), r"structures\[1\]"),
+        (lambda: congrust.align_many(points, [np.zeros((N, 2))]), r"targets\[0\]"),
+        (lambda: congrust.align_many(periodic, np.zeros((4, 3))), r"\(m, n, 3\)"),
     ):
         with pytest.raises(congrust.Error, match=match):
             call()

@@ -108,7 +108,10 @@ def rotate_l_resolved(
         raise Error(f"axis must be an integer, got {axis!r}") from None
     if not -values.ndim <= axis < values.ndim:
         raise Error(f"axis {axis} is out of range for data with {values.ndim} dimensions")
-    layout = np.asarray(ls)
+    try:
+        layout = np.asarray(ls)
+    except (TypeError, ValueError):
+        raise Error("ls must be a 1-D sequence of non-negative integers") from None
     if layout.ndim != 1 or (layout.size and layout.dtype.kind not in "iu"):
         raise Error("ls must be a 1-D sequence of non-negative integers")
     if layout.size and layout.min() < 0:

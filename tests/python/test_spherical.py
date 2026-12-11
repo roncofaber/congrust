@@ -103,10 +103,10 @@ def test_pickle_and_deepcopy_keep_settings_and_results(rng):
 def test_integer_settings_beyond_the_native_range_are_errors():
     for kw in ({"lmax": 2**70}, {"n_peaks": 2**70}, {"max_iter": 2**70}):
         with pytest.raises(congrust.Error):
-            congrust.SphericalAlign(**kw)
+            congrust.SphericalAlign(**kw)  # type: ignore[arg-type]
 
 
 def test_peak_and_iteration_counts_must_be_positive():
     for kw in ({"n_peaks": 0}, {"max_iter": 0}):
         with pytest.raises(congrust.Error, match="at least 1"):
-            congrust.SphericalAlign(**kw)
+            congrust.SphericalAlign(**kw)  # type: ignore[arg-type]

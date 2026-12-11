@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import congrust
+from conftest import present
 
 CELL = np.array([8.0, 8.0, 8.0])
 N = 32
@@ -34,7 +35,7 @@ def test_recovers_translation_and_permutation(rng, method):
     result = aligner.align(cs(reference), cs(target))
     assert result.periodic and result.source in ("translation_peak", "branch_bound")
     assert result.distance < 1e-6
-    np.testing.assert_allclose(result.cell, np.diag(CELL))
+    np.testing.assert_allclose(present(result.cell), np.diag(CELL))
     moved = result.apply(target)
     assert moved.min() >= 0.0 and moved.max() < CELL.max()
     np.testing.assert_allclose(min_image(moved, reference), 0.0, atol=1e-6)
@@ -42,7 +43,7 @@ def test_recovers_translation_and_permutation(rng, method):
         assert clone.periodic
         np.testing.assert_allclose(clone.apply(target), moved)
     if method == "branch_bound":
-        assert result.certified and 0.0 <= result.lower_bound <= result.distance
+        assert result.certified and 0.0 <= present(result.lower_bound) <= result.distance
 
 
 def test_triclinic_cell_is_rejected():

@@ -26,6 +26,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p congrust --no-deps
 .venv/bin/python -m pytest
 .venv/bin/ruff check python tests/python
 .venv/bin/mypy python/congrust
+.venv/bin/mypy --check-untyped-defs tests/python
 .venv/bin/python -m mypy.stubtest congrust._core
 ```
 

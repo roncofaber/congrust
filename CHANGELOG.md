@@ -32,6 +32,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - `MotifSearch.find_all` includes the match `align` returns and keeps the lower-distance copy of a repeated match, such as one in another periodic image, so its best result is never worse than `align`'s.
 - `max_cubes` counts the root cubes of `BranchBoundAlign` and `PeriodicAlign` branch and bound, so a budget below the root count stops early with a zero lower bound.
 
+- Python constructors of `Structure`, `Alignment`, `MotifMatch` and `CommonMatch` accept array-likes for type checkers, and the `_core` stub declares settings as read-only properties.
+- The extension's assignment and rotation functions reject arrays that are not C-contiguous instead of reading them in the wrong order.
+- `Alignment.apply` compares cells symmetrically, `apply` on `ase.Atoms` checks positions and rejects partial periodicity, and errors for `ase.Atoms` inputs name the argument.
+- Batch calls name the offending entry for targets of the wrong shape, and stacked targets are validated before periodicity is counted.
+- `Alignments` indexing with a 0-D array returns read-only arrays, a boolean scalar index raises, and equality ignores the order of the method table.
+- `Alignment`, `MotifMatch` and `CommonMatch` raise `Error` for index arrays that are not 1-D, a permutation index beyond the atom count, and non-integer `images`.
+- `rotation.wigner_d` with `order="qe"` raises for `l > 3` on an empty stack, and `rotate_l_resolved` raises `Error` for ragged `ls`.
+- `MotifSearch.find_all` and Rust `find_all_with` reject an infinite `max_rmsd`.
+- `Aligner` is a union of the method classes, which is what `align`, `align_many` and `pairwise` accept for `method`, and the error for another object lists them.
 - A batch aligns a pair under the call's weights only when one of its structures carries weights, so an unweighted pair no longer depends on its batch neighbours.
 - `pairwise` with an empty first set keeps the atom count, cell and validation of `others`, and `MotifSearch.align_many` reports an out-of-range `centres` index as an error of the motif.
 - Asymmetric `pairwise` certifies a cell when the merged bound of both directions closes the gap, and `CommonSearch` on equal sizes keeps the certificate proved by either role order.

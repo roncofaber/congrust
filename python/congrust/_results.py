@@ -4,20 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import MISSING, dataclass, fields
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ._errors import Error
 from ._structure import (
     Structure,
     StructureLike,
+    _atoms_cell,
     _flag,
     _is_atoms,
     _lattice_array,
+    _positions,
     _readonly,
     _real_array,
     _Reducible,
+    _same,
     as_structure,
 )
 
@@ -55,19 +59,31 @@ def _bools(x, name, shape):
     return _array(raw if raw.size else raw.astype(bool), name, bool, shape)
 
 
-def _indices(x, name, bound=None):
+def _integers(x, name, dtype):
+    """`x` as an integer array that fits `dtype`; floats and bools raise `Error` instead of being cast."""
     try:
         raw = np.asarray(x)
     except (TypeError, ValueError):
         raise Error(f"{name} must be an integer array") from None
     if raw.size and raw.dtype.kind not in "iu":
         raise Error(f"{name} must be an integer array")
-    if raw.size and (raw.min() < 0 or raw.max() > np.iinfo(np.uint32).max):
+    info = np.iinfo(dtype)
+    if raw.size and (raw.min() < info.min or raw.max() > info.max):
         raise Error(f"{name} contains an index out of range")
-    a = _array(raw, name, np.uint32)
-    if bound is not None and a.size and a.max() >= bound:
+    return raw
+
+
+def _indices(x, name):
+    return _array(_integers(x, name, np.uint32), name, np.uint32)
+
+
+def _cells_agree(a, b):
+    return bool((np.abs(a - b) <= 1e-8 + 1e-5 * np.maximum(np.abs(a), np.abs(b))).all())
+
+
+def _check_bound(a, bound, name):
+    if a.size and a.max() >= bound:
         raise Error(f"{name} contains the index {a.max()} but only {bound} atoms are available")
-    return a
 
 
 def _put(obj, **values):
@@ -137,6 +153,9 @@ def _atom_count(x, name):
 
 
 def _check_split(taken, rest, taken_name, rest_name):
+    for a, name in ((taken, taken_name), (rest, rest_name)):
+        if a.ndim != 1:
+            raise Error(f"{name} must be 1-D, got shape {a.shape}")
     together = np.sort(np.concatenate([taken, rest]).astype(np.int64))
     if not (together == np.arange(together.size)).all():
         raise Error(f"{taken_name} and {rest_name} must together list every atom index exactly once")
@@ -152,7 +171,7 @@ def _check_permutation(permutation):
         raise Error("permutation is not a permutation of 0..n-1")
 
 
-def _apply_one(transform, x, permutation):
+def _apply_one(transform, x, permutation, name="target"):
     """Applies `transform(points)` to an array, `Structure` or `Atoms`, keeping the kind."""
     if isinstance(x, Structure):
         moved = transform(x.positions)
@@ -163,11 +182,11 @@ def _apply_one(transform, x, permutation):
             x.cell,
         )
     if _is_atoms(x):
-        moved = transform(np.asarray(x.get_positions(), dtype=np.float64))
+        moved = transform(_positions(x.get_positions(), name))
         out = x[permutation.astype(np.intp)]
         out.set_positions(moved, apply_constraint=False)
         return out
-    return transform(as_structure(x, "target").positions)
+    return transform(as_structure(x, name).positions)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -198,6 +217,15 @@ class Alignment(_Reducible):
     method: str = ""
     cell: np.ndarray | None = None
 
+    if TYPE_CHECKING:
+
+        def __init__(
+            self, distance: float, rmsd: float, max_deviation: float, rotation: ArrayLike,
+            translation: ArrayLike, inverted: bool, permutation: ArrayLike,
+            source: str = "identity", source_rank: int = -1, lower_bound: float | None = None,
+            certified: bool = False, method: str = "", cell: ArrayLike | None = None,
+        ) -> None: ...
+
     def __post_init__(self):
         _put(
             self,
@@ -217,6 +245,7 @@ class Alignment(_Reducible):
         )
         if self.permutation.ndim != 1:
             raise Error(f"permutation must be 1-D, got shape {self.permutation.shape}")
+        _check_bound(self.permutation, self.permutation.size, "permutation")
 
     @classmethod
     def _from_core(cls, distance, rmsd, max_deviation, rotation, translation, inverted,
@@ -246,13 +275,8 @@ class Alignment(_Reducible):
                 points, self.cell,
             )
         if self.cell is not None:
-            if isinstance(x, Structure):
-                other = x.cell
-            elif _is_atoms(x) and np.asarray(x.get_pbc()).all():
-                other = np.asarray(x.get_cell()[:], dtype=np.float64)
-            else:
-                other = None
-            if other is not None and not np.allclose(other, self.cell):
+            other = x.cell if isinstance(x, Structure) else _atoms_cell(x) if _is_atoms(x) else None
+            if other is not None and not _cells_agree(other, self.cell):
                 raise Error("the target's cell differs from the cell of this periodic alignment")
         return _apply_one(move, x, self.permutation)
 
@@ -341,6 +365,14 @@ class Alignments(_Reducible):
         )
         self._validate(method)
 
+    def __eq__(self, other):
+        if type(other) is not type(self):
+            return NotImplemented
+        return all(
+            _same(getattr(self, f.name), getattr(other, f.name))
+            for f in fields(self) if f.name not in ("method_code", "method_names")
+        ) and _same(self.method, other.method)
+
     def __reduce__(self):
         return (_restore, (type(self), {f.name: getattr(self, f.name) for f in fields(self)}))
 
@@ -350,7 +382,10 @@ class Alignments(_Reducible):
         if not 1 <= len(shape) <= 2:
             raise Error(f"results must have 1 or 2 leading dimensions, got shape {shape}")
         vals = {"distance": distance}
-        raw_source = np.asarray(self.source)
+        try:
+            raw_source = np.asarray(self.source)
+        except (TypeError, ValueError) as e:
+            raise Error(f"source must be an integer array: {e}") from None
         if raw_source.size and (
             raw_source.dtype.kind not in "iu"
             or raw_source.min() < 0
@@ -387,8 +422,9 @@ class Alignments(_Reducible):
             vals["translation"] = _array(self.translation, "translation", np.float64, shape + (3,))
             vals["inverted"] = _bools(self.inverted, "inverted", shape)
             permutation = _indices(self.permutation, "permutation")
-            if permutation.shape[:-1] != shape:
+            if permutation.ndim == 0 or permutation.shape[:-1] != shape:
                 raise Error(f"permutation must have shape {shape} + (n,), got {permutation.shape}")
+            _check_bound(permutation, permutation.shape[-1], "permutation")
             vals["permutation"] = permutation
         if self.source_rank is not None:
             vals["source_rank"] = _array(self.source_rank, "source_rank", np.int32, shape)
@@ -432,6 +468,8 @@ class Alignments(_Reducible):
         keys = index if isinstance(index, tuple) else (index,)
         if any(k is Ellipsis or k is None for k in keys):
             raise Error("only integer, slice and array indices are supported")
+        if any(isinstance(k, (bool, np.bool_)) for k in keys):
+            raise Error("a boolean scalar is not a valid index")
         try:
             probe = np.empty(self.shape, dtype=bool)[index]
         except IndexError as e:
@@ -439,7 +477,10 @@ class Alignments(_Reducible):
         if probe.ndim == 0:
             if self.rotation is None:
                 raise Error("indexing a single result needs a full result, not distances_only")
-            pick = lambda a: a[index]
+            def pick(a):
+                value = a[index]
+                return _frozen(value) if isinstance(value, np.ndarray) else value
+
             bound = pick(self.lower_bound)
             return _trusted(
                 Alignment,
@@ -517,6 +558,10 @@ class Alignments(_Reducible):
         return f"Alignments(shape={self.shape})"
 
 
+def _images(x):
+    return _array(_integers(x, "images", np.int32), "images", np.int32, trailing=(3,))
+
+
 def _side(periodic):
     if periodic not in (None, "a", "b"):
         raise Error(f"periodic must be None, 'a' or 'b', got {periodic!r}")
@@ -552,6 +597,15 @@ class MotifMatch(_Reducible):
     source: str = "direct"
     source_rank: int = -1
 
+    if TYPE_CHECKING:
+
+        def __init__(
+            self, distance: float, rmsd: float, max_deviation: float, rotation: ArrayLike,
+            translation: ArrayLike, matched_centroid: ArrayLike, inverted: bool,
+            permutation: ArrayLike, unmatched: ArrayLike, images: ArrayLike | None, swapped: bool,
+            periodic: str | None = None, source: str = "direct", source_rank: int = -1,
+        ) -> None: ...
+
     def __post_init__(self):
         _put(
             self,
@@ -564,7 +618,7 @@ class MotifMatch(_Reducible):
             inverted=_flag(self.inverted, "inverted"),
             permutation=_indices(self.permutation, "permutation"),
             unmatched=_indices(self.unmatched, "unmatched"),
-            images=None if self.images is None else _array(self.images, "images", np.int32, trailing=(3,)),
+            images=None if self.images is None else _images(self.images),
             swapped=_flag(self.swapped, "swapped"),
             periodic=_side(self.periodic),
             source=_source(self.source),
@@ -638,6 +692,18 @@ class CommonMatch(_Reducible):
     exact_completed: bool = False
     search_complete: bool = True
 
+    if TYPE_CHECKING:
+
+        def __init__(
+            self, distance: float, rmsd: float, max_deviation: float, rotation: ArrayLike,
+            translation: ArrayLike, matched_centroid: ArrayLike, inverted: bool,
+            pairs_a: ArrayLike, pairs_b: ArrayLike, unmatched_a: ArrayLike,
+            unmatched_b: ArrayLike, images: ArrayLike | None, periodic: str | None,
+            tolerance: float, source: str = "direct", source_rank: int = -1,
+            upper_bound: int | None = None, exact_completed: bool = False,
+            search_complete: bool = True,
+        ) -> None: ...
+
     def __post_init__(self):
         _put(
             self,
@@ -652,7 +718,7 @@ class CommonMatch(_Reducible):
             pairs_b=_indices(self.pairs_b, "pairs_b"),
             unmatched_a=_indices(self.unmatched_a, "unmatched_a"),
             unmatched_b=_indices(self.unmatched_b, "unmatched_b"),
-            images=None if self.images is None else _array(self.images, "images", np.int32, trailing=(3,)),
+            images=None if self.images is None else _images(self.images),
             periodic=_side(self.periodic),
             tolerance=float(self.tolerance),
             source=_source(self.source),
@@ -679,7 +745,7 @@ class CommonMatch(_Reducible):
         """Moves every atom of B; not defined when B is the periodic structure."""
         if self.periodic == "b":
             raise Error("apply is not defined when b is the periodic structure, use matched_positions")
-        return _apply_one(self._move, b, np.arange(_atom_count(b, "b")))
+        return _apply_one(self._move, b, np.arange(_atom_count(b, "b")), "b")
 
     def _move(self, points):
         sign = -1.0 if self.inverted else 1.0

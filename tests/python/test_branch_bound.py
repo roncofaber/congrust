@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import congrust
-from conftest import random_cluster, random_rotation
+from conftest import present, random_cluster, random_rotation
 
 N = 12
 
@@ -31,7 +31,7 @@ def test_exact_copy_is_certified(rng):
     result = method.align(two_groups(reference), two_groups(target))
     assert result.certified is True
     assert result.distance < 1e-6
-    assert 0.0 <= result.lower_bound <= result.distance
+    assert 0.0 <= present(result.lower_bound) <= result.distance
     np.testing.assert_allclose(result.apply(target), reference, atol=1e-6)
 
 
@@ -42,7 +42,7 @@ def test_budget_exhaustion_is_visible(rng):
     reference, target = two_groups(reference), two_groups(target)
     result = method.align(reference, target)
     assert result.certified is False
-    assert result.lower_bound < result.distance
+    assert present(result.lower_bound) < result.distance
     with pytest.raises(congrust.Error, match="max_cubes"):
         congrust.BranchBoundAlign(max_cubes=3, strict=True).align(
             reference, target
@@ -105,7 +105,7 @@ def test_pickle_and_settings():
     for name in ("invert", "abs_tol", "rel_tol", "max_cubes", "seed", "max_iter", "strict"):
         assert getattr(clone, name) == getattr(method, name)
     with pytest.raises(AttributeError):
-        method.max_cubes = 1
+        method.max_cubes = 1  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(

@@ -1,12 +1,13 @@
 import copy
 import dataclasses
 import pickle
+from typing import Any
 
 import numpy as np
 import pytest
 
 import congrust
-from conftest import random_rotation
+from conftest import present, random_rotation
 
 
 def make(rng, inverted=False, cell=None, n=6, rotation=None):
@@ -200,7 +201,7 @@ def test_match_types_are_frozen_and_apply(rng):
     )
     np.testing.assert_allclose(motif.matched_positions(points), motif.apply(points)[[2, 0]])
     with pytest.raises(dataclasses.FrozenInstanceError):
-        motif.distance = 1.0
+        motif.distance = 1.0  # type: ignore[misc]
     periodic = dataclasses.replace(motif, images=np.zeros((2, 3), int), periodic="b")
     with pytest.raises(congrust.Error):
         periodic.apply(points)
@@ -278,7 +279,10 @@ def test_results_from_the_extension_are_read_only_views(rng):
     reference = rng.normal(size=(8, 3))
     batch = congrust.IterativeAlign().align_many(reference, [reference, reference + 1.0])
     single = congrust.IterativeAlign().align(reference, reference)
-    arrays = [single.rotation, single.permutation, batch.distance, batch.rotation, batch.permutation]
+    arrays = [
+        single.rotation, single.permutation, batch.distance, present(batch.rotation),
+        present(batch.permutation),
+    ]
     for a in arrays:
         base = a.base if a.base is not None else a
         assert not a.flags.writeable and not base.flags.writeable
@@ -322,22 +326,22 @@ def test_method_is_stored_as_codes_and_names(rng):
     reference = rng.normal(size=(6, 3))
     targets = [reference + i for i in range(5)]
     batch = congrust.IterativeAlign().align_many(reference, targets, distances_only=True)
-    assert batch.method_code.dtype == np.uint8 and batch.method_code.nbytes == 5
+    assert present(batch.method_code).dtype == np.uint8 and present(batch.method_code).nbytes == 5
     assert batch.method_names == ("IterativeAlign",)
-    assert list(batch.method) == ["IterativeAlign"] * 5
+    assert list(present(batch.method)) == ["IterativeAlign"] * 5
     part = batch[1:3]
     assert np.shares_memory(part.method_code, batch.method_code)
     assert list(part.method) == ["IterativeAlign"] * 2
     clone = pickle.loads(pickle.dumps(batch))
     assert clone.method_names == batch.method_names
-    assert list(clone.method) == list(batch.method)
+    assert list(present(clone.method)) == list(present(batch.method))
     np.testing.assert_array_equal(clone.method_code, batch.method_code)
     built = congrust.Alignments(
         distance=np.zeros(3), rmsd=np.zeros(3), max_deviation=np.zeros(3), inverted=None,
         source=np.zeros(3, np.uint8), lower_bound=np.zeros(3), certified=np.zeros(3, bool),
         method=np.array(["b", "a", "b"]),
     )
-    assert list(built.method) == ["b", "a", "b"] and built.method_code.dtype == np.uint8
+    assert list(present(built.method)) == ["b", "a", "b"] and present(built.method_code).dtype == np.uint8
     with pytest.raises(congrust.Error, match="method"):
         congrust.Alignments(
             distance=np.zeros(1), rmsd=np.zeros(1), max_deviation=np.zeros(1), inverted=None,
@@ -400,10 +404,12 @@ def test_values_compare_by_value_and_do_not_hash(rng):
         {"permutation": [2, 0]},
         {"unmatched": [0, 3]},
         {"images": np.zeros((3, 3), int)},
+        {"permutation": [[1, 0]]},
+        {"images": np.zeros((2, 3))},
     ],
 )
 def test_motif_match_rejects_inconsistent_indices(changes):
-    fields = dict(
+    fields: dict[str, Any] = dict(
         distance=0.0, rmsd=0.0, max_deviation=0.0, rotation=np.eye(3), translation=np.zeros(3),
         matched_centroid=np.zeros(3), inverted=False, permutation=[1, 0], unmatched=[2],
         images=None, swapped=False,
@@ -423,7 +429,7 @@ def test_motif_match_rejects_inconsistent_indices(changes):
     ],
 )
 def test_common_match_rejects_inconsistent_indices(changes):
-    fields = dict(
+    fields: dict[str, Any] = dict(
         distance=0.0, rmsd=0.0, max_deviation=0.0, rotation=np.eye(3), translation=np.zeros(3),
         matched_centroid=np.zeros(3), inverted=False, pairs_a=[0, 1], pairs_b=[1, 0],
         unmatched_a=[2], unmatched_b=[], images=None, periodic=None, tolerance=0.1,
@@ -450,3 +456,53 @@ def test_match_apply_accepts_partially_periodic_atoms():
         moved = match.apply(atoms)
         np.testing.assert_allclose(moved.positions, atoms.positions + shift)
         assert moved.pbc.tolist() == [True, False, True]
+
+
+def test_constructors_check_permutation_bound():
+    base: dict[str, Any] = dict(
+        distance=0.0, rmsd=0.0, max_deviation=0.0, rotation=np.eye(3), translation=np.zeros(3),
+        inverted=False,
+    )
+    with pytest.raises(congrust.Error, match="permutation"):
+        congrust.Alignment(**base, permutation=[99, 0])
+
+
+def test_alignment_cell_comparison_is_symmetric():
+    edge = 1.000105e-4
+    pair = (np.eye(3) * 10.0, np.eye(3) * (10.0 + edge))
+    for own, other in (pair, pair[::-1]):
+        alignment = congrust.Alignment(
+            0.0, 0.0, 0.0, np.eye(3), np.zeros(3), False, [0, 1], cell=own
+        )
+        alignment.apply(congrust.Structure(np.zeros((2, 3)), cell=other))
+
+
+def test_apply_on_atoms_validates_positions_and_pbc():
+    ase = pytest.importorskip("ase")
+    alignment = congrust.Alignment(
+        0.0, 0.0, 0.0, np.eye(3), np.zeros(3), False, [0, 1], cell=np.eye(3) * 5.0
+    )
+    nan = ase.Atoms("H2", positions=[[0, 0, 0], [np.nan, 0, 0]])
+    with pytest.raises(congrust.Error, match="NaN"):
+        alignment.apply(nan)
+    mixed = ase.Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], cell=[9, 9, 9], pbc=[True, False, True])
+    with pytest.raises(congrust.Error, match="partially periodic"):
+        alignment.apply(mixed)
+
+
+def test_alignments_scalar_index_edges_and_equality(rng):
+    reference = rng.normal(size=(8, 3))
+    batch = congrust.IterativeAlign().align_many(reference, [reference, reference + 1.0])
+    assert not batch[np.array(0)].rotation.flags.writeable
+    for flag in (True, np.True_):
+        with pytest.raises(congrust.Error, match="boolean"):
+            batch[flag]
+    kw = dict(
+        distance=np.zeros(3), rmsd=np.zeros(3), max_deviation=np.zeros(3), inverted=None,
+        source=np.zeros(3, np.uint8), lower_bound=np.zeros(3), certified=np.zeros(3, bool),
+    )
+    by_name = congrust.Alignments(**kw, method=np.array(["b", "a", "b"]))
+    by_code = congrust.Alignments(
+        **kw, method_code=np.array([0, 1, 0], np.uint8), method_names=("b", "a")
+    )
+    assert by_name == by_code

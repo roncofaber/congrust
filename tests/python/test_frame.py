@@ -9,6 +9,7 @@ import congrust
 from conftest import random_cluster, random_rotation
 
 N = 14
+Member = congrust.IterativeAlign | congrust.SphericalAlign | congrust.FrameAlign
 
 
 def moved_copy(rng, reference, mirror=False):
@@ -35,7 +36,7 @@ def test_frame_defaults_and_read_only_settings():
     assert (method.k_ref, method.cutoff_factor, method.n_frames) == (4, 1.2, 8)
     assert (method.invert, method.max_iter, method.strict) == (False, 50, False)
     with pytest.raises(AttributeError):
-        method.n_frames = 3
+        method.n_frames = 3  # type: ignore[misc]
 
 
 def test_degenerate_reference_falls_back_or_raises(rng):
@@ -79,7 +80,7 @@ def test_collinear_nearest_atoms_reach_the_optimum(seed):
 
 def test_best_of_never_worse_than_members_and_mixes_sources(rng):
     references, targets = seeded_pairs(rng)
-    members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
+    members: list[Member] = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
     best = congrust.BestOf(members)
     combined = best.pairwise(references, targets, distances_only=True)
     singles = [m.pairwise(references, targets, distances_only=True) for m in members]
@@ -114,7 +115,7 @@ def test_pickle_and_copy_round_trip(rng, make):
 
 
 def test_best_of_settings_and_pickle_keep_members():
-    members = [congrust.IterativeAlign(max_iter=7), congrust.FrameAlign(n_frames=3)]
+    members: list[Member] = [congrust.IterativeAlign(max_iter=7), congrust.FrameAlign(n_frames=3)]
     clone = pickle.loads(pickle.dumps(congrust.BestOf(members)))
     assert [type(m) for m in clone.methods] == [congrust.IterativeAlign, congrust.FrameAlign]
     assert clone.methods[0].max_iter == 7
@@ -163,7 +164,7 @@ def test_best_of_rejects_bad_members(methods):
 
 def test_best_of_members_respect_the_labels(rng):
     labels = [0] * 7 + [1] * 7
-    members = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
+    members: list[Member] = [congrust.SphericalAlign(lmax=6, n_peaks=3), congrust.FrameAlign()]
     best = congrust.BestOf(members)
     crossed = 0
     for _ in range(10):

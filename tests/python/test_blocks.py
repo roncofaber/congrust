@@ -42,7 +42,7 @@ def test_linear_assignment_rejects_bad_cost():
     with pytest.raises(ValueError):
         congrust.linear_assignment(np.array([[1e308, -1e308], [-1e308, 1e308]]))
     with pytest.raises(ValueError):
-        congrust.linear_assignment([[object()]])
+        congrust.linear_assignment([[object()]])  # type: ignore[arg-type]
 
 
 def test_kabsch_inverted(rng):

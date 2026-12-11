@@ -77,19 +77,28 @@ class _Aligner:
 
 @final
 class Iterative(_Aligner):
-    invert: bool
-    max_iter: int
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def max_iter(self) -> int: ...
     def __new__(cls, invert: bool, max_iter: int) -> Self: ...
 
 @final
 class Spherical(_Aligner):
-    scale: float
-    lmax: int
-    invert: bool
-    n_peaks: int
-    n_refine_peaks: int
-    max_iter: int
-    strict: bool
+    @property
+    def scale(self) -> float: ...
+    @property
+    def lmax(self) -> int: ...
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def n_peaks(self) -> int: ...
+    @property
+    def n_refine_peaks(self) -> int: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
     def __new__(
         cls, scale: float, lmax: int, invert: bool, n_peaks: int, n_refine_peaks: int,
         max_iter: int, strict: bool,
@@ -97,12 +106,18 @@ class Spherical(_Aligner):
 
 @final
 class Frame(_Aligner):
-    k_ref: int
-    cutoff_factor: float
-    n_frames: int
-    invert: bool
-    max_iter: int
-    strict: bool
+    @property
+    def k_ref(self) -> int: ...
+    @property
+    def cutoff_factor(self) -> float: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
     def __new__(
         cls, k_ref: int, cutoff_factor: float, n_frames: int, invert: bool, max_iter: int,
         strict: bool,
@@ -110,13 +125,20 @@ class Frame(_Aligner):
 
 @final
 class BranchBound(_Aligner):
-    invert: bool
-    abs_tol: float
-    rel_tol: float
-    max_cubes: int
-    seed: str
-    max_iter: int
-    strict: bool
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def abs_tol(self) -> float: ...
+    @property
+    def rel_tol(self) -> float: ...
+    @property
+    def max_cubes(self) -> int: ...
+    @property
+    def seed(self) -> str: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
     def __new__(
         cls, invert: bool, abs_tol: float, rel_tol: float, max_cubes: int, seed: str,
         max_iter: int, strict: bool,
@@ -124,16 +146,26 @@ class BranchBound(_Aligner):
 
 @final
 class Periodic(_Aligner):
-    method_name: str
-    scale: float | None
-    symmetries: bool
-    invert: bool
-    n_peaks: int
-    max_iter: int
-    abs_tol: float
-    rel_tol: float
-    max_cubes: int
-    strict: bool
+    @property
+    def method_name(self) -> str: ...
+    @property
+    def scale(self) -> float | None: ...
+    @property
+    def symmetries(self) -> bool: ...
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def n_peaks(self) -> int: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def abs_tol(self) -> float: ...
+    @property
+    def rel_tol(self) -> float: ...
+    @property
+    def max_cubes(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
     def __new__(
         cls, method: str, scale: float | None, symmetries: bool, invert: bool, n_peaks: int,
         max_iter: int, abs_tol: float, rel_tol: float, max_cubes: int, strict: bool,
@@ -145,14 +177,22 @@ class Best(_Aligner):
 
 @final
 class Motif:
-    invert: bool
-    k_ref: int
-    cutoff_factor: float
-    n_frames: int
-    n_per_centre: int
-    max_iter: int
-    strict: bool
-    centres: list[int] | None
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def k_ref(self) -> int: ...
+    @property
+    def cutoff_factor(self) -> float: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def n_per_centre(self) -> int: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
+    @property
+    def centres(self) -> list[int] | None: ...
     def __new__(
         cls, invert: bool, k_ref: int, cutoff_factor: float, n_frames: int, n_per_centre: int,
         max_iter: int, strict: bool, centres: list[int] | None,
@@ -168,18 +208,30 @@ class Motif:
 
 @final
 class Common:
-    tolerance: float
-    method_name: str
-    invert: bool
-    k_ref: int
-    n_frames: int
-    max_pairs: int
-    min_matched: int
-    max_iter: int
-    max_nodes: int
-    max_expansions: int
-    strict: bool
-    max_work: int | None
+    @property
+    def tolerance(self) -> float: ...
+    @property
+    def method_name(self) -> str: ...
+    @property
+    def invert(self) -> bool: ...
+    @property
+    def k_ref(self) -> int: ...
+    @property
+    def n_frames(self) -> int: ...
+    @property
+    def max_pairs(self) -> int: ...
+    @property
+    def min_matched(self) -> int: ...
+    @property
+    def max_iter(self) -> int: ...
+    @property
+    def max_nodes(self) -> int: ...
+    @property
+    def max_expansions(self) -> int: ...
+    @property
+    def strict(self) -> bool: ...
+    @property
+    def max_work(self) -> int | None: ...
     def __new__(
         cls, tolerance: float, method: str, invert: bool, k_ref: int, n_frames: int,
         max_pairs: int, min_matched: int, max_iter: int, max_nodes: int, max_expansions: int,

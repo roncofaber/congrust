@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import congrust
+from conftest import present
 from congrust._structure import as_structure
 
 POSITIONS = np.arange(12.0).reshape(4, 3)
@@ -51,7 +52,7 @@ def test_invalid_structure_raises_error(kwargs):
 )
 def test_labels_all_str_or_all_int(labels):
     s = congrust.Structure(POSITIONS, labels)
-    assert s.labels.dtype.kind in "Uiu" and len(s.labels) == 4
+    assert present(s.labels).dtype.kind in "Uiu" and len(present(s.labels)) == 4
 
 
 def test_triclinic_cell_is_kept():
@@ -70,7 +71,7 @@ def test_structure_is_immutable_and_copies_input():
     source[0, 0] = 99.0
     assert s.positions[0, 0] == 0.0
     with pytest.raises(dataclasses.FrozenInstanceError):
-        s.positions = source
+        s.positions = source  # type: ignore[misc]
     for name in ("positions", "labels", "weights", "cell"):
         with pytest.raises(ValueError):
             getattr(s, name)[0] = getattr(s, name)[1]
@@ -95,10 +96,18 @@ class TestFromAse:
     def atoms(self, **kwargs):
         return self.ase.Atoms("OH2", positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]], **kwargs)
 
+    def test_errors_name_the_input(self):
+        with pytest.raises(congrust.Error, match="ase.Atoms"):
+            congrust.Structure.from_ase(None)  # type: ignore[arg-type]
+        bad = self.atoms()
+        bad.positions[0, 0] = np.nan
+        with pytest.raises(congrust.Error, match=r"^targets\[1\]: .*NaN"):
+            as_structure(bad, "targets[1]")
+
     def test_symbols_cell_and_masses(self):
         atoms = self.atoms(cell=[3.0, 4.0, 5.0], pbc=True)
         s = congrust.Structure.from_ase(atoms)
-        assert list(s.labels) == ["O", "H", "H"]
+        assert list(present(s.labels)) == ["O", "H", "H"]
         np.testing.assert_array_equal(s.cell, np.diag([3.0, 4.0, 5.0]))
         assert s.weights is None
         np.testing.assert_array_equal(
@@ -124,23 +133,23 @@ def test_structure_has_slots_and_round_trips():
     assert not hasattr(s, "__dict__")
     assert [f.name for f in dataclasses.fields(s)] == ["positions", "labels", "weights", "cell"]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        s.labels = None
-    for t in (pickle.loads(pickle.dumps(s)), copy.deepcopy(s), dataclasses.replace(s, weights=[1.0] * 4)):
-        assert list(t.labels) == ["a", "b", "a", "b"]
-        assert t._codes[1] == ["a", "b"]
+        s.labels = None  # type: ignore[misc]
+    for t in (pickle.loads(pickle.dumps(s)), copy.deepcopy(s), dataclasses.replace(s, weights=np.ones(4))):
+        assert list(present(t.labels)) == ["a", "b", "a", "b"]
+        assert present(t._codes)[1] == ["a", "b"]
         assert not t.positions.flags.writeable
     assert congrust.Structure(POSITIONS)._codes is None
 
 
 @pytest.mark.parametrize("make", [
-    lambda: congrust.Structure([[1 + 2j, 0, 0], [0, 1, 0]]),
+    lambda: congrust.Structure([[1 + 2j, 0, 0], [0, 1, 0]]),  # type: ignore[arg-type]
     lambda: congrust.Structure(POSITIONS, weights=np.ones(4, dtype=complex)),
     lambda: congrust.Structure(POSITIONS, cell=np.eye(3) * (1 + 1j)),
     lambda: congrust.Structure([[2**1100, 0, 0], [0, 0, 0]]),
     lambda: congrust.linear_assignment(np.eye(2, dtype=complex)),
     lambda: congrust.IterativeAlign().align_many(POSITIONS, [POSITIONS + 1j]),
     lambda: congrust.kabsch(POSITIONS, POSITIONS.astype(complex)),
-    lambda: congrust.SphericalAlign(scale=np.complex128(0.8 + 2j)),
+    lambda: congrust.SphericalAlign(scale=np.complex128(0.8 + 2j)),  # type: ignore[arg-type]
 ])
 def test_complex_and_overflowing_numbers_raise_error(make):
     with pytest.raises(congrust.Error):

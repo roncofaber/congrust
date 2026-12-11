@@ -1,4 +1,5 @@
 import pickle
+from typing import Any
 
 import numpy as np
 import pytest
@@ -176,6 +177,8 @@ def test_find_all_three_copies(rng):
     matched = np.sort(np.concatenate([f.permutation for f in found]))
     np.testing.assert_array_equal(matched, np.arange(15))
     assert len(search.find_all(motif, structure, top_k=2)) == 2
+    with pytest.raises(congrust.Error, match="finite"):
+        search.find_all(motif, structure, max_rmsd=float("inf"))
     with pytest.raises(ValueError):
         search.find_all(motif, structure)
     with pytest.raises(ValueError):
@@ -183,7 +186,9 @@ def test_find_all_three_copies(rng):
 
 
 def test_align_many_ragged_and_thread_independent(rng):
-    structures, labels, cells = [], [], []
+    structures: list[Any] = []
+    labels: list[Any] = []
+    cells: list[Any] = []
     for n_extra in (0, 3, 6, 1):
         centre = np.array([1.0, 2.0, 3.0])
         extras = far_extras(rng, n_extra, centre)
@@ -210,7 +215,7 @@ def test_align_many_ragged_and_thread_independent(rng):
     assert one[-1].images is not None and one[0].images is None
     for threads in (0, 1.5):
         with pytest.raises(ValueError):
-            search.align_many(motif, items, threads=threads)
+            search.align_many(motif, items, threads=threads)  # type: ignore[arg-type]
     with pytest.raises(congrust.Error, match="structure 1"):
         search.align_many(motif, [items[0], S(structures[1], ["A"] * len(labels[1]))])
 
@@ -222,13 +227,13 @@ def test_settings_and_pickle(rng):
         False, 3, 2, True,
     )
     with pytest.raises(AttributeError):
-        search.k_ref = 5
+        search.k_ref = 5  # type: ignore[misc]
     for bad in ({"k_ref": 1}, {"n_per_centre": 0}, {"cutoff_factor": 0.5}):
         with pytest.raises(ValueError):
             congrust.MotifSearch(**bad)
-    for bad, cause in (([], "at least one"), ([1, 1], "more than once"), (["a"], "integer")):
+    for centres, cause in (([], "at least one"), ([1, 1], "more than once"), (["a"], "integer")):
         with pytest.raises(congrust.Error, match=cause):
-            congrust.MotifSearch(centres=bad)
+            congrust.MotifSearch(centres=centres)  # type: ignore[arg-type]
     with pytest.raises(congrust.Error, match="out of range"):
         congrust.MotifSearch(centres=[0, 5]).align(S(MOTIF), S(rng.normal(size=(8, 3))))
     clone = pickle.loads(pickle.dumps(search))
@@ -319,12 +324,12 @@ def test_default_radius_scores_a_displaced_outer_atom(rng):
 
 def test_second_centre_finds_a_displaced_central_atom():
     rng = np.random.default_rng(0)
-    host = []
-    while len(host) < 40:
+    chosen: list[Any] = []
+    while len(chosen) < 40:
         p = rng.uniform(-3.5, 3.5, 3)
-        if all(np.linalg.norm(p - q) >= 2.0 for q in host):
-            host.append(p)
-    host = np.array(host)
+        if all(np.linalg.norm(p - q) >= 2.0 for q in chosen):
+            chosen.append(p)
+    host = np.array(chosen)
     labels = rng.integers(0, 2, len(host))
     nn = np.sort(np.linalg.norm(host[:, None] - host[None], axis=2), 1)[:, 1].mean()
     c = int(np.argmin(np.linalg.norm(host, axis=1)))

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
-from typing import Any, Protocol, TypeGuard, Union, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, Union, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -131,6 +132,19 @@ def _same(a, b):
     return bool(a == b)
 
 
+_ATOMS_READS = ("get_positions", "get_pbc", "get_cell", "get_chemical_symbols")
+
+
+def _atoms_cell(atoms):
+    """The cell of an `ase.Atoms` when `pbc` is all true, None when all false; mixed `pbc` raises `Error`."""
+    pbc = np.asarray(atoms.get_pbc())
+    if pbc.all():
+        return np.asarray(atoms.get_cell()[:], dtype=np.float64)
+    if pbc.any():
+        raise Error(f"partially periodic structures are not supported (pbc={pbc.tolist()})")
+    return None
+
+
 class _Reducible:
     """Pickles and copies through the constructor so that arrays come back read-only, and compares by value."""
 
@@ -151,6 +165,8 @@ class _Cached(_Reducible):
 
     __slots__ = ("_codes",)
 
+    _codes: tuple[np.ndarray, list[Any]] | None
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Structure(_Cached):
@@ -168,6 +184,13 @@ class Structure(_Cached):
     labels: np.ndarray | None = None
     weights: np.ndarray | None = None
     cell: np.ndarray | None = None
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self, positions: ArrayLike, labels: Sequence[str] | Sequence[int] | ArrayLike | None = None,
+            weights: ArrayLike | None = None, cell: ArrayLike | None = None,
+        ) -> None: ...
 
     def __post_init__(self):
         object.__setattr__(self, "_codes", None)
@@ -199,13 +222,9 @@ class Structure(_Cached):
         Chemical symbols become labels. The cell is taken only when `pbc` is all true (none when
         all false; mixed `pbc` raises). `weights` is `None`, `"masses"` or an array.
         """
-        pbc = np.asarray(atoms.get_pbc())
-        if pbc.all():
-            cell = np.asarray(atoms.get_cell()[:], dtype=np.float64)
-        elif not pbc.any():
-            cell = None
-        else:
-            raise Error(f"partially periodic structures are not supported (pbc={pbc.tolist()})")
+        if not all(callable(getattr(atoms, m, None)) for m in _ATOMS_READS):
+            raise Error(f"atoms must be an ase.Atoms, got {type(atoms).__name__}")
+        cell = _atoms_cell(atoms)
         if isinstance(weights, str):
             if weights != "masses":
                 raise Error(f'weights must be None, "masses" or an array, got {weights!r}')
@@ -230,9 +249,9 @@ def as_structure(x: StructureLike, name: str = "structure") -> Structure:
     """A `Structure` from a `Structure`, an (n, 3) array-like or an `ase.Atoms`."""
     if isinstance(x, Structure):
         return x
-    if _is_atoms(x):
-        return Structure.from_ase(cast(AtomsLike, x))
     try:
+        if _is_atoms(x):
+            return Structure.from_ase(cast(AtomsLike, x))
         return Structure(cast(Any, x))
     except Error as e:
         raise Error(f"{name}: {e}") from None

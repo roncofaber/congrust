@@ -501,9 +501,9 @@ impl MotifSearch {
                 "max_overlap must lie in [0, 1], got {max_overlap}"
             )));
         }
-        if max_rmsd.is_some_and(|r| r.is_nan() || r < 0.0) {
+        if max_rmsd.is_some_and(|r| !r.is_finite() || r < 0.0) {
             return Err(Error::InvalidParameter(
-                "max_rmsd must be a non-negative number".into(),
+                "max_rmsd must be a non-negative finite number".into(),
             ));
         }
         self.with_run(a, a_labels, b, b_labels, cell, |runs, swapped| {

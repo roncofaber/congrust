@@ -6,7 +6,7 @@ import functools
 import operator
 import sys
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -113,7 +113,7 @@ def _pack_many(items, name):
             stacked = _real_array(items, name, copy=False)
         except Error:
             stacked = None
-        if stacked is not None:
+        if stacked is not None and stacked.ndim == 3 and stacked.shape[2] == 3:
             return _stack(stacked, name)
     packed = [_pack(item, f"{name}[{i}]") for i, item in enumerate(items)]
     return [(p[0].copy() if p[0].base is not None else p[0], *p[1:]) for p in packed]
@@ -139,7 +139,8 @@ def _listed(items, name):
 def _cell_flags(items, name):
     """The items with each converted structure kept, and whether each carries a cell; an invalid item raises `Error` naming its index."""
     if isinstance(items, np.ndarray):
-        return items, [False] * (len(items) if items.ndim else 0)
+        stack = _stack(items, name)
+        return stack, [False] * len(stack)
     flags = []
     converted = []
     for i, x in enumerate(items):
@@ -186,22 +187,6 @@ def _alignments(raw, shape, n_atoms, distances_only) -> Alignments:
         permutation=_frozen(permutation, (*shape, n_atoms)), source_rank=_frozen(rank, shape),
         **common,
     )
-
-
-class Aligner(Protocol):
-    """What `BestOf`, `align` and the batch functions need of an alignment method."""
-
-    def align(self, reference: StructureLike, target: StructureLike) -> Alignment: ...
-
-    def align_many(
-        self, reference: StructureLike, targets: Any, threads: int | None = None,
-        distances_only: bool = False,
-    ) -> Alignments: ...
-
-    def pairwise(
-        self, structures: Any, others: Any = None, threads: int | None = None,
-        distances_only: bool = False,
-    ) -> Alignments: ...
 
 
 class _Settings:
@@ -872,7 +857,7 @@ class MotifSearch(_Settings):
                  max_overlap: float = 0.5) -> list[MotifMatch]:
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
-        Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
+        Needs `max_rmsd` (a non-negative finite number), `top_k` or both. Results are ordered by distance (ties by centre and
         rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
         atoms with a better one already kept. The pool includes the match `align` returns, so the
         best result is never worse than `align`'s (to 1e-9 relative), and a repeat of a match
@@ -1080,6 +1065,11 @@ class CommonSearch(_Settings):
         return [_common_match(r) for r in raw]
 
 
+Aligner = (
+    IterativeAlign | SphericalAlign | FrameAlign | BranchBoundAlign | PeriodicAlign | BestOf
+)
+
+
 def _resolve(method, flags):
     if method is None:
         flags = list(flags)
@@ -1090,7 +1080,10 @@ def _resolve(method, flags):
             )
         return _default_aligner(any(flags))
     if not isinstance(method, _Aligner):
-        raise Error(f"method must be an alignment method or None, got {type(method).__name__}")
+        raise Error(
+            "method must be one of the alignment methods (IterativeAlign, SphericalAlign, "
+            f"FrameAlign, BranchBoundAlign, PeriodicAlign, BestOf) or None, got {type(method).__name__}"
+        )
     return method
 
 
