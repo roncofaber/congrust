@@ -152,6 +152,8 @@ mod raw {
         type Error = String;
 
         fn try_from(d: AlignmentData) -> Result<Self, String> {
+            crate::blocks::geometry::check_proper_rotation(&d.rotation)
+                .map_err(|e| e.to_string())?;
             let n = d.permutation.0.len();
             if let Some(&p) = d
                 .permutation

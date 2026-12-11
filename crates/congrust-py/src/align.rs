@@ -32,10 +32,9 @@ pub(crate) fn run_align_many<'py, A: Aligner>(
 ) -> PyResult<BatchArrays<'py>> {
     let reference = structure(reference).map_err(core_error)?;
     let targets = structures(targets, in_structure).map_err(core_error)?;
-    let opts = BatchOptions {
-        threads,
-        distances_only,
-    };
+    let opts = BatchOptions::default()
+        .with_threads(threads)
+        .with_distances_only(distances_only);
     let result = py
         .detach(|| method.align_many(&reference, &targets, &opts))
         .map_err(core_error)?;
@@ -55,10 +54,9 @@ pub(crate) fn run_pairwise<'py, A: Aligner>(
         .map(|o| structures(o, in_others))
         .transpose()
         .map_err(core_error)?;
-    let opts = BatchOptions {
-        threads,
-        distances_only,
-    };
+    let opts = BatchOptions::default()
+        .with_threads(threads)
+        .with_distances_only(distances_only);
     let result = py
         .detach(|| method.pairwise(&rows, columns.as_deref(), &opts))
         .map_err(core_error)?;

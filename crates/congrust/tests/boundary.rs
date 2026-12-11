@@ -1,5 +1,6 @@
 use congrust::rotation::{
-    from_euler_zyz, rotate_l_resolved, to_euler_zyz, wigner_d_complex, wigner_d_real, RealOrder,
+    from_euler_zyz, rotate_l_resolved, to_euler_zyz, wigner_d_complex, wigner_d_complex_block,
+    wigner_d_real, RealOrder,
 };
 use congrust::{kabsch, linear_assignment, Seed};
 
@@ -27,10 +28,17 @@ fn public_paths_cover_the_python_surface() {
 
     let real = wigner_d_real(1, &r, RealOrder::Standard).unwrap();
     assert_eq!(real[1].len(), 9);
-    assert_eq!(wigner_d_complex(1, &r)[1].len(), 9);
+    assert_eq!(wigner_d_complex(1, &r).unwrap()[1].len(), 9);
 
     let mut data = [1.0, 0.0, 0.0];
     rotate_l_resolved(&mut data, &[1], &r, false, RealOrder::Standard).unwrap();
     assert!(data.iter().any(|v| *v != 0.0));
     assert_ne!(Seed::Spherical, Seed::None);
+
+    let mirror = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    assert!(wigner_d_complex(1, &mirror).is_err());
+    assert!(wigner_d_real(1, &mirror, RealOrder::Standard).is_err());
+    assert!(rotate_l_resolved(&mut data, &[1], &mirror, false, RealOrder::Standard).is_err());
+    let full = wigner_d_complex(4, &r).unwrap();
+    assert_eq!(wigner_d_complex_block(4, &r).unwrap(), full[4]);
 }

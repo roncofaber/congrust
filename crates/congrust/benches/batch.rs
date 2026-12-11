@@ -116,10 +116,7 @@ fn bench(c: &mut Criterion) {
     let targets = random_points(&mut rng, 28 * 1000);
     let set: Vec<Structure> = targets.chunks(28).map(Structure::new).collect();
     let reference = Structure::new(&a);
-    let opts = BatchOptions {
-        distances_only: true,
-        ..BatchOptions::default()
-    };
+    let opts = BatchOptions::default().with_distances_only(true);
     let iterative = IterativeAlign::new();
     c.bench_function("iterative_align_many_1000x28", |bench| {
         bench.iter(|| iterative.align_many(&reference, &set, &opts).unwrap())

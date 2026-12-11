@@ -176,10 +176,7 @@ impl Motif {
     ) -> PyResult<Vec<SubArrays<'py>>> {
         let motif = structure(&motif).map_err(core_error)?;
         let targets = structures(&targets, in_structure).map_err(core_error)?;
-        let opts = BatchOptions {
-            threads,
-            ..BatchOptions::default()
-        };
+        let opts = BatchOptions::default().with_threads(threads);
         let results = py
             .detach(|| self.method.align_many(&motif, &targets, &opts))
             .map_err(core_error)?;

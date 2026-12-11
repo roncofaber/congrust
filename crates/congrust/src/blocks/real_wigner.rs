@@ -1,11 +1,13 @@
+use crate::blocks::geometry::check_proper_rotation;
 use crate::blocks::rotation::Rotation;
-use crate::blocks::wigner::big_d;
+use crate::blocks::wigner::{big_d, big_d_block};
 use crate::{Error, Result};
 use num_complex::Complex64;
 use std::f64::consts::FRAC_1_SQRT_2;
 
 /// Order of the real spherical harmonics within an l block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RealOrder {
     /// `m = -l..l`.
     Standard,
@@ -146,9 +148,10 @@ fn reorder(l: usize, blk: Vec<f64>, order: RealOrder) -> Result<Vec<f64>> {
     Ok(out)
 }
 
-/// Real Wigner D blocks for `l <= lmax`, row-major `(2l+1)^2` per degree, in the basis `order`. For `f(r) = sum_m c_m O_m(r)`, the function `f(R^T r)` has coefficients `D c`. Fails when `lmax` exceeds [`MAX_L`].
+/// Real Wigner D blocks for `l <= lmax`, row-major `(2l+1)^2` per degree, in the basis `order`. For `f(r) = sum_m c_m O_m(r)`, the function `f(R^T r)` has coefficients `D c`. Fails when `lmax` exceeds [`MAX_L`] or `r` is not a proper rotation.
 pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec<Vec<f64>>> {
     check_degrees(&[lmax])?;
+    check_proper_rotation(r)?;
     real_d(lmax, r)
         .into_iter()
         .enumerate()
@@ -156,10 +159,11 @@ pub fn real_d_ordered(lmax: usize, r: &Rotation, order: RealOrder) -> Result<Vec
         .collect()
 }
 
-/// The real Wigner D block of degree `l` alone, row-major `(2l+1)^2`, in the basis `order`; equal to block `l` of [`real_d_ordered`] without converting the lower degrees. Fails when `l` exceeds [`MAX_L`].
+/// The real Wigner D block of degree `l` alone, row-major `(2l+1)^2`, in the basis `order`; equal to block `l` of [`real_d_ordered`] without converting the lower degrees. Fails when `l` exceeds [`MAX_L`] or `r` is not a proper rotation.
 pub fn real_d_block(l: usize, r: &Rotation, order: RealOrder) -> Result<Vec<f64>> {
     check_degrees(&[l])?;
-    let dc = big_d(l, r).swap_remove(l);
+    check_proper_rotation(r)?;
+    let dc = big_d_block(l, r);
     reorder(l, real_block(l, &dc), order)
 }
 
@@ -183,7 +187,7 @@ pub fn rotate_l_blocks(
     rotate_l_rows(data, layout, r, inverted, order)
 }
 
-/// Rotates, in place, several vectors stored one after another, each made of consecutive l blocks (`layout` lists the l of each block), by the block-diagonal real D of `r` in the basis `order`, multiplying each block by `(-1)^l` when `inverted`. D is computed once. Fails when a degree exceeds [`MAX_L`] or `data.len()` is not a multiple of the row length.
+/// Rotates, in place, several vectors stored one after another, each made of consecutive l blocks (`layout` lists the l of each block), by the block-diagonal real D of `r` in the basis `order`, multiplying each block by `(-1)^l` when `inverted`. D is computed once. Fails when a degree exceeds [`MAX_L`], `r` is not a proper rotation or `data.len()` is not a multiple of the row length.
 pub fn rotate_l_rows(
     data: &mut [f64],
     layout: &[usize],
@@ -192,6 +196,7 @@ pub fn rotate_l_rows(
     order: RealOrder,
 ) -> Result<()> {
     check_degrees(layout)?;
+    check_proper_rotation(r)?;
     let total: usize = layout.iter().map(|&l| 2 * l + 1).sum();
     if total == 0 || !data.len().is_multiple_of(total) {
         if total == 0 && data.is_empty() {

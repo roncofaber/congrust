@@ -48,6 +48,7 @@ pub(crate) enum Output {
 
 /// Settings shared by the batch calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BatchOptions {
     /// Worker threads; `None` uses the global pool.
     pub threads: Option<usize>,
@@ -56,6 +57,18 @@ pub struct BatchOptions {
 }
 
 impl BatchOptions {
+    /// Worker threads; `None` uses the global pool.
+    pub fn with_threads(mut self, threads: Option<usize>) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    /// Keep only distances, metrics and certificates.
+    pub fn with_distances_only(mut self, distances_only: bool) -> Self {
+        self.distances_only = distances_only;
+        self
+    }
+
     pub(crate) fn output(&self) -> Output {
         if self.distances_only {
             Output::DistancesOnly
@@ -194,6 +207,9 @@ mod raw {
                     "rotation, translation, inverted and permutation must all be empty or have {cells} cells of {} atoms",
                     d.n_atoms
                 ));
+            }
+            for r in &d.rotation {
+                crate::blocks::geometry::check_proper_rotation(r).map_err(|e| e.to_string())?;
             }
             if let Some(&p) = d.permutation.iter().find(|&&p| p as usize >= d.n_atoms) {
                 return Err(format!(

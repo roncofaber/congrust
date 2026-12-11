@@ -58,6 +58,29 @@ pub(crate) fn sub(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+const ROTATION_TOLERANCE: f64 = 1e-6;
+
+/// Fails unless `r` is finite, orthogonal within 1e-6 and has a positive determinant.
+pub(crate) fn check_proper_rotation(r: &crate::blocks::rotation::Rotation) -> Result<()> {
+    let mut deviation = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            let dot: f64 = (0..3).map(|k| r[i][k] * r[j][k]).sum();
+            deviation = deviation.max((dot - f64::from(u8::from(i == j))).abs());
+        }
+    }
+    let det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+        - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+        + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if deviation <= ROTATION_TOLERANCE && det > 0.0 {
+        Ok(())
+    } else {
+        Err(Error::InvalidParameter(
+            "rotation must be a proper rotation matrix (orthogonal, determinant 1)".into(),
+        ))
+    }
+}
+
 pub(crate) const MAX_SQUARED_NORM: f64 = 1e300;
 
 pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()> {

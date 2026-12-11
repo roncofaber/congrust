@@ -81,6 +81,10 @@ fn results_round_trip_through_json() {
         .unwrap()
         .replace("SphericalAlign", "NoSuchAlign");
     assert!(serde_json::from_str::<Alignment>(&forged).is_err());
+
+    let mut value = serde_json::to_value(&a).unwrap();
+    value["rotation"][0][0] = serde_json::json!(2.0);
+    assert!(serde_json::from_value::<Alignment>(value).is_err());
 }
 
 #[test]
@@ -94,10 +98,7 @@ fn malformed_alignments_are_rejected_not_indexed() {
     let good = serde_json::to_value(&batch).unwrap();
     assert!(serde_json::from_value::<Alignments>(good.clone()).is_ok());
 
-    let light = BatchOptions {
-        distances_only: true,
-        ..Default::default()
-    };
+    let light = BatchOptions::default().with_distances_only(true);
     let light = aligner.align_many(&r, &[t.clone(), t], &light).unwrap();
     let back: Alignments = serde_json::from_value(serde_json::to_value(&light).unwrap()).unwrap();
     assert!(back.get(0).is_none());

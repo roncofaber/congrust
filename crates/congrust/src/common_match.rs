@@ -69,6 +69,8 @@ mod raw {
         type Error = String;
 
         fn try_from(d: CommonMatchData) -> Result<Self, String> {
+            crate::blocks::geometry::check_proper_rotation(&d.rotation)
+                .map_err(|e| e.to_string())?;
             if d.pairs_a.is_empty() || d.pairs_a.len() != d.pairs_b.len() {
                 return Err("pairs_a and pairs_b must be non-empty and of equal length".into());
             }

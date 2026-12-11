@@ -4,12 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Breaking
+
+- Rust: `Seed`, `PeriodicMethod`, `RealOrder` and `BatchOptions` are `#[non_exhaustive]`; build `BatchOptions` with `BatchOptions::default().with_threads(..).with_distances_only(..)`.
+- Rust: `rotation::wigner_d_complex` returns a `Result` and fails above degree 64 or for a matrix that is not a proper rotation, as do `wigner_d_real`, `wigner_d_real_block` and `rotate_l_resolved` for the matrix.
+
 ### Added
 
 - `MotifSearch` `centres` (Rust `with_centres`) searches from several motif atoms and keeps the best match.
 
 ### Changed
 
+- `rotation.wigner_d` is 2-4x faster at high degree, as it builds only the requested block, with identical results.
 - `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2): a second, wider scoring pass finds outer motif atoms displaced beyond 1.2 times the motif radius, and `align` never returns a worse fit than the 1.2 pass when that pass finds a candidate.
 - `CommonSearch` frames is about 2x faster at 60 atoms and more on larger structures, with identical results.
 - `MotifSearch` is 9-22x and `FrameAlign` 1.1-2.1x faster than 0.1.0 on the benchmark.
@@ -20,6 +26,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `SphericalAlign` treats a flat overlap grid (one atom, coincident atoms, radii far beyond the kernel width) as having no peak, so `strict` raises and the identity start is tagged `fallback` as documented.
+- Deserialising an alignment or match result rejects a rotation that is not a proper rotation matrix.
 - `MotifSearch` builds frames for a motif whose nearest atoms are collinear with the central atom and whose farther atoms bend from that line by less than 30 degrees, keeping the principal-axes fallback only when it fits better, and no longer raises for it with `strict`.
 - `MotifSearch.find_all` includes the match `align` returns and keeps the lower-distance copy of a repeated match, such as one in another periodic image, so its best result is never worse than `align`'s.
 - `max_cubes` counts the root cubes of `BranchBoundAlign` and `PeriodicAlign` branch and bound, so a budget below the root count stops early with a zero lower bound.

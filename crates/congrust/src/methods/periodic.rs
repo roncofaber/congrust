@@ -129,6 +129,7 @@ impl Recompose for PeriodicKernel {
 const PRUNE_MARGIN: f64 = 1e-10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PeriodicMethod {
     /// Translation peaks of the Gaussian overlap on an FFT grid, each refined by alternating assignment and translation updates.
     Fourier,

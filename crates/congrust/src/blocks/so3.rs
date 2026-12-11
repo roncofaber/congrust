@@ -295,6 +295,21 @@ pub(crate) fn peaks_with(
     out.sort_unstable_by(order);
 }
 
+/// Whether the grid is constant up to rounding, as for a single atom, coincident atoms or radii far beyond the kernel width, so that no point is a meaningful peak.
+pub(crate) fn is_flat(values: &[f64]) -> bool {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &v in values {
+        if !v.is_finite() {
+            return false;
+        }
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    hi - lo <= FLAT_TOLERANCE * hi.abs().max(1.0)
+}
+
+const FLAT_TOLERANCE: f64 = 1e-12;
+
 #[cfg(test)]
 mod tests {
     use super::*;

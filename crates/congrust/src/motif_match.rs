@@ -51,6 +51,8 @@ mod raw {
         type Error = String;
 
         fn try_from(d: MotifMatchData) -> Result<Self, String> {
+            crate::blocks::geometry::check_proper_rotation(&d.rotation)
+                .map_err(|e| e.to_string())?;
             if !crate::alignment::splits_range(&d.permutation, &d.unmatched) {
                 return Err("permutation and unmatched must partition the target atoms".into());
             }

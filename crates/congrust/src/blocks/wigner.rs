@@ -104,6 +104,22 @@ pub fn big_d(lmax: usize, r: &Rotation) -> Vec<Vec<Complex64>> {
         .collect()
 }
 
+/// Block `l` of [`big_d`], without building the other blocks' complex entries.
+pub fn big_d_block(l: usize, r: &Rotation) -> Vec<Complex64> {
+    let (a, b, g) = to_euler_zyz(r);
+    let d = SmallD::new(l, b);
+    let li = l as i32;
+    let w = 2 * l + 1;
+    let mut out = Vec::with_capacity(w * w);
+    for m in -li..=li {
+        for mp in -li..=li {
+            let phase = -(f64::from(m) * a + f64::from(mp) * g);
+            out.push(Complex64::from_polar(d.get(l, m, mp), phase));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 use crate::errors::*;
 use congrust::rotation::{
     check_degrees, from_euler_zyz as euler_to_matrix, rotate_l_resolved as rotate_l_rows,
-    to_euler_zyz as matrix_to_euler, wigner_d_complex as big_d, wigner_d_real_block, RealOrder,
+    to_euler_zyz as matrix_to_euler, wigner_d_complex_block, wigner_d_real_block, RealOrder,
 };
 use congrust::Error;
 use numpy::{PyArray1, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
@@ -72,12 +72,14 @@ pub(crate) fn complex_wigner_d<'py>(
 ) -> PyResult<ComplexParts<'py>> {
     check_degrees(&[l]).map_err(core_error)?;
     let rotations = rotation_stack(&rotations)?;
-    let blocks = py.detach(|| {
-        rotations
-            .iter()
-            .map(|r| big_d(l, r).swap_remove(l))
-            .collect::<Vec<_>>()
-    });
+    let blocks = py
+        .detach(|| {
+            rotations
+                .iter()
+                .map(|r| wigner_d_complex_block(l, r))
+                .collect::<Result<Vec<_>, Error>>()
+        })
+        .map_err(core_error)?;
     let flat: Vec<_> = blocks.concat();
     Ok((
         PyArray1::from_iter(py, flat.iter().map(|z| z.re)),

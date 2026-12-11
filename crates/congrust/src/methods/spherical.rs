@@ -8,7 +8,7 @@ use crate::blocks::overlap::{
 };
 use crate::blocks::refine::{self, best_of_starts, rotate_into, Start};
 use crate::blocks::rotation::matmul;
-use crate::blocks::so3::{peaks_with, Grid, GridWorkspace, PeakWorkspace};
+use crate::blocks::so3::{is_flat, peaks_with, Grid, GridWorkspace, PeakWorkspace};
 use crate::{Alignment, Error, Point, Result};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -145,12 +145,6 @@ impl SphericalKernel {
     /// With `strict`, a grid with no peaks is an `Error::Degenerate` instead of an identity start tagged `Source::Fallback`.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.settings.strict = strict;
-        self
-    }
-
-    #[cfg(test)]
-    fn without_peaks(mut self) -> Self {
-        self.settings.no_peaks = true;
         self
     }
 
@@ -321,8 +315,6 @@ pub(super) struct SearchSettings {
     pub n_refine_peaks: usize,
     pub max_iter: usize,
     pub strict: bool,
-    #[cfg(test)]
-    pub no_peaks: bool,
 }
 
 impl SearchSettings {
@@ -337,8 +329,6 @@ impl SearchSettings {
             n_refine_peaks: 1,
             max_iter: 50,
             strict: false,
-            #[cfg(test)]
-            no_peaks: false,
         })
     }
 
@@ -428,15 +418,15 @@ pub(super) fn search(
         grid.evaluate(&ws.coefficients, false, &mut ws.grid, &mut ws.values);
     }
     for &inverted in orientations {
+        let values = if inverted { &ws.mirrored } else { &ws.values };
         peaks_with(
-            if inverted { &ws.mirrored } else { &ws.values },
+            values,
             n,
             settings.n_peaks,
             &mut ws.peak_scratch,
             &mut ws.peaks,
         );
-        #[cfg(test)]
-        if settings.no_peaks {
+        if is_flat(values) {
             ws.peaks.clear();
         }
         let s = if inverted { -1.0 } else { 1.0 };
@@ -995,22 +985,31 @@ mod tests {
     }
 
     #[test]
-    fn no_peaks_fall_back_visibly_or_fail_when_strict() {
+    fn flat_grids_fall_back_visibly_or_fail_when_strict() {
+        let cases: [(Vec<Point>, Vec<Point>); 3] = [
+            (vec![[0.0; 3]], vec![[1.0, 2.0, 3.0]]),
+            (vec![[1.0, 2.0, 3.0]; 3], vec![[1.0, 2.0, 3.0]; 3]),
+            (
+                vec![[0.0, 0.0, -50.0], [0.0, 0.0, 50.0]],
+                vec![[0.0, 0.0, -1.0], [0.0, 0.0, 1.0]],
+            ),
+        ];
+        for (reference, target) in &cases {
+            let groups = || Groups::single(reference.len());
+            let lax = SphericalKernel::new(groups(), 1.0, 6).unwrap();
+            assert_eq!(
+                lax.align(reference, target).unwrap().source,
+                Source::Fallback
+            );
+            let strict = lax.with_strict(true);
+            match strict.align(reference, target) {
+                Err(Error::Degenerate(message)) => assert!(message.contains("grid"), "{message}"),
+                other => panic!("expected a degenerate error, got {other:?}"),
+            }
+        }
         let mut rng = ChaCha8Rng::seed_from_u64(23);
         let reference = random_cluster(&mut rng, 20);
         let target = scrambled_copy(&mut rng, &reference, 1.0);
-        let lax = SphericalKernel::new(groups_8_12(), 1.0, 10)
-            .unwrap()
-            .without_peaks();
-        assert!(!lax.strict());
-        let result = lax.align(&reference, &target).unwrap();
-        assert_eq!(result.source, Source::Fallback);
-        let strict = lax.with_groups(groups_8_12()).with_strict(true);
-        assert!(strict.strict());
-        match strict.align(&reference, &target) {
-            Err(Error::Degenerate(message)) => assert!(message.contains("grid"), "{message}"),
-            other => panic!("expected a degenerate error, got {other:?}"),
-        }
         let normal = SphericalKernel::new(groups_8_12(), 1.0, 10)
             .unwrap()
             .with_strict(true);

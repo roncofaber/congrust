@@ -24,6 +24,7 @@ const PRUNE_MARGIN: f64 = 1e-10;
 
 /// Where the incumbent comes from before the search starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Seed {
     /// Principal-axes starts and the grid peaks of a spherical alignment.
     Spherical,
