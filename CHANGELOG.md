@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - A batch aligns a pair under the call's weights only when one of its structures carries weights, so an unweighted pair no longer depends on its batch neighbours.
 - `pairwise` with an empty first set keeps the atom count, cell and validation of `others`, and `MotifSearch.align_many` reports an out-of-range `centres` index as an error of the motif.
 - Asymmetric `pairwise` certifies a cell when the merged bound of both directions closes the gap, and `CommonSearch` on equal sizes keeps the certificate proved by either role order.
+- `CommonSearch` frames finds a common part along a line when the atoms nearest a centre are collinear with it and the frame basis is widened to an atom outside that part.
+- `CommonSearch` refinement returns the widest set of pairs it assigned within the tolerance when a least-squares refit would push some beyond it, so it matches more pairs when deviations sit near the tolerance.
+- `CommonSearch` and `MotifSearch` raise `Error` for integer labels on one structure and string labels on the other, as the aligners do; `CommonSearch` returned no match.
 
 ## [0.1.0] - 2026-12-07
 

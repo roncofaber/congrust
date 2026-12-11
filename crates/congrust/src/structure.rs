@@ -244,18 +244,40 @@ impl Structure<'_> {
             None => vec![Label::Int(0); self.positions.len()],
         }
     }
-
-    pub(crate) fn is_labelled(&self) -> bool {
-        self.labels.is_some()
-    }
 }
 
-/// The labels of the two structures of a search, which are both given or both absent.
+/// Rejects integer labels on one structure and string labels on the other.
+fn check_same_kind(reference: &Labels, target: &Labels) -> Result<()> {
+    let (Some(a), Some(b)) = (reference.distinct.first(), target.distinct.first()) else {
+        return Ok(());
+    };
+    let kind = |l: &Label| {
+        if matches!(l, Label::Int(_)) {
+            "integer"
+        } else {
+            "string"
+        }
+    };
+    if kind(a) != kind(b) {
+        return Err(Error::InvalidGroups(format!(
+            "the label types differ: the reference has {} labels and the target has {} labels",
+            kind(a),
+            kind(b)
+        )));
+    }
+    Ok(())
+}
+
+/// The labels of the two structures of a search, which are both given or both absent and of the same kind.
 pub(crate) fn search_labels(a: &Structure, b: &Structure) -> Result<(Vec<Label>, Vec<Label>)> {
-    if a.is_labelled() != b.is_labelled() {
-        return Err(Error::InvalidGroups(
-            "one structure has labels and the other has none".into(),
-        ));
+    match (&a.labels, &b.labels) {
+        (Some(la), Some(lb)) => check_same_kind(la, lb)?,
+        (None, None) => {}
+        _ => {
+            return Err(Error::InvalidGroups(
+                "one structure has labels and the other has none".into(),
+            ))
+        }
     }
     Ok((a.label_vec(), b.label_vec()))
 }
@@ -379,22 +401,7 @@ impl<'a> Canonical<'a> {
                 None,
             ),
             (Some(r), Some(t)) => {
-                if let (Some(a), Some(b)) = (r.distinct.first(), t.distinct.first()) {
-                    if matches!(a, Label::Int(_)) != matches!(b, Label::Int(_)) {
-                        let kind = |l: &Label| {
-                            if matches!(l, Label::Int(_)) {
-                                "integer"
-                            } else {
-                                "string"
-                            }
-                        };
-                        return Err(Error::InvalidGroups(format!(
-                            "the label types differ: the reference has {} labels and the target has {} labels",
-                            kind(a),
-                            kind(b)
-                        )));
-                    }
-                }
+                check_same_kind(r, t)?;
                 let known: HashMap<&Label, u32> = r
                     .distinct
                     .iter()

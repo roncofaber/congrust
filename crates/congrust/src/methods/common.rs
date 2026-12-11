@@ -41,7 +41,7 @@ pub enum CommonMethod {
 ///
 /// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead. The search from an extended basis (see `with_k_ref`) counts towards the limit too and stops there silently, keeping the result found without it.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`; when they are collinear with i, their line also gives candidates), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -270,6 +270,8 @@ struct RefCentre {
     relative: Vec<Point>,
     basis: Vec<u32>,
     axis: Option<(Point, u32)>,
+    /// The farthest of the `k_ref` atoms when they are collinear with the centre and the basis was widened past them: the line they form can be the common part, which the widened frames miss.
+    line: Option<(Point, u32)>,
     r_nbr: f64,
     r_all: f64,
     /// The basis extended by `basis_len`, when longer than the `k_ref` one.
@@ -299,6 +301,7 @@ impl RefCentre {
         let extended = basis_len(&order, &relative, k_ref);
         let extension = (extended > basis.len()).then(|| order[..extended].to_vec());
         let mut axis = None;
+        let mut line = None;
         if !usable(&basis) {
             let widened = order.first().and_then(|&u| {
                 order
@@ -310,7 +313,10 @@ impl RefCentre {
                     .map(|v| vec![u, v])
             });
             match widened {
-                Some(w) => basis = w,
+                Some(w) => {
+                    line = basis.last().map(|&far| (relative[far as usize], far));
+                    basis = w;
+                }
                 None => {
                     axis = order.last().map(|&far| (relative[far as usize], far));
                 }
@@ -325,6 +331,7 @@ impl RefCentre {
             relative,
             basis,
             axis,
+            line,
             r_nbr,
             r_all,
             extension,
@@ -341,6 +348,7 @@ impl RefCentre {
         Some(RefCentre {
             basis,
             axis: None,
+            line: None,
             r_nbr,
             extension: None,
             ..self
@@ -930,6 +938,24 @@ impl<'a> Run<'a> {
                         pairs,
                         rotations,
                     );
+                    if centre.line.is_some() {
+                        let reference = RefBasis {
+                            basis: &[],
+                            axis: centre.line,
+                            ..reference
+                        };
+                        candidate_rotations(
+                            &reference,
+                            self.cfg.invert,
+                            limits,
+                            near,
+                            relative,
+                            env_ids,
+                            pairs,
+                            more,
+                        );
+                        rotations.append(more);
+                    }
                 }
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
@@ -2228,6 +2254,36 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+    }
+
+    /// The four atoms nearest each line atom are collinear, so the frames come from a basis widened to the far triangle, which matches only itself; the line is found from its own axis.
+    #[test]
+    fn frames_find_a_line_beside_a_matching_triangle() {
+        let a = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 100.0],
+            [1.0, 0.0, 100.0],
+            [0.0, 1.0, 100.0],
+        ];
+        let b = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [0.0, 25.0, 0.0],
+            [0.0, 0.0, 200.0],
+            [1.0, 0.0, 200.0],
+            [0.0, 1.0, 200.0],
+        ];
+        let labels = [0u8, 1, 1, 1, 1, 1, 2, 3, 3];
+        let r = align(&CommonSearch::new(0.3).unwrap(), &a, &labels, &b, &labels).unwrap();
+        assert_eq!(r.pairs_a, vec![0, 1, 2, 3, 4]);
     }
 
     #[test]

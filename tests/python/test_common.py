@@ -246,6 +246,8 @@ def test_validation_errors(rng):
     search = congrust.CommonSearch(TOL)
     with pytest.raises(congrust.Error, match="has none"):
         search.align(S(a, sa), S(b, None))
+    with pytest.raises(congrust.Error, match="label types differ"):
+        search.align(S(a, [1] * len(a)), S(b, sb))
     with pytest.raises(congrust.Error, match="single string"):
         search.align(S(a, "ABC"), S(b, sb))
     with pytest.raises(congrust.Error, match="labels"):

@@ -65,6 +65,7 @@ fn is_collinear(points: &[Point]) -> bool {
         .all(|&p| norm(cross(sub(p, points[0]), u)) <= COLLINEAR * n * n)
 }
 
+#[derive(Clone, Copy)]
 struct Placed {
     rotation: Rotation,
     a_centroid: Point,
@@ -127,7 +128,20 @@ fn residual2(a: &[Point], b: &[Point], pair: (u32, u32), placed: &Placed, s: f64
         .sum()
 }
 
-/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends.
+fn keep_widest(
+    widest: &mut Option<(Vec<(u32, u32)>, Placed)>,
+    pairs: &[(u32, u32)],
+    placed: &Placed,
+) {
+    if widest
+        .as_ref()
+        .is_none_or(|(held, _)| pairs.len() > held.len())
+    {
+        *widest = Some((pairs.to_vec(), *placed));
+    }
+}
+
+/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends. A least-squares fit can push pairs that were within the tolerance beyond it, so when an assignment within `tolerance` along the way held more pairs than this result, that assignment is returned instead, with the transform it was made under and `distance` measured there.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate(
     a: &[Point],
@@ -162,9 +176,13 @@ pub fn iterate(
     };
 
     let mut pairs = Vec::new();
+    let mut widest: Option<(Vec<(u32, u32)>, Placed)> = None;
     for tol_k in [LOOSE * tolerance, tolerance] {
         transform(&placed, rotated);
         pairs = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
+        if tol_k == tolerance {
+            keep_widest(&mut widest, &pairs, &placed);
+        }
         let mut iteration = 0;
         while !pairs.is_empty() {
             placed = place(
@@ -178,6 +196,9 @@ pub fn iterate(
             iteration += 1;
             transform(&placed, rotated);
             let next = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
+            if tol_k == tolerance {
+                keep_widest(&mut widest, &next, &placed);
+            }
             if next == pairs || iteration >= max_iter {
                 break;
             }
@@ -187,19 +208,8 @@ pub fn iterate(
             break;
         }
     }
-    if pairs.is_empty() {
-        return Ok(CommonFit {
-            pairs,
-            distance: 0.0,
-            rotation: placed.rotation,
-            inverted,
-            matched_centroid: placed.matched_centroid,
-            a_centroid: placed.a_centroid,
-        });
-    }
-
     let tol2 = tolerance * tolerance;
-    let distance = loop {
+    let mut distance = loop {
         let d2: Vec<f64> = pairs
             .iter()
             .map(|&pair| residual2(a, b, pair, &placed, s))
@@ -221,6 +231,15 @@ pub fn iterate(
             (a_centred, b_centred),
         );
     };
+    if let Some((wide, at)) = widest.filter(|(wide, _)| wide.len() > pairs.len()) {
+        distance = wide
+            .iter()
+            .map(|&pair| residual2(a, b, pair, &at, s))
+            .sum::<f64>()
+            .sqrt();
+        pairs = wide;
+        placed = at;
+    }
     Ok(CommonFit {
         pairs,
         distance,
@@ -450,6 +469,45 @@ mod tests {
         }
         let expected: Vec<_> = (0..12).filter(|&i| i != 8).map(|i| (i, i)).collect();
         assert_eq!(fit.pairs, expected);
+    }
+
+    /// Seven pairs lie within 0.29 of each other at the identity, but their least-squares fit leaves three beyond the tolerance and the refits shrink the set to four. The first assignment within the tolerance comes after the loose pass, under that fit, and the widest one made holds five, which is kept.
+    #[test]
+    fn keeps_the_widest_assignment_within_tolerance() {
+        let b: Vec<Point> = vec![
+            [1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+            [-1.0, 2.0, 0.0],
+            [-1.0, -2.0, 0.0],
+            [-1.0, 0.0, 2.0],
+        ];
+        let a: Vec<Point> = b.iter().map(|p| [p[0] * 1.29, p[1], p[2]]).collect();
+        let g = Groups::single(7);
+        let tolerance = 0.3;
+        let fit = iterate(
+            &a,
+            &b,
+            &g,
+            &g,
+            tolerance,
+            IDENTITY,
+            false,
+            [0.0; 3],
+            50,
+            &mut CommonWorkspace::default(),
+        )
+        .unwrap();
+        assert_eq!(fit.pairs.len(), 5, "{:?}", fit.pairs);
+        let mut sum = 0.0;
+        for &(i, j) in &fit.pairs {
+            let moved = apply(&fit.rotation, 1.0, sub(b[j as usize], fit.matched_centroid));
+            let r = norm(sub(moved, sub(a[i as usize], fit.a_centroid)));
+            assert!(r <= tolerance, "{r}");
+            sum += r * r;
+        }
+        assert!((sum.sqrt() - fit.distance).abs() < 1e-12);
     }
 
     #[test]

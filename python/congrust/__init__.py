@@ -931,15 +931,17 @@ class CommonSearch(_Settings):
     brings within `tolerance` (required, in the unit of the coordinates).
 
     Atoms are paired by label (the `labels` of each structure; unlabelled structures pair freely,
-    and mixing labelled with unlabelled structures raises); only labels present in both
-    structures can match. Structures with weights are rejected. A result with fewer than `min_matched` pairs is no
+    and mixing labelled with unlabelled structures, or integer with string labels, raises); only
+    labels present in both structures can match. Structures with weights are rejected. A result with fewer than `min_matched` pairs is no
     common part and `align` returns `None`.
 
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
     `k_ref` atoms nearest the centre (and from a longer basis when they hold fewer than
     `min(3, k_ref * (k_ref - 1) / 2)` pairs whose angle at the centre has a sine of at least 0.5,
-    as in `FrameAlign`), scores them by a greedy count within the tolerance and
-    refines the best `n_frames` (`max_iter` rounds); it also handles periodic structures.
+    as in `FrameAlign`, and from the line of the `k_ref` atoms when they are collinear with the
+    centre), scores them by a greedy count within the tolerance and refines the best `n_frames`
+    (`max_iter` rounds), returning the widest set of pairs assigned within the tolerance on the
+    way; it also handles periodic structures.
     `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
     most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique
     search and 1000 per clique visited (each visit runs two refinements; the default is at most
