@@ -689,7 +689,9 @@ fn close_rank_gaps(found: &mut [Found]) {
     ranks.dedup();
     for f in found {
         if let Source::Frame { rank } = &mut f.source {
-            let at = ranks.binary_search(&(f.centre, *rank)).unwrap_or_default();
+            let at = ranks
+                .binary_search(&(f.centre, *rank))
+                .expect("ranks holds every frame rank of found");
             *rank = (at - ranks.partition_point(|&(c, _)| c < f.centre)) as u32;
         }
     }

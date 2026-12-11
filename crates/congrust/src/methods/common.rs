@@ -409,7 +409,7 @@ struct Run<'a> {
 impl CommonSearch {
     /// Finds the largest common part of `a` and `b`, or `None` when it has fewer than `min_matched` pairs. The smaller structure serves as reference and the larger one as target; the cell of the larger structure is the periodic box (that of `b` when the sizes are equal, and the two cells must then agree when both are present), the smaller structure is always a finite set of atoms whose cell is not used, and `images` in the result belong to the periodic atoms, `periodic` naming which side that is. Without a cell, equal sizes are searched with both roles and the better result kept (more pairs, then smaller distance, then the order of the arguments). Only labels present in both structures can match. Weights are rejected. Ties are broken by candidate generation order, so results are deterministic.
     ///
-    /// With the exact method, a result that does not reach `upper_bound` may come from the frames search that runs when the bound is not met: its `source` is then `Source::Frame`, `exact_completed` is true and `upper_bound` is set.
+    /// With the exact method, a result that does not reach `upper_bound` may come from the frames search that runs when the bound is not met: its `source` is then `Source::Frame`, `exact_completed` is true and `upper_bound` is set. The frames search also runs when no clique reached the best count without the deviation-weighted refits, so a certified result can come from it too; that run counts towards `max_work`, which can then leave `search_complete` false, or raise `Error::Incomplete` with `strict`.
     pub fn align(&self, a: &Structure, b: &Structure) -> Result<Option<CommonMatch>> {
         let (la, lb, cell) = self.inputs(a, b)?;
         self.align_labelled(

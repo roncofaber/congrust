@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `FrameAlign`, `MotifSearch` and `CommonSearch` also search from a longer frame basis when the nearest atoms are nearly collinear and keep it only when it fits better, removing most `FrameAlign` gross misses on such structures.
 - `PeriodicAlign` branch and bound is 1.3x faster on a 64-atom unrelated pair, with identical results.
 - When only the wider pass or the longer basis finds a candidate, its result replaces the principal-axes fallback and `strict` no longer raises.
+- `CommonSearch` `method="exact"` is about 20-30% slower, from the deviation-weighted refits and the frames comparison they can trigger.
 - `BranchBoundAlign` is 2.9-3.3x faster on 14- and 30-atom pairs, with identical distances, permutations and certification; lower bounds can differ in the last digits.
 
 ### Fixed
