@@ -148,7 +148,7 @@ impl BranchBoundKernel {
         Ok(self)
     }
 
-    /// The most cube bounds the search computes before it gives up; the two root cubes count.
+    /// The most cube bounds the search computes before it gives up; the root cubes count (two with `invert`, one without).
     pub fn with_max_cubes(mut self, max_cubes: usize) -> Result<Self> {
         if max_cubes == 0 {
             return Err(Error::InvalidParameter(

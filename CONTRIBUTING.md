@@ -14,7 +14,7 @@ Rebuild with `maturin develop --release` after every Rust change.
 
 ## Checks
 
-CI runs these; run them before opening a pull request:
+CI runs these, plus a check on Rust 1.88 and the Python tests on NumPy 2.0.0; run them before opening a pull request:
 
 ```
 cargo fmt --check
@@ -40,7 +40,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p congrust --no-deps
 
 ## Releases
 
-Set the version in `Cargo.toml` (the Python package takes it from there), date its `CHANGELOG.md` section, and push a `vX.Y.Z` tag. The Wheels workflow builds and tests the wheels and sdist, then publishes to PyPI and crates.io.
+Set the version in `Cargo.toml` (the Python package takes it from there) and in `CITATION.cff` (`version` and `date-released`), date its `CHANGELOG.md` section, and push a `vX.Y.Z` tag. The Wheels workflow builds and tests the wheels and sdist, then publishes to PyPI and crates.io.
 
 ## License
 

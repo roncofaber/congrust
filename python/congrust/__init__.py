@@ -296,8 +296,9 @@ class SphericalAlign(_Aligner):
     `n_peaks` is the number of grid peaks used as starting rotations for permutational
     refinement (alternating assignment and Kabsch fits); `n_refine_peaks` is how many of
     the best peaks first get a local refinement off the grid by quasi-Newton (BFGS) steps on the
-    overlap (0 to `n_peaks`; 0 turns it off). Atoms pair only within equal labels of the structures. The rotation grid is built once
-    at construction and shared by all structures. Settings are fixed at construction.
+    overlap (0 to `n_peaks`; 0 turns it off). Atoms pair only within equal labels of the structures.
+    The rotation grid is built once at construction and shared by all structures. Settings are
+    fixed at construction.
 
     If the grid has no peak the method falls back to an identity start, reported as source
     `fallback`; with `strict=True` it raises `Error` instead.
@@ -438,7 +439,9 @@ class BranchBoundAlign(_Aligner):
     `certified=False` and the remaining gap visible in `lower_bound`; with `strict=True` that
     raises `Error` instead.
 
-    `max_cubes` counts every cube bound computed, including the root cubes (two with `invert`, one without); near-tied alignments or very noisy pairs may need a larger `max_cubes` to certify. `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
+    `max_cubes` counts every cube bound computed, including the root cubes (two with `invert`,
+    one without); near-tied alignments or very noisy pairs may need a larger `max_cubes` to
+    certify. `seed` selects the starting alignment: `"spherical"` (grid peaks of a spherical
     alignment and principal-axis starts), `"iterative"` (principal-axis starts only) or
     `"none"`. A better seed only saves work. `max_iter` bounds the rounds of alternating
     assignment and rotation fits when polishing. Cost grows quickly with the number of atoms
@@ -500,8 +503,9 @@ class PeriodicAlign(_Aligner):
     Both structures must carry the same cell (a `Structure` with `cell`, or an `ase.Atoms` with
     all `pbc` true); only orthorhombic cells are supported (a triclinic `Structure` raises
     `Error`) and both structures are wrapped into it. The alignment is a translation, with
-    `symmetries=True` also one of the lattice symmetry operations (48 for a cubic cell, 16 for a
-    tetragonal one, 8 for an orthorhombic one, mirror images only when `invert`, which needs `symmetries=True`), and a
+    `symmetries=True` also one of the lattice symmetry operations (with `invert`, which needs
+    `symmetries=True`, 48 for a cubic cell, 16 for a tetragonal one and 8 for an orthorhombic one;
+    without it only the proper rotations, half as many), and a
     permutation within equal labels. It minimises the minimum-image distance, and the result satisfies
     ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. The result carries its cell and
@@ -615,8 +619,8 @@ class BestOf(_Aligner):
     `methods` is a non-empty sequence of `IterativeAlign`, `SphericalAlign`,
     `FrameAlign`, `BranchBoundAlign` or `PeriodicAlign` objects. Periodic members
     cannot be mixed with the others, and the cell comes from the structures aligned, which must all
-    carry one; results are then periodic and their `apply` wraps into it. Exact ties go to the earlier method. `source` is that of the
-    winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
+    carry one; results are then periodic and their `apply` wraps into it. Exact ties go to the
+    earlier method. `source` is that of the winning method. With a `BranchBoundAlign` member the result keeps its proven `lower_bound`
     (the largest among such members) whichever member wins, and is `certified` when that
     bound is within the tolerance of any bounding member at the winning distance. A
     `BranchBoundAlign` with `invert=False` does not search mirror images, so its bound is
@@ -946,7 +950,8 @@ class CommonSearch(_Settings):
     about a thousand visits, a few seconds on clusters of tens of atoms). It reports a proven
     `upper_bound` and does not support a cell. When a guard is reached the frames result is
     returned with `exact_completed=False`, or with `strict=True` `Error` is raised.
-    `invert` also tries mirror images.
+    `invert` also tries mirror images. `max_pairs` is the number of candidate atom pairs kept per
+    reference basis pair.
 
     `max_work` limits the frames search (also the frames result used when the exact search
     reaches a guard); the default `None` is unbounded. Integral floats such as `1e10` are

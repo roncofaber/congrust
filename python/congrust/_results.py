@@ -581,7 +581,8 @@ class MotifMatch(_Reducible):
     match in the larger structure; `unmatched` lists the other atoms of the larger structure.
     `images` is None for a cluster, else an integer (n_motif, 3) array. `periodic` names the
     argument whose cell was used (`'a'`, `'b'` or None); the motif's own cell is never used.
-    The metrics are over the matched atoms.
+    The metrics are over the matched atoms. `matched_centroid` is the centroid of the matched atoms
+    of the larger structure (unwrapped), before the motion.
     """
 
     distance: float
@@ -672,6 +673,7 @@ class CommonMatch(_Reducible):
     `distance`, `rmsd` and `max_deviation` are over the matched pairs. `upper_bound` is a proven bound on
     the size of the common part and `certified` says the match reaches it; `exact_completed` and
     `search_complete` report whether the exact and frames searches ran to the end.
+    `matched_centroid` is the centroid of the matched B atoms (unwrapped), before the motion.
     """
 
     distance: float

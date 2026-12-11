@@ -2,11 +2,12 @@ cff-version: 1.2.0
 message: "If you use congrust, please cite it as below."
 type: software
 title: congrust
-abstract: "Alignment of atomic structures: rotation, inversion and atom permutation for clusters, periodic cells, motifs and common parts, in Rust with Python bindings."
+abstract: "Alignment of atomic structures: translation, rotation, optional inversion and atom permutation for clusters, periodic cells, motifs and common parts, in Rust with Python bindings."
 authors:
   - family-names: Roncoroni
     given-names: Fabrice
-version: 0.1.0
+version: 0.2.0
+date-released: 2026-12-11
 repository-code: "https://github.com/roncofaber/congrust"
 license:
   - MIT

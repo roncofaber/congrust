@@ -1,4 +1,4 @@
-//! Alignment of atomic structures: the rotation, optional inversion and atom permutation that bring one structure onto another.
+//! Alignment of atomic structures: the translation, rotation, optional inversion and atom permutation that bring one structure onto another.
 //!
 //! Every method implements [`Aligner`] (`align`, `align_many`, `pairwise`) on [`Structure`] values that borrow their positions:
 //!
@@ -15,7 +15,7 @@
 //!     let reference = Structure::new(&reference).with_labels(&labels)?;
 //!     let target_structure = Structure::new(&target).with_labels(&target_labels)?;
 //!
-//!     let aligner = IterativeAlign::new().with_invert(false);
+//!     let aligner = IterativeAlign::new().with_max_iter(100)?;
 //!     let alignment = aligner.align(&reference, &target_structure)?;
 //!     println!("distance {:.3e}, rmsd {:.3e}", alignment.distance(), alignment.rmsd());
 //!

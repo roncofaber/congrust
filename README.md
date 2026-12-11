@@ -1,10 +1,10 @@
 # congrust
 
-congrust aligns atomic structures: it finds the rotation, optional inversion and atom permutation that bring one structure onto another and reports the distance. It is a Rust library with Python bindings and handles clusters, periodic cells, motifs inside larger structures and common parts of two structures.
+`congrust` is a package for the fast alignment of atomic structures. It finds the translation, rotation, optional inversion and atom permutation that best bring one structure onto another by minimising the RMSD, or for common parts the largest set of atoms that match within a tolerance. It is a Rust library with Python bindings. It handles clusters, periodic cells, motifs inside larger structures and common parts of two structures.
 
 ## Install
 
-```
+```bash
 pip install congrust          # Python 3.11+; "congrust[ase]" for ASE integration
 cargo add congrust            # Rust 1.88+
 ```
@@ -24,7 +24,7 @@ print(result.distance)        # ~0 for a rotated, shuffled copy
 aligned = result.apply(target)  # target moved onto reference
 ```
 
-Every method has `align`, `align_many` and `pairwise`, and takes a `congrust.Structure` (positions, labels, weights, cell), an (n, 3) array or an `ase.Atoms`. Mirror images and lattice symmetries are searched only with `invert=True` and `symmetries=True`.
+Every aligner (the `*Align` methods and `BestOf`) has `align`, `align_many` and `pairwise`; `MotifSearch` and `CommonSearch` have `align` and `align_many`. All take a `congrust.Structure` (positions, labels, weights, cell), an (n, 3) array or an `ase.Atoms`.
 
 ## Methods
 
@@ -61,7 +61,7 @@ If you use congrust, cite it with [CITATION.cff](https://github.com/roncofaber/c
 
 ## Acknowledgements
 
-[fastoverlap](https://github.com/matthewghgriffiths/fastoverlap), the implementation accompanying [6], inspired this work and served to check results; congrust is an independent implementation written from the papers and contains no fastoverlap code. [IterativeRotationsAssignments](https://github.com/mammasmias/IterativeRotationsAssignments), accompanying [10], inspired `FrameAlign`, `MotifSearch` and `CommonSearch`.
+[fastoverlap](https://github.com/matthewghgriffiths/fastoverlap), the Python and Fortran implementation accompanying [6], inspired this work and served to validate the alignment results during development; congrust is an independent implementation written from the papers and contains no fastoverlap code. [IterativeRotationsAssignments](https://github.com/mammasmias/IterativeRotationsAssignments), accompanying [10], inspired `FrameAlign`, `MotifSearch` and `CommonSearch`.
 
 ## License
 

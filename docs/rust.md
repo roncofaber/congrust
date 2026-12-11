@@ -15,7 +15,7 @@ fn main() -> congrust::Result<()> {
     let reference = Structure::new(&reference).with_labels(&labels)?;
     let target_structure = Structure::new(&target).with_labels(&target_labels)?;
 
-    let aligner = IterativeAlign::new().with_invert(false);
+    let aligner = IterativeAlign::new().with_max_iter(100)?;
     let alignment = aligner.align(&reference, &target_structure)?;
     println!("distance {:.3e}, rmsd {:.3e}", alignment.distance(), alignment.rmsd());
 
@@ -24,5 +24,7 @@ fn main() -> congrust::Result<()> {
     Ok(())
 }
 ```
+
+Settings are set with `with_*` builders; those that validate return a `Result`, and `SphericalAlign::new(scale, lmax)` takes its two settings as arguments. Batch calls take `BatchOptions::default().with_threads(..)`. The `serde` feature makes the result types serialisable. The [conventions](conventions.md) apply unchanged, with `R @ x` on column vectors where the Python formulas write `x @ rotation.T`.
 
 The full API reference is on [docs.rs](https://docs.rs/congrust).

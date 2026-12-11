@@ -10,6 +10,7 @@
 - `CommonSearch(method="exact")` does not support a cell.
 - `SphericalAlign`: `lmax` is at most 64 and memory grows as `lmax**4`.
 - `congrust.rotation` with `order="qe"` covers l <= 3.
+
 ## Planned
 
 - `PeriodicAlign` for triclinic cells.
