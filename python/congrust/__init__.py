@@ -768,8 +768,9 @@ class MotifSearch(_Settings):
     that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
     pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`; when there is
     none and no pair of the `k_ref` atoms defines a frame, from the nearest atoms up to the first
-    that defines one with a nearer atom) are matched to frames around each centre within `cutoff_factor` times the largest distance of a motif
-    atom from it (at least 1). Scoring runs at `min(cutoff_factor, 1.2)` and, when
+    that defines one with a nearer atom) are matched to frames around each centre within
+    `cutoff_factor` times the largest distance of a motif atom from it (at least 1). Scoring
+    runs at `min(cutoff_factor, 1.2)` and, when
     `cutoff_factor` is larger, again at `cutoff_factor`, keeping the better fit, so the default
     1.5 also finds atoms displaced beyond the motif. The best `n_frames` are refined by
     rectangular assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror
@@ -857,12 +858,13 @@ class MotifSearch(_Settings):
                  max_overlap: float = 0.5) -> list[MotifMatch]:
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
-        Needs `max_rmsd` (a non-negative finite number), `top_k` or both. Results are ordered by distance (ties by centre and
-        rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
-        atoms with a better one already kept. The pool includes the match `align` returns, so the
-        best result is never worse than `align`'s (to 1e-9 relative), and a repeat of a match
-        from an earlier stage (another centre, pass or basis) keeps the lower distance. When no frame candidate exists the single fallback result is
-        returned (subject to the filters).
+        Needs `max_rmsd` (non-negative; `float("inf")` keeps every match), `top_k` or both.
+        Results are ordered by distance (ties by centre and rank). One is dropped when it shares
+        more than `max_overlap` (0 to 1) of the motif's atoms with a better one already kept. The
+        pool includes the match `align` returns, so the best result is never worse than `align`'s
+        (to 1e-9 relative), and a repeat of a match from an earlier stage (another centre, pass or
+        basis) keeps the lower distance. When no frame candidate exists the single fallback result
+        is returned (subject to the filters).
         """
         raw = self._core.find_all(
             _pack(motif, "motif"), _pack(structure, "structure"),
@@ -917,8 +919,8 @@ class CommonSearch(_Settings):
 
     Atoms are paired by label (the `labels` of each structure; unlabelled structures pair freely,
     and mixing labelled with unlabelled structures, or integer with string labels, raises); only
-    labels present in both structures can match. Structures with weights are rejected. A result with fewer than `min_matched` pairs is no
-    common part and `align` returns `None`.
+    labels present in both structures can match. Structures with weights are rejected. A result
+    with fewer than `min_matched` pairs is no common part and `align` returns `None`.
 
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
     `k_ref` atoms nearest the centre (and from a longer basis when they hold fewer than
@@ -928,8 +930,9 @@ class CommonSearch(_Settings):
     tolerance under the start or on the way; it also handles periodic structures. When the
     `k_ref` atoms are collinear with the centre and the basis is widened past them, a separate
     pass maps their line onto the target and replaces the result only with more pairs, or as many
-    at a lower distance; when no other frame candidate exists it is used, and `strict` does not
-    raise.
+    at a lower distance. When no other frame candidate exists its result is used and `strict` does
+    not raise; without `strict` the translation-only fallback also runs and replaces it on the
+    same terms.
     `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
     most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique
     search and 1000 per clique visited (each visit runs two refinements; the default is at most

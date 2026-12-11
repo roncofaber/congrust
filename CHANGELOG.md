@@ -8,44 +8,44 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Rust: `Seed`, `PeriodicMethod`, `RealOrder` and `BatchOptions` are `#[non_exhaustive]`; build `BatchOptions` with `BatchOptions::default().with_threads(..).with_distances_only(..)`.
 - Rust: `rotation::wigner_d_complex` returns a `Result` and fails above degree 64 or for a matrix that is not a proper rotation, as do `wigner_d_real`, `wigner_d_real_block` and `rotate_l_resolved` for the matrix.
+- The NumPy floor is 1.26 (was 1.21), the oldest version CI tests.
+- Python `congrust.Aligner` is a union of the method classes, which is what `align`, `align_many` and `pairwise` accept for `method`, instead of a Protocol; the error for another object lists the classes.
 
 ### Added
 
 - `MotifSearch` `centres` (Rust `with_centres`) searches from several motif atoms and keeps the best match.
+- Rust: `BatchOptions::with_threads` and `with_distances_only`, and `rotation::wigner_d_complex_block` for a single degree.
 
 ### Changed
 
-- `rotation.wigner_d` is 2-4x faster at high degree, as it builds only the requested block, with identical results.
+- `rotation.wigner_d` is 2.3-2.7x faster at degree 64, as it builds only the requested block, with identical results.
 - `MotifSearch` default `cutoff_factor` is 1.5 (was 1.2): a second, wider scoring pass finds outer motif atoms displaced beyond 1.2 times the motif radius, and `align` never returns a worse fit than the 1.2 pass when that pass finds a candidate.
-- `CommonSearch` frames is about 2x faster at 60 atoms and more on larger structures, with identical results.
+- `CommonSearch` frames is 1.9x faster at 60 atoms and 2.5x at 100, with identical results.
 - `MotifSearch` is 9-22x and `FrameAlign` 1.1-2.1x faster than 0.1.0 on the benchmark.
 - `FrameAlign`, `MotifSearch` and `CommonSearch` also search from a longer frame basis when the nearest atoms are nearly collinear and keep it only when it fits better, removing most `FrameAlign` gross misses on such structures.
-- `PeriodicAlign` branch and bound is about 1.2-1.3x faster on translation-heavy searches, with identical results.
+- `PeriodicAlign` branch and bound is 1.3x faster on a 64-atom unrelated pair, with identical results.
 - When only the wider pass or the longer basis finds a candidate, its result replaces the principal-axes fallback and `strict` no longer raises.
-- `BranchBoundAlign` is about 2.5-3.5x faster on 14- and 30-atom pairs, with identical distances, permutations and certification; lower bounds can differ in the last digits.
+- `BranchBoundAlign` is 2.9-3.3x faster on 14- and 30-atom pairs, with identical distances, permutations and certification; lower bounds can differ in the last digits.
 
 ### Fixed
 
-- The release workflow checks the tag against the crate version before either publish job runs; the sdist includes `tests/python`; the NumPy floor is 1.26, the oldest version CI tests; CI builds the docs with warnings denied.
+- The release workflow checks the tag against the crate version before either publish job runs; the sdist includes `tests/python`; CI builds the docs with warnings denied.
 - `SphericalAlign` treats a flat overlap grid (one atom, coincident atoms, radii far beyond the kernel width) as having no peak, so `strict` raises and the identity start is tagged `fallback` as documented.
 - Deserialising an alignment or match result rejects a rotation that is not a proper rotation matrix.
 - `MotifSearch` builds frames for a motif whose nearest atoms are collinear with the central atom and whose farther atoms bend from that line by less than 30 degrees, keeping the principal-axes fallback only when it fits better, and no longer raises for it with `strict`.
 - `MotifSearch.find_all` includes the match `align` returns and keeps the lower-distance copy of a repeated match, such as one in another periodic image, so its best result is never worse than `align`'s.
 - `max_cubes` counts the root cubes of `BranchBoundAlign` and `PeriodicAlign` branch and bound, so a budget below the root count stops early with a zero lower bound.
-
 - Python constructors of `Structure`, `Alignment`, `MotifMatch` and `CommonMatch` accept array-likes for type checkers, and the `_core` stub declares settings as read-only properties.
 - The extension's assignment and rotation functions reject arrays that are not C-contiguous instead of reading them in the wrong order.
 - `Alignment.apply` compares cells symmetrically, `apply` on `ase.Atoms` checks positions and rejects partial periodicity, and errors for `ase.Atoms` inputs name the argument.
 - Batch calls name the offending entry for targets of the wrong shape, and stacked targets are validated before periodicity is counted.
 - `Alignments` indexing with a 0-D array returns read-only arrays, a boolean scalar index raises, and equality ignores the order of the method table.
-- `Alignment`, `MotifMatch` and `CommonMatch` raise `Error` for index arrays that are not 1-D, a permutation index beyond the atom count, and non-integer `images`.
+- `Alignment`, `Alignments`, `MotifMatch` and `CommonMatch` raise `Error` for index arrays that are not 1-D, a permutation that repeats an index or exceeds the atom count, and non-integer `images`.
 - `rotation.wigner_d` with `order="qe"` raises for `l > 3` on an empty stack, and `rotate_l_resolved` raises `Error` for ragged `ls`.
-- `MotifSearch.find_all` and Rust `find_all_with` reject an infinite `max_rmsd`.
-- `Aligner` is a union of the method classes, which is what `align`, `align_many` and `pairwise` accept for `method`, and the error for another object lists them.
 - A batch aligns a pair under the call's weights only when one of its structures carries weights, so an unweighted pair no longer depends on its batch neighbours.
 - `pairwise` with an empty first set keeps the atom count, cell and validation of `others`, and `MotifSearch.align_many` reports an out-of-range `centres` index as an error of the motif.
 - Asymmetric `pairwise` certifies a cell when the merged bound of both directions closes the gap, and `CommonSearch` on equal sizes keeps the certificate proved by either role order.
-- `CommonSearch` frames finds a common part along a line when the atoms nearest a centre are collinear with it and the frame basis is widened to an atom outside that part, keeping the line result only when it matches more pairs or as many at a lower distance.
+- `CommonSearch` frames finds a common part along a line when the atoms nearest a centre are collinear with it and the frame basis is widened to an atom outside that part, keeping the line result only when it matches more pairs or as many at a lower distance; when it is the only frame candidate, the translation-only fallback also runs without `strict` and replaces it on the same terms.
 - `CommonSearch` refinement returns the widest set of pairs it assigned within the tolerance, under a frame start or along the way, when a least-squares refit would push some beyond it, so it matches more pairs when deviations sit near the tolerance.
 - `CommonSearch` and `MotifSearch` raise `Error` for integer labels on one structure and string labels on the other, as the aligners do; `CommonSearch` returned no match.
 

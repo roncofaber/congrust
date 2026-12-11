@@ -167,8 +167,9 @@ def _check_images(images, count, name):
 
 
 def _check_permutation(permutation):
-    if not (np.sort(permutation) == np.arange(permutation.size)).all():
-        raise Error("permutation is not a permutation of 0..n-1")
+    n = permutation.shape[-1]
+    if not (np.sort(permutation, axis=-1) == np.arange(n)).all():
+        raise Error(f"permutation must hold each index 0 to {n - 1} exactly once")
 
 
 def _apply_one(transform, x, permutation, name="target"):
@@ -246,6 +247,7 @@ class Alignment(_Reducible):
         if self.permutation.ndim != 1:
             raise Error(f"permutation must be 1-D, got shape {self.permutation.shape}")
         _check_bound(self.permutation, self.permutation.size, "permutation")
+        _check_permutation(self.permutation)
 
     @classmethod
     def _from_core(cls, distance, rmsd, max_deviation, rotation, translation, inverted,
@@ -286,7 +288,6 @@ class Alignment(_Reducible):
         Rotation is transposed, inversion kept, `translation = -s R^T t` (wrapped along each cell
         vector when periodic) and the permutation inverted; the metrics are those of the original.
         """
-        _check_permutation(self.permutation)
         r, t = self.rotation, self.translation
         s = -1.0 if self.inverted else 1.0
         translation = -s * (r[0] * t[0] + r[1] * t[1] + r[2] * t[2])
@@ -425,6 +426,7 @@ class Alignments(_Reducible):
             if permutation.ndim == 0 or permutation.shape[:-1] != shape:
                 raise Error(f"permutation must have shape {shape} + (n,), got {permutation.shape}")
             _check_bound(permutation, permutation.shape[-1], "permutation")
+            _check_permutation(permutation)
             vals["permutation"] = permutation
         if self.source_rank is not None:
             vals["source_rank"] = _array(self.source_rank, "source_rank", np.int32, shape)

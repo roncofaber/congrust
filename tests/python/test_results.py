@@ -69,11 +69,15 @@ def test_periodic_rotation_must_be_a_cell_symmetry_for_inverse_to_round_trip(rng
     assert mod_cell_error(alignment.inverse().apply(reference), target, cell) > 1e-3
 
 
-def test_inverse_rejects_a_non_permutation(rng):
+def test_constructors_reject_a_repeated_permutation_index(rng):
     alignment, _, _ = make(rng)
-    bad = dataclasses.replace(alignment, permutation=[0, 0, 1, 2, 3, 4])
-    with pytest.raises(congrust.Error):
-        bad.inverse()
+    with pytest.raises(congrust.Error, match="permutation"):
+        dataclasses.replace(alignment, permutation=[0, 0, 1, 2, 3, 4])
+    batch, _ = make_batch(rng)
+    permutation = batch.permutation.copy()
+    permutation[1, 1] = permutation[1, 0]
+    with pytest.raises(congrust.Error, match="permutation"):
+        dataclasses.replace(batch, permutation=permutation)
 
 
 def test_alignment_is_frozen_and_read_only(rng):

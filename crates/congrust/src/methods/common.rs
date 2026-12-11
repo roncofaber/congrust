@@ -41,7 +41,7 @@ pub enum CommonMethod {
 ///
 /// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead. The searches from an extended basis (see `with_k_ref`) and from collinear lines count towards the limit too and stop there silently, keeping the result found without them.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance, under the start or along the way. When the `k_ref` atoms of a centre are collinear with it and its basis is widened past them, a separate pass maps their line onto the target; its result replaces the frames result only with more pairs, or as many at a distance lower by the margin of the extended basis, and is used when the frames give no candidate, in which case `strict` does not raise. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance, under the start or along the way. When the `k_ref` atoms of a centre are collinear with it and its basis is widened past them, a separate pass maps their line onto the target; its result replaces the frames result only with more pairs, or as many at a distance lower by the margin of the extended basis. When the frames give no candidate the line result is used and `strict` does not raise; without `strict` the translation-only fallback also runs and replaces it on the same terms. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -375,6 +375,21 @@ fn more_or_closer(found: &Found, held: &Found) -> bool {
         || (found.fit.pairs.len() == held.fit.pairs.len() && found.fit.distance < held.fit.distance)
 }
 
+/// `other` when it has more pairs than `best`, or as many at a distance lower by the margin of `improves`; otherwise `best`.
+fn keep_better(best: Option<Found>, other: Option<Found>) -> Option<Found> {
+    match (best, other) {
+        (Some(b), Some(e))
+            if e.fit.pairs.len() > b.fit.pairs.len()
+                || (e.fit.pairs.len() == b.fit.pairs.len()
+                    && improves(e.fit.distance, b.fit.distance)) =>
+        {
+            Some(e)
+        }
+        (None, e) => e,
+        (b, _) => b,
+    }
+}
+
 struct Run<'a> {
     cfg: &'a CommonSearch,
     reference: Vec<Point>,
@@ -689,6 +704,12 @@ impl<'a> Run<'a> {
             }
         };
         let mut best = self.refine_top(&top, source, ws)?;
+        if lines_tried && !fallback && !self.cfg.strict {
+            let mut starts: Vec<Candidate> = Vec::new();
+            complete = self.collect_fallback(&mut starts, ws)? && complete;
+            let other = self.refine_top(&starts, |_| Source::Fallback, ws)?;
+            best = keep_better(best, other);
+        }
         if complete {
             best = self.replace_if_better(best, Pass::Extended, ws)?;
             if !lines_tried {
@@ -726,17 +747,7 @@ impl<'a> Run<'a> {
         let mut top: Vec<Candidate> = Vec::new();
         self.collect(pass, &mut top, ws)?;
         let other = self.refine_top(&top, |rank| Source::Frame { rank: rank as u32 }, ws)?;
-        Ok(match (best, other) {
-            (Some(b), Some(e))
-                if e.fit.pairs.len() > b.fit.pairs.len()
-                    || (e.fit.pairs.len() == b.fit.pairs.len()
-                        && improves(e.fit.distance, b.fit.distance)) =>
-            {
-                Some(e)
-            }
-            (None, e) => e,
-            (b, _) => b,
-        })
+        Ok(keep_better(best, other))
     }
 
     /// Whether the work has passed `max_work`: `Ok(false)` to stop, an error with `strict`.
@@ -1217,7 +1228,7 @@ fn complement(sorted_or_not: &[u32], len: usize) -> Vec<u32> {
     (0..len as u32).filter(|&i| !taken[i as usize]).collect()
 }
 
-/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index. Both point sets are centred, so only atoms whose radii differ by at most `tolerance` can match; returns the number of pairs and the sum of their squared distances.
+/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index. By the triangle inequality, only atoms whose distances from the origin differ by at most `tolerance` can match; returns the number of pairs and the sum of their squared distances.
 fn count_within(
     reference: &[Point],
     ref_ids: &[u32],
@@ -2309,6 +2320,53 @@ mod tests {
         let labels = [0u8, 1, 1, 1, 1, 1, 2, 3, 3];
         let r = align(&CommonSearch::new(0.3).unwrap(), &a, &labels, &b, &labels).unwrap();
         assert_eq!(r.pairs_a, vec![0, 1, 2, 3, 4]);
+    }
+
+    /// Every centre's nearest atoms are decoys placed elsewhere in `b`, so only the line from atom 0 to atom 2 gives a frame candidate; the translation-only fallback keeps the shifted cluster of atoms 0, 4, 5 and 6, which the line start misses.
+    #[test]
+    fn frames_keep_the_fallback_when_it_beats_the_only_line() {
+        let a = [
+            [0.0, 0.0, 0.0],
+            [0.6, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.5, 2.5, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 3.0, 0.0],
+            [10.0, 0.0, 3.0],
+            [10.4, 0.3, 0.2],
+            [9.7, 0.2, -0.4],
+            [10.3, 3.4, 0.1],
+            [9.6, 2.8, 0.4],
+            [10.4, 0.1, 3.3],
+            [9.7, -0.3, 2.7],
+        ];
+        let b = [
+            [50.0, 0.0, 0.0],
+            [0.0, 0.0, 120.0],
+            [50.0, 2.0, 0.0],
+            [0.0, 0.0, 160.0],
+            [60.0, 0.0, 0.0],
+            [60.0, 3.0, 0.0],
+            [60.0, 0.0, 3.0],
+            [0.0, 0.0, 240.0],
+            [0.0, 0.0, 260.0],
+            [0.0, 0.0, 280.0],
+            [0.0, 0.0, 300.0],
+            [0.0, 0.0, 320.0],
+            [0.0, 0.0, 340.0],
+            [0.0, 0.0, -300.0],
+        ];
+        let la: Vec<u8> = (0..13).collect();
+        let lb: Vec<u8> = (0..14).collect();
+        let lax = CommonSearch::new(0.1).unwrap().with_k_ref(2).unwrap();
+        let r = align(&lax, &a, &la, &b, &lb).unwrap();
+        assert_eq!(
+            (r.pairs_a.clone(), r.source),
+            (vec![0, 4, 5, 6], Source::Fallback)
+        );
+        let strict = lax.with_strict(true);
+        let line = align(&strict, &a, &la, &b, &lb);
+        assert!(line.is_none_or(|m| matches!(m.source, Source::Frame { .. })));
     }
 
     #[test]

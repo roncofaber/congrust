@@ -452,7 +452,7 @@ impl MotifSearch {
         })
     }
 
-    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required; a `max_rmsd` of infinity keeps every match. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
     pub fn find_all_with(
         &self,
         motif: &Structure,
@@ -501,9 +501,9 @@ impl MotifSearch {
                 "max_overlap must lie in [0, 1], got {max_overlap}"
             )));
         }
-        if max_rmsd.is_some_and(|r| !r.is_finite() || r < 0.0) {
+        if max_rmsd.is_some_and(|r| r.is_nan() || r < 0.0) {
             return Err(Error::InvalidParameter(
-                "max_rmsd must be a non-negative finite number".into(),
+                "max_rmsd must be a non-negative number".into(),
             ));
         }
         self.with_run(a, a_labels, b, b_labels, cell, |runs, swapped| {

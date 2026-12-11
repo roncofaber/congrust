@@ -177,8 +177,7 @@ def test_find_all_three_copies(rng):
     matched = np.sort(np.concatenate([f.permutation for f in found]))
     np.testing.assert_array_equal(matched, np.arange(15))
     assert len(search.find_all(motif, structure, top_k=2)) == 2
-    with pytest.raises(congrust.Error, match="finite"):
-        search.find_all(motif, structure, max_rmsd=float("inf"))
+    assert len(search.find_all(motif, structure, max_rmsd=float("inf"))) == 3
     with pytest.raises(ValueError):
         search.find_all(motif, structure)
     with pytest.raises(ValueError):
