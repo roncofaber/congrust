@@ -5,7 +5,7 @@ congrust aligns atomic structures: it finds the rotation, optional inversion and
 ## Install
 
 ```
-pip install congrust          # Python 3.10+; "congrust[ase]" for ASE integration
+pip install congrust          # Python 3.11+; "congrust[ase]" for ASE integration
 cargo add congrust            # Rust 1.88+
 ```
 

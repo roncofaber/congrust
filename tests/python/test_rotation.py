@@ -117,7 +117,7 @@ def test_rotate_l_resolved_matches_block_diagonal(rng):
             np.testing.assert_allclose(out[..., start:start + w], expect, atol=1e-12)
             start += w
     moved = rot.rotate_l_resolved(np.moveaxis(data, -1, 0), ls, R, axis=0)
-    np.testing.assert_allclose(np.asarray(np.moveaxis(moved, 0, -1)), np.asarray(rot.rotate_l_resolved(data, ls, R)))
+    np.testing.assert_allclose(np.moveaxis(moved, 0, -1), rot.rotate_l_resolved(data, ls, R))
 
 
 @pytest.mark.parametrize("mirror", [False, True])

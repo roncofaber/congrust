@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Rust: `Seed`, `PeriodicMethod`, `RealOrder` and `BatchOptions` are `#[non_exhaustive]`; build `BatchOptions` with `BatchOptions::default().with_threads(..).with_distances_only(..)`.
 - Rust: `rotation::wigner_d_complex` returns a `Result` and fails above degree 64 or for a matrix that is not a proper rotation, as do `wigner_d_real`, `wigner_d_real_block` and `rotate_l_resolved` for the matrix.
-- The NumPy floor is 1.26 (was 1.21), the oldest version CI tests.
+- Python 3.11 and NumPy 2.0 are the new floors (were 3.10 and NumPy 1.21); the wheels are abi3 for 3.11+.
 - Python `congrust.Aligner` is a union of the method classes, which is what `align`, `align_many` and `pairwise` accept for `method`, instead of a Protocol; the error for another object lists the classes.
 
 ### Added

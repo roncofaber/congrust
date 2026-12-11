@@ -2,7 +2,7 @@
 
 ## Setup
 
-Requires Rust 1.88 or newer and Python 3.10 or newer.
+Requires Rust 1.88 or newer and Python 3.11 or newer.
 
 ```
 python -m venv .venv
