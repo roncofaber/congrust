@@ -108,7 +108,6 @@ pub(crate) enum Method {
     FrameAlign,
     BranchBoundAlign,
     PeriodicAlign,
-    HarmonicAlign,
 }
 
 impl Method {
@@ -120,7 +119,6 @@ impl Method {
             Method::FrameAlign => "FrameAlign",
             Method::BranchBoundAlign => "BranchBoundAlign",
             Method::PeriodicAlign => "PeriodicAlign",
-            Method::HarmonicAlign => "HarmonicAlign",
         }
     }
 }

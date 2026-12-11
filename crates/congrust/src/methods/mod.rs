@@ -2,8 +2,6 @@ mod best_of;
 mod branch_bound;
 mod common;
 mod frame;
-#[allow(dead_code)]
-mod harmonic;
 mod iterative;
 mod motif;
 mod periodic;
