@@ -72,7 +72,7 @@ pub fn best_of_starts(
     .with_source(source))
 }
 
-/// Inputs must be centred, finite, and match `groups`; `translation` of the result is left at zero.
+/// Inputs must be centered, finite, and match `groups`; `translation` of the result is left at zero.
 pub fn iterate(
     reference: &[Point],
     target: &[Point],
@@ -125,10 +125,10 @@ pub(crate) fn refit_weighted(
             .zip(perm.iter().map(|&j| target[j as usize])),
     );
     let shift = |p: &Point, c: &Point| -> Point { std::array::from_fn(|k| p[k] - c[k]) };
-    let reference_centred: Vec<Point> = reference.iter().map(|p| shift(p, &centroid_r)).collect();
-    let target_centred: Vec<Point> = target.iter().map(|p| shift(p, &centroid_t)).collect();
+    let reference_centered: Vec<Point> = reference.iter().map(|p| shift(p, &centroid_r)).collect();
+    let target_centered: Vec<Point> = target.iter().map(|p| shift(p, &centroid_t)).collect();
     let roots: Vec<f64> = weights.iter().map(|w| w.sqrt()).collect();
-    let scaled_reference: Vec<Point> = reference_centred
+    let scaled_reference: Vec<Point> = reference_centered
         .iter()
         .zip(&roots)
         .map(|(p, &w)| p.map(|x| w * x))
@@ -144,16 +144,16 @@ pub(crate) fn refit_weighted(
         matched.extend(
             perm.iter()
                 .zip(&roots)
-                .map(|(&j, &w)| target_centred[j as usize].map(|x| w * x)),
+                .map(|(&j, &w)| target_centered[j as usize].map(|x| w * x)),
         );
         let (rotation, _) = fit_centered(&scaled_reference, &matched, inverted);
         iteration += 1;
         if iteration >= WEIGHTED_MAX_ITER {
             break rotation;
         }
-        rotate_into(&mut rotated, &rotation, s, &target_centred);
+        rotate_into(&mut rotated, &rotation, s, &target_centered);
         assign_into(
-            &reference_centred,
+            &reference_centered,
             &rotated,
             groups,
             &mut assignment,

@@ -52,10 +52,10 @@ def test_labels_and_atom_counts(rng):
     reference = random_cluster(rng, N)
     labels = ["a"] * 6 + ["b"] * (N - 6)
     method = make()
-    labelled = congrust.Structure(reference, labels)
-    assert method.align(labelled, labelled).distance < 1e-8
+    labeled = congrust.Structure(reference, labels)
+    assert method.align(labeled, labeled).distance < 1e-8
     with pytest.raises(congrust.Error):
-        method.align(labelled, congrust.Structure(reference[:8], labels[:8]))
+        method.align(labeled, congrust.Structure(reference[:8], labels[:8]))
     assert method.align(reference[:8], reference[:8]).distance < 1e-8
     assert method.align(reference, reference).distance < 1e-8
 

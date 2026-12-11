@@ -239,16 +239,16 @@ def test_boolean_options_reject_non_bool(value):
 
 def test_kabsch_rejects_labels_that_disagree(rng):
     points = random_cluster(rng, 4)
-    labelled = congrust.Structure(points, ["A", "B", "A", "B"])
+    labeled = congrust.Structure(points, ["A", "B", "A", "B"])
     swapped = congrust.Structure(points, ["B", "A", "A", "B"])
     with pytest.raises(congrust.Error, match="labels"):
-        congrust.kabsch(labelled, swapped)
+        congrust.kabsch(labeled, swapped)
     with pytest.raises(congrust.Error, match="labels"):
-        congrust.kabsch(labelled, congrust.Structure(points, [0, 1, 0, 1]))
+        congrust.kabsch(labeled, congrust.Structure(points, [0, 1, 0, 1]))
     with pytest.raises(congrust.Error, match="shape"):
-        congrust.kabsch(labelled, congrust.Structure(points[:3], ["A", "B", "A"]))
-    assert congrust.kabsch(labelled, congrust.Structure(points, ["A", "B", "A", "B"])).distance < 1e-9
-    assert congrust.kabsch(labelled, points).distance < 1e-9
+        congrust.kabsch(labeled, congrust.Structure(points[:3], ["A", "B", "A"]))
+    assert congrust.kabsch(labeled, congrust.Structure(points, ["A", "B", "A", "B"])).distance < 1e-9
+    assert congrust.kabsch(labeled, points).distance < 1e-9
 
 
 def test_aligners_have_a_repr():
@@ -257,8 +257,8 @@ def test_aligners_have_a_repr():
         "PeriodicAlign(method='fourier', scale=None, symmetries=True, invert=True"
     )
     assert repr(congrust.MotifSearch(k_ref=3)) == (
-        "MotifSearch(invert=False, k_ref=3, cutoff_factor=1.5, n_frames=8, n_per_centre=8, "
-        "max_iter=50, strict=False, centres=None)"
+        "MotifSearch(invert=False, k_ref=3, cutoff_factor=1.5, n_frames=8, n_per_center=8, "
+        "max_iter=50, strict=False, centers=None)"
     )
     assert repr(congrust.CommonSearch(0.5)).startswith(
         "CommonSearch(tolerance=0.5, method='frames', invert=False"

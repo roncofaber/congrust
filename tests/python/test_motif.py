@@ -24,9 +24,9 @@ def S(positions, labels=None, cell=None):
     return congrust.Structure(positions, labels, cell=cell)
 
 
-def plant(rng, centre, extras=(), extra_symbols=()):
+def plant(rng, center, extras=(), extra_symbols=()):
     rot = random_rotation(rng)
-    placed = MOTIF @ rot.T + np.asarray(centre)
+    placed = MOTIF @ rot.T + np.asarray(center)
     points = [placed]
     symbols = list(SYMBOLS)
     if len(extras):
@@ -35,18 +35,18 @@ def plant(rng, centre, extras=(), extra_symbols=()):
     return np.concatenate(points), symbols
 
 
-def far_extras(rng, n, centre, low=6.0, high=9.0):
+def far_extras(rng, n, center, low=6.0, high=9.0):
     out = []
     for _ in range(n):
         v = rng.normal(size=3)
-        out.append(centre + v / np.linalg.norm(v) * rng.uniform(low, high))
+        out.append(center + v / np.linalg.norm(v) * rng.uniform(low, high))
     return np.array(out)
 
 
 def test_cluster_recovery(rng):
-    centre = np.array([3.0, -2.0, 1.0])
-    extras = far_extras(rng, 6, centre)
-    target, symbols = plant(rng, centre, extras, ["A", "B", "C", "A", "B", "C"])
+    center = np.array([3.0, -2.0, 1.0])
+    extras = far_extras(rng, 6, center)
+    target, symbols = plant(rng, center, extras, ["A", "B", "C", "A", "B", "C"])
     result = congrust.MotifSearch().align(S(MOTIF, SYMBOLS), S(target, symbols))
     assert result.rmsd < 1e-8
     assert not result.swapped
@@ -60,8 +60,8 @@ def test_cluster_recovery(rng):
 
 
 def test_missing_atom_inserted_anywhere(rng):
-    centre = np.zeros(3)
-    placed, _ = plant(rng, centre)
+    center = np.zeros(3)
+    placed, _ = plant(rng, center)
     extra = placed[0] + np.array([0.2, 3.4, -0.5])
     for index in range(6):
         points = np.insert(placed, index, extra, axis=0)
@@ -74,8 +74,8 @@ def test_missing_atom_inserted_anywhere(rng):
 
 
 def test_matched_positions_rejects_bad_cell(rng):
-    centre = np.array([0.3, 12.3, 0.2])
-    placed, symbols = plant(rng, centre)
+    center = np.array([0.3, 12.3, 0.2])
+    placed, symbols = plant(rng, center)
     points = placed % np.diag(CELL)
     result = congrust.MotifSearch().align(S(MOTIF, SYMBOLS), S(points, symbols, CELL))
     assert result.images is not None
@@ -86,8 +86,8 @@ def test_matched_positions_rejects_bad_cell(rng):
 
 
 def test_periodic_straddling_boundary_and_swap(rng):
-    centre = np.array([0.3, 12.3, 0.2])
-    placed, symbols = plant(rng, centre)
+    center = np.array([0.3, 12.3, 0.2])
+    placed, symbols = plant(rng, center)
     extras = np.array([[6.0, 6.0, 6.5], [5.0, 3.0, 9.0], [9.0, 8.0, 3.0]])
     points = np.concatenate([placed, extras]) % np.diag(CELL)
     symbols = symbols + ["A", "B", "C"]
@@ -130,9 +130,9 @@ def test_triclinic_motif_across_boundary(rng):
 
 
 def test_swapped_matches_distance(rng):
-    centre = np.array([1.0, 1.0, 1.0])
+    center = np.array([1.0, 1.0, 1.0])
     target, symbols = plant(
-        rng, centre, far_extras(rng, 4, centre), ["A", "B", "C", "A"]
+        rng, center, far_extras(rng, 4, center), ["A", "B", "C", "A"]
     )
     search = congrust.MotifSearch()
     direct = search.align(S(MOTIF, SYMBOLS), S(target, symbols))
@@ -157,8 +157,8 @@ def test_label_errors(rng):
         search.align(S(MOTIF, [["A"]] * 5), S(target, symbols))
     numeric = search.align(S(MOTIF, [1, 2, 2, 3, 1]), S(target, [1, 2, 2, 3, 1]))
     assert numeric.rmsd < 1e-8
-    unlabelled = search.align(S(MOTIF), S(target))
-    assert unlabelled.rmsd < 1e-8
+    unlabeled = search.align(S(MOTIF), S(target))
+    assert unlabeled.rmsd < 1e-8
 
 
 def test_find_all_three_copies(rng):
@@ -188,14 +188,14 @@ def test_find_all_source_ranks_have_no_gaps(rng):
     placed, symbols = plant(rng, np.zeros(3))
     points = np.concatenate([placed, rng.uniform(-3, 3, (25, 3))])
     labels = symbols + list(rng.choice(sorted(set(SYMBOLS)), 25))
-    found = congrust.MotifSearch(centres=[0]).find_all(
+    found = congrust.MotifSearch(centers=[0]).find_all(
         S(MOTIF, SYMBOLS), S(points, labels), top_k=30
     )
-    by_centre: dict[int, list[int]] = {}
+    by_center: dict[int, list[int]] = {}
     for f in found:
-        by_centre.setdefault(int(f.permutation[0]), []).append(f.source_rank)
-    assert len(by_centre) > 1
-    for ranks in by_centre.values():
+        by_center.setdefault(int(f.permutation[0]), []).append(f.source_rank)
+    assert len(by_center) > 1
+    for ranks in by_center.values():
         assert sorted(set(ranks)) == list(range(len(set(ranks))))
 
 
@@ -204,10 +204,10 @@ def test_align_many_ragged_and_thread_independent(rng):
     labels: list[Any] = []
     cells: list[Any] = []
     for n_extra in (0, 3, 6, 1):
-        centre = np.array([1.0, 2.0, 3.0])
-        extras = far_extras(rng, n_extra, centre)
+        center = np.array([1.0, 2.0, 3.0])
+        extras = far_extras(rng, n_extra, center)
         s = ["A", "B", "C"] * 2
-        points, symbols = plant(rng, centre, extras, s[:n_extra])
+        points, symbols = plant(rng, center, extras, s[:n_extra])
         structures.append(points)
         labels.append(symbols)
         cells.append(None)
@@ -235,27 +235,27 @@ def test_align_many_ragged_and_thread_independent(rng):
 
 
 def test_settings_and_pickle(rng):
-    search = congrust.MotifSearch(invert=False, k_ref=3, n_per_centre=2, strict=True)
-    assert congrust.MotifSearch().n_per_centre == 8
-    assert (search.invert, search.k_ref, search.n_per_centre, search.strict) == (
+    search = congrust.MotifSearch(invert=False, k_ref=3, n_per_center=2, strict=True)
+    assert congrust.MotifSearch().n_per_center == 8
+    assert (search.invert, search.k_ref, search.n_per_center, search.strict) == (
         False, 3, 2, True,
     )
     with pytest.raises(AttributeError):
         search.k_ref = 5  # type: ignore[misc]
-    for bad in ({"k_ref": 1}, {"n_per_centre": 0}, {"cutoff_factor": 0.5}):
+    for bad in ({"k_ref": 1}, {"n_per_center": 0}, {"cutoff_factor": 0.5}):
         with pytest.raises(ValueError):
             congrust.MotifSearch(**bad)
-    for centres, cause in (([], "at least one"), ([1, 1], "more than once"), (["a"], "integer")):
+    for centers, cause in (([], "at least one"), ([1, 1], "more than once"), (["a"], "integer")):
         with pytest.raises(congrust.Error, match=cause):
-            congrust.MotifSearch(centres=centres)  # type: ignore[arg-type]
+            congrust.MotifSearch(centers=centers)  # type: ignore[arg-type]
     with pytest.raises(congrust.Error, match="out of range"):
-        congrust.MotifSearch(centres=[0, 5]).align(S(MOTIF), S(rng.normal(size=(8, 3))))
+        congrust.MotifSearch(centers=[0, 5]).align(S(MOTIF), S(rng.normal(size=(8, 3))))
     clone = pickle.loads(pickle.dumps(search))
-    assert (clone.invert, clone.k_ref, clone.n_per_centre, clone.strict) == (
+    assert (clone.invert, clone.k_ref, clone.n_per_center, clone.strict) == (
         False, 3, 2, True,
     )
-    centred = congrust.MotifSearch(centres=[2, 0])
-    assert pickle.loads(pickle.dumps(centred)).centres == (2, 0)
+    centered = congrust.MotifSearch(centers=[2, 0])
+    assert pickle.loads(pickle.dumps(centered)).centers == (2, 0)
 
     target, symbols = plant(rng, np.zeros(3), far_extras(rng, 2, np.zeros(3)), ["A", "B"])
     result = congrust.MotifSearch().align(S(MOTIF, SYMBOLS), S(target, symbols))
@@ -348,7 +348,7 @@ def test_default_radius_scores_a_displaced_outer_atom(rng):
         np.testing.assert_array_equal(order[result.permutation], np.arange(6))
 
 
-def test_second_centre_finds_a_displaced_central_atom():
+def test_second_center_finds_a_displaced_central_atom():
     rng = np.random.default_rng(0)
     chosen: list[Any] = []
     while len(chosen) < 40:
@@ -368,13 +368,13 @@ def test_second_centre_finds_a_displaced_central_atom():
     c0, c1 = np.argsort(np.linalg.norm(motif - motif.mean(0), axis=1), kind="stable")[:2]
     m, h = S(motif, labels[planted]), S(distorted, labels)
 
-    def run(centres=None):
-        return congrust.MotifSearch(invert=True, centres=centres).align(m, h)
+    def run(centers=None):
+        return congrust.MotifSearch(invert=True, centers=centers).align(m, h)
 
     default, first, second, both = run(), run([c0]), run([c1]), run([c0, c1])
     assert set(default.permutation) != set(planted)
     assert set(both.permutation) == set(planted)
     assert (first.distance, list(first.permutation)) == (default.distance, list(default.permutation))
     assert both.distance == min(default.distance, second.distance)
-    found = congrust.MotifSearch(invert=True, centres=[c0, c1]).find_all(m, h, top_k=1)
+    found = congrust.MotifSearch(invert=True, centers=[c0, c1]).find_all(m, h, top_k=1)
     assert set(found[0].permutation) == set(planted)

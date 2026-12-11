@@ -24,19 +24,19 @@ def S(positions, labels=None, cell=None):
     return congrust.Structure(positions, labels, cell=cell)
 
 
-def far(rng, n, centre, low=6.0, high=9.0):
+def far(rng, n, center, low=6.0, high=9.0):
     out = []
     for _ in range(n):
         v = rng.normal(size=3)
-        out.append(centre + v / np.linalg.norm(v) * rng.uniform(low, high))
+        out.append(center + v / np.linalg.norm(v) * rng.uniform(low, high))
     return np.array(out).reshape(-1, 3)
 
 
 def pair(rng, n_extra_a=3, n_extra_b=4, inverted=False):
     """A holds the common part first; B holds it permuted after its extras."""
     sign = -1.0 if inverted else 1.0
-    centre = np.array([1.0, -2.0, 3.0])
-    a = np.concatenate([COMMON + centre, far(rng, n_extra_a, centre)])
+    center = np.array([1.0, -2.0, 3.0])
+    a = np.concatenate([COMMON + center, far(rng, n_extra_a, center)])
     a_symbols = SYMBOLS + ["A", "B", "C", "A"][:n_extra_a]
     perm = rng.permutation(5)
     moved = sign * COMMON[perm] @ random_rotation(rng).T + np.array([4.0, 5.0, -6.0])
@@ -84,9 +84,9 @@ def test_planted_common_part(rng, method, inverted):
 
 
 def test_coordination_change(rng):
-    centre = np.array([0.5, 0.5, 0.5])
+    center = np.array([0.5, 0.5, 0.5])
     extra = np.array([2.5, -2.0, 1.0])
-    a = np.concatenate([COMMON + centre, [extra + centre]])
+    a = np.concatenate([COMMON + center, [extra + center]])
     sa = SYMBOLS + ["C"]
     rot = random_rotation(rng)
     shift = np.array([3.0, -1.0, 2.0])
@@ -110,9 +110,9 @@ def test_none_below_min_matched_or_without_shared_labels(rng):
 
 
 def test_periodic_common_part_across_boundary(rng):
-    centre = np.array([0.2, 0.1, 12.8])
+    center = np.array([0.2, 0.1, 12.8])
     a = COMMON.copy()
-    b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    b = (COMMON @ random_rotation(rng).T + center) % np.diag(CELL)
     result = present(congrust.CommonSearch(TOL).align(S(a, SYMBOLS, CELL), S(b, SYMBOLS, CELL)))
     assert result.n_matched == 5 and result.rmsd < 1e-8
     assert present(result.images).shape == (5, 3) and np.abs(result.images).max() > 0
@@ -137,9 +137,9 @@ def test_triclinic_common_part_across_boundary(rng):
 
 
 def test_periodic_larger_first_names_a_and_applies_to_the_cluster(rng):
-    centre = np.array([0.2, 0.1, 12.8])
+    center = np.array([0.2, 0.1, 12.8])
     cluster = COMMON.copy()
-    wrapped = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    wrapped = (COMMON @ random_rotation(rng).T + center) % np.diag(CELL)
     big = np.vstack([wrapped, [[6.0, 6.0, 6.0], [3.0, 9.0, 5.0]]])
     big_symbols = [*SYMBOLS, "X", "X"]
     result = present(congrust.CommonSearch(TOL).align(S(big, big_symbols, CELL), S(cluster, SYMBOLS, CELL)))
@@ -292,8 +292,8 @@ def test_matched_positions_agree_with_the_pairs(rng):
 
 
 def test_matched_positions_unwrap_the_periodic_side(rng):
-    centre = np.array([0.2, 0.1, 12.8])
-    b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    center = np.array([0.2, 0.1, 12.8])
+    b = (COMMON @ random_rotation(rng).T + center) % np.diag(CELL)
     result = present(congrust.CommonSearch(TOL).align(S(COMMON, SYMBOLS), S(b, SYMBOLS, CELL)))
     assert result.periodic == "b" and present(result.images).any()
     matched_a, matched_b = result.matched_positions(S(COMMON, SYMBOLS), S(b, SYMBOLS, CELL))
@@ -310,8 +310,8 @@ def test_matched_positions_unwrap_the_periodic_side(rng):
 def test_atoms_inputs_match_structures(rng):
     ase = pytest.importorskip("ase")
     elements = ["H", "O", "O", "N", "H"]
-    centre = np.array([0.2, 0.1, 12.8])
-    b = (COMMON @ random_rotation(rng).T + centre) % np.diag(CELL)
+    center = np.array([0.2, 0.1, 12.8])
+    b = (COMMON @ random_rotation(rng).T + center) % np.diag(CELL)
     search = congrust.CommonSearch(TOL)
     expected = present(search.align(S(COMMON, elements), S(b, elements, CELL)))
     cluster = ase.Atoms(elements, positions=COMMON)

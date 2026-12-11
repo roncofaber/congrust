@@ -8,7 +8,7 @@ use crate::blocks::cell::Cell;
 use crate::blocks::clique::{search_cliques, Graph, Prune, SearchOutcome};
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::{basis_len, frame, improves};
-use crate::blocks::geometry::{centroid, check_labelled, norm, sub};
+use crate::blocks::geometry::{centroid, check_labeled, norm, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::refine::{rotate_into, Start};
@@ -31,7 +31,7 @@ const VISIT_COST: usize = 1000;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommonMethod {
-    /// Local frames around same-label centre pairs, refined by truncated least squares.
+    /// Local frames around same-label center pairs, refined by truncated least squares.
     Frames,
     /// Exact search over the consistency graph.
     Exact,
@@ -41,7 +41,7 @@ pub enum CommonMethod {
 ///
 /// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead. The searches from an extended basis (see `with_k_ref`) and from collinear lines count towards the limit too and stop there silently, keeping the result found without them.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance, under the start or along the way. When the `k_ref` atoms of a centre are collinear with it and its basis is widened past them, a separate pass maps their line onto the target; its result replaces the frames result only with more pairs, or as many at a distance lower by the margin of the extended basis. When the frames give no candidate the line result is used and `strict` does not raise; without `strict` the translation-only fallback also runs and replaces it on the same terms. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
+/// The frames method tries every same-label center pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance, under the start or along the way. When the `k_ref` atoms of a center are collinear with it and its basis is widened past them, a separate pass maps their line onto the target; its result replaces the frames result only with more pairs, or as many at a distance lower by the margin of the extended basis. When the frames give no candidate the line result is used and `strict` does not raise; without `strict` the translation-only fallback also runs and replaces it on the same terms. The cost is about `n_a * n_b` center pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -101,7 +101,7 @@ impl CommonSearch {
         self
     }
 
-    /// Number of atoms nearest a centre whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
+    /// Number of atoms nearest a center whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the center, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -238,7 +238,7 @@ struct Counting {
 struct Candidate {
     count: usize,
     sum: f64,
-    centre: (u32, u32),
+    center: (u32, u32),
     rotation: Rotation,
     inverted: bool,
 }
@@ -267,12 +267,12 @@ struct Found {
     env: Environment,
 }
 
-/// The reference atoms around one centre: positions relative to it and the basis for frames.
-struct RefCentre {
+/// The reference atoms around one center: positions relative to it and the basis for frames.
+struct RefCenter {
     relative: Vec<Point>,
     basis: Vec<u32>,
     axis: Option<(Point, u32)>,
-    /// The farthest of the `k_ref` atoms when they are collinear with the centre and the basis was widened past them: the line they form can be the common part, which the widened frames miss.
+    /// The farthest of the `k_ref` atoms when they are collinear with the center and the basis was widened past them: the line they form can be the common part, which the widened frames miss.
     line: Option<(Point, u32)>,
     r_nbr: f64,
     r_all: f64,
@@ -280,9 +280,9 @@ struct RefCentre {
     extension: Option<Vec<u32>>,
 }
 
-impl RefCentre {
-    fn new(points: &[Point], centre: usize, k_ref: usize) -> RefCentre {
-        let c = points[centre];
+impl RefCenter {
+    fn new(points: &[Point], center: usize, k_ref: usize) -> RefCenter {
+        let c = points[center];
         let relative: Vec<Point> = points.iter().map(|&p| sub(p, c)).collect();
         let mut order: Vec<u32> = (0..points.len() as u32)
             .filter(|&i| norm(relative[i as usize]) > MIN_RADIUS)
@@ -329,7 +329,7 @@ impl RefCentre {
             .map(|&i| norm(relative[i as usize]))
             .fold(0.0, f64::max);
         let r_all = relative.iter().map(|&p| norm(p)).fold(0.0, f64::max);
-        RefCentre {
+        RefCenter {
             relative,
             basis,
             axis,
@@ -340,14 +340,14 @@ impl RefCentre {
         }
     }
 
-    /// The same centre with the extended basis, if there is one.
-    fn extended(self) -> Option<RefCentre> {
+    /// The same center with the extended basis, if there is one.
+    fn extended(self) -> Option<RefCenter> {
         let basis = self.extension?;
         let r_nbr = basis
             .iter()
             .map(|&i| norm(self.relative[i as usize]))
             .fold(0.0, f64::max);
-        Some(RefCentre {
+        Some(RefCenter {
             basis,
             axis: None,
             line: None,
@@ -367,7 +367,7 @@ enum Pass {
     OneVector,
     /// Frames from the extended basis.
     Extended,
-    /// The axis of the collinear `k_ref` atoms of a centre whose basis was widened past them.
+    /// The axis of the collinear `k_ref` atoms of a center whose basis was widened past them.
     Line,
 }
 
@@ -412,7 +412,7 @@ impl CommonSearch {
     /// With the exact method, a result that does not reach `upper_bound` may come from the frames search that runs when the bound is not met: its `source` is then `Source::Frame`, `exact_completed` is true and `upper_bound` is set. The frames search also runs when no clique reached the best count without the deviation-weighted refits, so a certified result can come from it too; that run counts towards `max_work`, which can then leave `search_complete` false, or raise `Error::Incomplete` with `strict`.
     pub fn align(&self, a: &Structure, b: &Structure) -> Result<Option<CommonMatch>> {
         let (la, lb, cell) = self.inputs(a, b)?;
-        self.align_labelled(
+        self.align_labeled(
             a.positions(),
             &la,
             b.positions(),
@@ -432,7 +432,7 @@ impl CommonSearch {
         Ok((la, lb, search_cell(a, b)?))
     }
 
-    pub(crate) fn align_labelled<L: Eq + Hash + Clone + Debug>(
+    pub(crate) fn align_labeled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -447,7 +447,7 @@ impl CommonSearch {
             ));
         }
         for (points, labels) in [(a, a_labels), (b, b_labels)] {
-            check_labelled(points, labels.len())?;
+            check_labeled(points, labels.len())?;
         }
         let swapped = b.len() < a.len();
         let (first, first_complete) = self.solve(a, a_labels, b, b_labels, cell, swapped, ws)?;
@@ -586,14 +586,14 @@ impl CommonSearch {
             ));
         }
         reject_weights("CommonSearch", &[a])?;
-        check_labelled(a.positions(), a.len())?;
+        check_labeled(a.positions(), a.len())?;
         map_structures(
             structures,
             opts.threads,
             CommonSearchWorkspace::default,
             |ws, structure| {
                 let (la, lb, cell) = self.inputs(a, structure)?;
-                self.align_labelled(a.positions(), &la, structure.positions(), &lb, cell, ws)
+                self.align_labeled(a.positions(), &la, structure.positions(), &lb, cell, ws)
             },
         )
     }
@@ -661,7 +661,7 @@ impl<'a> Run<'a> {
             .is_none_or(|cell| r_all + 2.0 * self.cfg.tolerance <= cell.max_radius())
     }
 
-    /// Centres whose environment does not fit the cell are skipped; with a cell too small for every centre, the error names the supercell the smallest one needs.
+    /// Centers whose environment does not fit the cell are skipped; with a cell too small for every center, the error names the supercell the smallest one needs.
     fn check_cell(&self, ws: &mut CommonSearchWorkspace) -> Result<()> {
         if self.cell.is_none() {
             return Ok(());
@@ -698,7 +698,7 @@ impl<'a> Run<'a> {
         if fallback {
             if self.cfg.strict {
                 return Err(Error::Degenerate(
-                    "no frame candidates: no centre pair has an atom pair of consistent distances"
+                    "no frame candidates: no center pair has an atom pair of consistent distances"
                         .into(),
                 ));
             }
@@ -846,14 +846,14 @@ impl<'a> Run<'a> {
                     .map(|&u| self.target[nodes[u].1 as usize])
                     .collect();
                 let (a_centroid, b_centroid) = (centroid(&a_pts), centroid(&b_pts));
-                let a_centred: Vec<Point> = a_pts.iter().map(|&p| sub(p, a_centroid)).collect();
-                let b_centred: Vec<Point> = b_pts.iter().map(|&p| sub(p, b_centroid)).collect();
+                let a_centered: Vec<Point> = a_pts.iter().map(|&p| sub(p, a_centroid)).collect();
+                let b_centered: Vec<Point> = b_pts.iter().map(|&p| sub(p, b_centroid)).collect();
                 a_rel.clear();
                 a_rel.extend(self.reference.iter().map(|&p| sub(p, a_centroid)));
                 let rank = visited;
                 visited = visited.saturating_add(1);
                 for &inverted in orientations {
-                    let (start, _) = fit_centered(&a_centred, &b_centred, inverted);
+                    let (start, _) = fit_centered(&a_centered, &b_centered, inverted);
                     let fit = iterate(
                         &a_rel,
                         &self.target,
@@ -906,7 +906,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`); `Ok(false)` when stopped at `max_work`.
+    /// Frame candidates of every same-label center pair, merged into `top` (best `n_frames`); `Ok(false)` when stopped at `max_work`.
     fn collect(
         &self,
         pass: Pass,
@@ -918,23 +918,23 @@ impl<'a> Run<'a> {
             slack: 2.0 * self.cfg.tolerance,
         };
         for i in 0..self.reference.len() {
-            let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
-            let centre = match pass {
-                Pass::Extended => match centre.extended() {
+            let center = RefCenter::new(&self.reference, i, self.cfg.k_ref);
+            let center = match pass {
+                Pass::Extended => match center.extended() {
                     Some(c) => c,
                     None => continue,
                 },
-                Pass::Line if centre.line.is_none() => continue,
-                _ => centre,
+                Pass::Line if center.line.is_none() => continue,
+                _ => center,
             };
-            if !self.fits(centre.r_all) || (centre.basis.is_empty() && centre.axis.is_none()) {
+            if !self.fits(center.r_all) || (center.basis.is_empty() && center.axis.is_none()) {
                 continue;
             }
             for j in 0..self.target.len() {
                 if self.target_ids[j] != self.ref_ids[i] {
                     continue;
                 }
-                self.prepare_environment(j, &centre, ws)?;
+                self.prepare_environment(j, &center, ws)?;
                 let CommonSearchWorkspace {
                     relative,
                     env_ids,
@@ -946,12 +946,12 @@ impl<'a> Run<'a> {
                 } = ws;
                 if pass == Pass::OneVector {
                     rotations.clear();
-                    for &u in &centre.basis {
+                    for &u in &center.basis {
                         let reference = RefBasis {
-                            relative: &centre.relative,
+                            relative: &center.relative,
                             ids: &self.ref_ids,
                             basis: &[],
-                            axis: Some((centre.relative[u as usize], u)),
+                            axis: Some((center.relative[u as usize], u)),
                         };
                         candidate_rotations(
                             &reference,
@@ -967,15 +967,15 @@ impl<'a> Run<'a> {
                     }
                 } else {
                     let reference = RefBasis {
-                        relative: &centre.relative,
+                        relative: &center.relative,
                         ids: &self.ref_ids,
-                        basis: &centre.basis,
-                        axis: centre.axis,
+                        basis: &center.basis,
+                        axis: center.axis,
                     };
                     let reference = if pass == Pass::Line {
                         RefBasis {
                             basis: &[],
-                            axis: centre.line,
+                            axis: center.line,
                             ..reference
                         }
                     } else {
@@ -994,7 +994,7 @@ impl<'a> Run<'a> {
                 }
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
-                    self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
+                    self.score((i as u32, j as u32), &center, rotation, inverted, top, ws);
                     let within = if matches!(pass, Pass::Extended | Pass::Line) {
                         self.cfg.max_work.is_none_or(|limit| ws.work <= limit)
                     } else {
@@ -1011,7 +1011,7 @@ impl<'a> Run<'a> {
         Ok(true)
     }
 
-    /// Translation-only starts of every centre pair, for when no frame exists anywhere; `Ok(false)` when stopped at `max_work`.
+    /// Translation-only starts of every center pair, for when no frame exists anywhere; `Ok(false)` when stopped at `max_work`.
     fn collect_fallback(
         &self,
         top: &mut Vec<Candidate>,
@@ -1023,17 +1023,17 @@ impl<'a> Run<'a> {
             &[false]
         };
         for i in 0..self.reference.len() {
-            let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
-            if !self.fits(centre.r_all) {
+            let center = RefCenter::new(&self.reference, i, self.cfg.k_ref);
+            if !self.fits(center.r_all) {
                 continue;
             }
             for j in 0..self.target.len() {
                 if self.target_ids[j] != self.ref_ids[i] {
                     continue;
                 }
-                self.prepare_environment(j, &centre, ws)?;
+                self.prepare_environment(j, &center, ws)?;
                 for &inverted in orientations {
-                    self.score((i as u32, j as u32), &centre, IDENTITY, inverted, top, ws);
+                    self.score((i as u32, j as u32), &center, IDENTITY, inverted, top, ws);
                     if !self.within_limit(ws)? {
                         return Ok(false);
                     }
@@ -1047,10 +1047,10 @@ impl<'a> Run<'a> {
     fn prepare_environment(
         &self,
         j: usize,
-        centre: &RefCentre,
+        center: &RefCenter,
         ws: &mut CommonSearchWorkspace,
     ) -> Result<()> {
-        self.environment(j, centre.r_all, &mut ws.env)?;
+        self.environment(j, center.r_all, &mut ws.env)?;
         let env = &ws.env;
         ws.relative.clear();
         let c = env.positions[0];
@@ -1058,7 +1058,7 @@ impl<'a> Run<'a> {
         ws.env_ids.clear();
         ws.env_ids
             .extend(env.indices.iter().map(|&k| self.target_ids[k as usize]));
-        let reach = centre.r_nbr + 2.0 * self.cfg.tolerance;
+        let reach = center.r_nbr + 2.0 * self.cfg.tolerance;
         ws.near.clear();
         ws.near.extend((1..env.len() as u32).filter(|&p| {
             let r = norm(ws.relative[p as usize]);
@@ -1070,8 +1070,8 @@ impl<'a> Run<'a> {
     #[allow(clippy::too_many_arguments)]
     fn score(
         &self,
-        centre_pair: (u32, u32),
-        centre: &RefCentre,
+        center_pair: (u32, u32),
+        center: &RefCenter,
         rotation: Rotation,
         inverted: bool,
         top: &mut Vec<Candidate>,
@@ -1080,7 +1080,7 @@ impl<'a> Run<'a> {
         let s = if inverted { -1.0 } else { 1.0 };
         rotate_into(&mut ws.rotated, &rotation, s, &ws.relative);
         let (count, sum) = count_within(
-            &centre.relative,
+            &center.relative,
             &self.ref_ids,
             &ws.rotated,
             &ws.env_ids,
@@ -1088,11 +1088,11 @@ impl<'a> Run<'a> {
             &mut ws.counting,
         );
         ws.work +=
-            (centre.relative.len() * ws.relative.len() + HIT_COST * ws.counting.hits.len()) as u64;
+            (center.relative.len() * ws.relative.len() + HIT_COST * ws.counting.hits.len()) as u64;
         let candidate = Candidate {
             count,
             sum,
-            centre: centre_pair,
+            center: center_pair,
             rotation,
             inverted,
         };
@@ -1103,16 +1103,16 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Refines one candidate in the environment of its target centre, keeping only the reference atoms whose label occurs there.
+    /// Refines one candidate in the environment of its target center, keeping only the reference atoms whose label occurs there.
     fn refine_one(
         &self,
         c: &Candidate,
         source: Source,
         ws: &mut CommonSearchWorkspace,
     ) -> Result<Option<Found>> {
-        let (i, j) = (c.centre.0 as usize, c.centre.1 as usize);
-        let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
-        self.environment(j, centre.r_all, &mut ws.env)?;
+        let (i, j) = (c.center.0 as usize, c.center.1 as usize);
+        let center = RefCenter::new(&self.reference, i, self.cfg.k_ref);
+        self.environment(j, center.r_all, &mut ws.env)?;
         let env = ws.env.clone();
         let mut present = vec![false; self.n_ids];
         for &k in &env.indices {
@@ -1121,7 +1121,7 @@ impl<'a> Run<'a> {
         let kept: Vec<u32> = (0..self.reference.len() as u32)
             .filter(|&a| present[self.ref_ids[a as usize] as usize])
             .collect();
-        let a_rel: Vec<Point> = kept.iter().map(|&a| centre.relative[a as usize]).collect();
+        let a_rel: Vec<Point> = kept.iter().map(|&a| center.relative[a as usize]).collect();
         let mut ref_members: Vec<Vec<u32>> = vec![Vec::new(); self.n_ids];
         for (r, &a) in kept.iter().enumerate() {
             ref_members[self.ref_ids[a as usize] as usize].push(r as u32);
@@ -1480,7 +1480,7 @@ mod tests {
         b: &[Point],
         lb: &[u8],
     ) -> Option<CommonMatch> {
-        c.align_labelled(a, la, b, lb, None, &mut CommonSearchWorkspace::default())
+        c.align_labeled(a, la, b, lb, None, &mut CommonSearchWorkspace::default())
             .unwrap()
     }
 
@@ -1635,7 +1635,7 @@ mod tests {
             let pb: Vec<Point> = order.iter().map(|&k| b[k].0).collect();
             let lb: Vec<u8> = order.iter().map(|&k| b[k].1).collect();
             let r = search()
-                .align_labelled(
+                .align_labeled(
                     &pa,
                     &la,
                     &pb,
@@ -1704,7 +1704,7 @@ mod tests {
         let err = single
             .clone()
             .with_strict(true)
-            .align_labelled(
+            .align_labeled(
                 &one,
                 &[0u8],
                 &[[4.0, 4.0, 4.0]],
@@ -1803,7 +1803,7 @@ mod tests {
         let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
         for big_first in [false, true] {
             let r = if big_first {
-                search().align_labelled(
+                search().align_labeled(
                     &big,
                     &lb,
                     &small,
@@ -1812,7 +1812,7 @@ mod tests {
                     &mut CommonSearchWorkspace::default(),
                 )
             } else {
-                search().align_labelled(
+                search().align_labeled(
                     &small,
                     &ls,
                     &big,
@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn centres_that_overflow_the_cell_are_skipped() {
+    fn centers_that_overflow_the_cell_are_skipped() {
         let width = 12.0;
         let cell = cubic(width);
         let (small, big) = periodic_pair(3, 11, 3.5, width);
@@ -1886,7 +1886,7 @@ mod tests {
         assert!(reach.iter().any(|&r| r > limit) && reach.iter().any(|&r| r <= limit));
         let (ls, lb) = (vec![0u8; small.len()], big_labels(small.len(), big.len()));
         let r = search()
-            .align_labelled(
+            .align_labeled(
                 &small,
                 &ls,
                 &big,
@@ -1900,7 +1900,7 @@ mod tests {
 
         let tiny = cubic(6.0);
         let err = search()
-            .align_labelled(
+            .align_labeled(
                 &small,
                 &ls,
                 &big,
@@ -2005,8 +2005,8 @@ mod tests {
                 }
             }
         }
-        let centre = [5.0, 5.0, 5.0];
-        lattice.sort_by(|p, q| dist(*p, centre).total_cmp(&dist(*q, centre)));
+        let center = [5.0, 5.0, 5.0];
+        lattice.sort_by(|p, q| dist(*p, center).total_cmp(&dist(*q, center)));
         lattice.truncate(60);
         let mut jitter =
             |p: &Point| -> Point { std::array::from_fn(|k| p[k] + rng.gen_range(-0.1..0.1)) };
@@ -2021,7 +2021,7 @@ mod tests {
             .with_strict(true);
         let started = std::time::Instant::now();
         let err = capped
-            .align_labelled(
+            .align_labeled(
                 &a,
                 &la,
                 &b,
@@ -2042,7 +2042,7 @@ mod tests {
         let case = planted(11, 3, 3, true);
         let run = |threads| {
             in_pool(Some(threads), || {
-                search().align_labelled(
+                search().align_labeled(
                     &case.a,
                     &case.la,
                     &case.b,
@@ -2064,13 +2064,13 @@ mod tests {
         let base = planted(31, 2, 2, false);
         let others: Vec<Case> = (0..4).map(|k| planted(40 + k, 2, 3, k % 2 == 0)).collect();
         let disjoint = vec![99u8; base.b.len()];
-        fn labelled<'a>(p: &'a [Point], l: &[u8]) -> Structure<'a> {
+        fn labeled<'a>(p: &'a [Point], l: &[u8]) -> Structure<'a> {
             Structure::new(p).with_labels(l).unwrap()
         }
-        let a = labelled(&base.a, &base.la);
-        let mut structures: Vec<Structure> = others.iter().map(|c| labelled(&c.b, &c.lb)).collect();
-        structures.insert(1, labelled(&base.b, &base.lb));
-        structures.push(labelled(&base.b, &disjoint));
+        let a = labeled(&base.a, &base.la);
+        let mut structures: Vec<Structure> = others.iter().map(|c| labeled(&c.b, &c.lb)).collect();
+        structures.insert(1, labeled(&base.b, &base.lb));
+        structures.push(labeled(&base.b, &disjoint));
         let opts = |threads| BatchOptions {
             threads,
             ..Default::default()
@@ -2099,7 +2099,7 @@ mod tests {
             }
         }
         let far = [[1e160, 0.0, 0.0], [0.0; 3]];
-        let far = labelled(&far, &base.la[..2]);
+        let far = labeled(&far, &base.la[..2]);
         assert_eq!(c.align_many(&far, &[], &opts(None)), Err(Error::OutOfRange));
     }
 
@@ -2286,7 +2286,7 @@ mod tests {
         ] {
             let err = limited
                 .with_strict(true)
-                .align_labelled(
+                .align_labeled(
                     &case.a,
                     &case.la,
                     &case.b,
@@ -2332,7 +2332,7 @@ mod tests {
         assert_eq!(r.pairs_a, vec![0, 1, 2, 3, 4]);
     }
 
-    /// Every centre's nearest atoms are decoys placed elsewhere in `b`, so only the line from atom 0 to atom 2 gives a frame candidate; the translation-only fallback keeps the shifted cluster of atoms 0, 4, 5 and 6, which the line start misses.
+    /// Every center's nearest atoms are decoys placed elsewhere in `b`, so only the line from atom 0 to atom 2 gives a frame candidate; the translation-only fallback keeps the shifted cluster of atoms 0, 4, 5 and 6, which the line start misses.
     #[test]
     fn frames_keep_the_fallback_when_it_beats_the_only_line() {
         let a = [
@@ -2406,7 +2406,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         let run = |m: &CommonSearch, case: &Case| {
-            m.align_labelled(
+            m.align_labeled(
                 &case.a,
                 &case.la,
                 &case.b,
@@ -2445,7 +2445,7 @@ mod tests {
         let case = planted(4, 2, 2, false);
         let cell = cubic(30.0);
         let err = exact()
-            .align_labelled(
+            .align_labeled(
                 &case.a,
                 &case.la,
                 &case.b,
@@ -2519,15 +2519,15 @@ mod tests {
         let p = [[0.0; 3], [1.0, 0.0, 0.0]];
         let mut ws = CommonSearchWorkspace::default();
         assert!(matches!(
-            c.align_labelled(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
+            c.align_labeled(&p, &[0u8], &p, &[0u8, 0], None, &mut ws),
             Err(Error::ShapeMismatch { .. })
         ));
         assert!(matches!(
-            c.align_labelled(&p, &[0u8, 0], &[], &[], None, &mut ws),
+            c.align_labeled(&p, &[0u8, 0], &[], &[], None, &mut ws),
             Err(Error::Empty)
         ));
         assert!(matches!(
-            c.align_labelled(&p, &[0u8, 0], &[[f64::NAN; 3]], &[0u8], None, &mut ws),
+            c.align_labeled(&p, &[0u8, 0], &[[f64::NAN; 3]], &[0u8], None, &mut ws),
             Err(Error::NonFinite)
         ));
     }

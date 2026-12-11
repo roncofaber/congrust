@@ -32,7 +32,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p congrust --no-deps
 
 ## Changes
 
-- Add a test for every fixed bug or new behaviour, in the existing test files where possible.
+- Add a test for every fixed bug or new behavior, in the existing test files where possible.
 - Alignment results are deterministic; a change that alters them must say which results change and why.
 - The extension and `python/congrust` exchange positional tuples documented at the top of `crates/congrust-py/src/convert.rs`; change both sides together.
 - Keep `python/congrust/_core.pyi` in line with the extension (stubtest checks it).

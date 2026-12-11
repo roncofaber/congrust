@@ -25,6 +25,6 @@ fn main() -> congrust::Result<()> {
 }
 ```
 
-Settings are set with `with_*` builders; those that validate return a `Result`, and `SphericalAlign::new(scale, lmax)` takes its two settings as arguments. Batch calls take `BatchOptions::default().with_threads(..)`. The `serde` feature makes the result types serialisable. The [conventions](conventions.md) apply unchanged, with `R @ x` on column vectors where the Python formulas write `x @ rotation.T`.
+Settings are set with `with_*` builders; those that validate return a `Result`, and `SphericalAlign::new(scale, lmax)` takes its two settings as arguments. Batch calls take `BatchOptions::default().with_threads(..)`. The `serde` feature makes the result types serializable. The [conventions](conventions.md) apply unchanged, with `R @ x` on column vectors where the Python formulas write `x @ rotation.T`.
 
 The full API reference is on [docs.rs](https://docs.rs/congrust).

@@ -1,4 +1,4 @@
-use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{builders, public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::{Method, Source};
 use crate::blocks::best_first::{self, Space};
 use crate::blocks::bnb_bounds::{
@@ -41,7 +41,7 @@ public_aligner! {
 
 impl BranchBoundAlign {
     pub fn new() -> Self {
-        Self(Labelled::from_kernel(BranchBoundKernel::new(
+        Self(Labeled::from_kernel(BranchBoundKernel::new(
             Groups::single(0),
         )))
     }
@@ -233,7 +233,7 @@ impl BranchBoundKernel {
         Ok((exact <= threshold).then_some(exact.max(cheap)))
     }
 
-    /// Evaluates the cube centre as a feasible alignment and polishes it when it beats the incumbent. Ties keep the incumbent. `ws.bounds` must hold the cube's rotation from `rotate`.
+    /// Evaluates the cube center as a feasible alignment and polishes it when it beats the incumbent. Ties keep the incumbent. `ws.bounds` must hold the cube's rotation from `rotate`.
     fn improve(
         &self,
         problem: &Problem,
@@ -333,7 +333,7 @@ impl Space for CubeSpace<'_> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct BranchBoundPrepared {
-    centred: Vec<Point>,
+    centered: Vec<Point>,
     centroid: Point,
     norms: Vec<f64>,
     iterative: Option<IterativePrepared>,
@@ -374,20 +374,20 @@ impl GroupAligner for BranchBoundKernel {
             return Err(Error::Empty);
         }
         check_finite(structure)?;
-        let (centred, centroid) = centered(structure);
-        check_magnitude(&centred, &centroid)?;
+        let (centered, centroid) = centered(structure);
+        check_magnitude(&centered, &centroid)?;
         let spherical = match (self.seed, &self.spherical) {
             (Seed::Spherical, Ok(method)) => Some(method.prepare(structure)?),
             (Seed::Spherical, Err(e)) => return Err(e.clone()),
             _ => None,
         };
         Ok(BranchBoundPrepared {
-            norms: norms(&centred),
+            norms: norms(&centered),
             iterative: (self.seed != Seed::None)
                 .then(|| self.iterative.prepare(structure))
                 .transpose()?,
             spherical,
-            centred,
+            centered,
             centroid,
         })
     }
@@ -407,9 +407,9 @@ impl GroupAligner for BranchBoundKernel {
         ws: &mut BranchBoundWorkspace,
     ) -> Result<Alignment> {
         let problem = Problem::new(
-            &reference.centred,
+            &reference.centered,
             &reference.norms,
-            &target.centred,
+            &target.centered,
             &target.norms,
             &self.groups,
         )?;
@@ -459,9 +459,9 @@ impl GroupAligner for BranchBoundKernel {
 
         let best =
             incumbent.ok_or_else(|| Error::Degenerate("the search found no alignment".into()))?;
-        let best = best.finish_centred(
-            &reference.centred,
-            &target.centred,
+        let best = best.finish_centered(
+            &reference.centered,
+            &target.centered,
             reference.centroid,
             target.centroid,
         );

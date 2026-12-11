@@ -14,7 +14,7 @@ const SIGNS: [[f64; 3]; 4] = [
 const REPEATED_EIGENVALUE_TOLERANCE: f64 = 1e-6;
 const IDENTITY: Rotation = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// Right-handed principal axes of a centred structure, largest variance first, and whether two eigenvalues coincide so that the axes are not unique.
+/// Right-handed principal axes of a centered structure, largest variance first, and whether two eigenvalues coincide so that the axes are not unique.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Axes {
     pub axes: Rotation,
@@ -22,14 +22,14 @@ pub struct Axes {
 }
 
 impl Axes {
-    pub fn new(centred: &[Point]) -> Axes {
-        compute(centred)
+    pub fn new(centered: &[Point]) -> Axes {
+        compute(centered)
     }
 }
 
-fn compute(centred: &[Point]) -> Axes {
+fn compute(centered: &[Point]) -> Axes {
     let mut cov = Matrix3::<f64>::zeros();
-    for p in centred {
+    for p in centered {
         for a in 0..3 {
             for b in 0..3 {
                 cov[(a, b)] += p[a] * p[b];

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{builders, public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::{Alignment, Method, Permutation, Source};
 use crate::blocks::assignment;
 use crate::blocks::best_first::{self, Space};
@@ -29,7 +29,7 @@ impl PeriodicAlign {
             .expect("the unit cube is a valid cell");
         let template = PeriodicKernel::new(cell, Groups::single(1))
             .expect("the unit cube is orthorhombic and one atom is not empty");
-        Self(Labelled::from_kernel(template))
+        Self(Labeled::from_kernel(template))
     }
 
     pub fn method(&self) -> PeriodicMethod {
@@ -137,7 +137,7 @@ pub enum PeriodicMethod {
     BranchBound,
 }
 
-/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within labels, minimising the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
+/// Alignment of two configurations of one orthorhombic periodic system by a translation, optionally a lattice symmetry operation, and a permutation within labels, minimizing the minimum-image distance. The result satisfies `aligned = wrap(s R target[perm] + t)` and is applied with [`Alignment::apply`], which wraps into the stored cell. The reported translation is wrapped to [-L/2, L/2) along each cell vector.
 ///
 /// Memory: each prepared structure keeps its structure factors, about 577 bytes per atom per label at the default scale (see [`Factors`]), and a batch keeps every structure prepared at once. Each worker also holds an FFT grid of 16 bytes per grid point. With symmetries, the aligner keeps an index map of 4 bytes per mode (about 144 bytes per atom at the default scale) for each lattice operation other than the identity, and builds them when a structure is prepared. Allocation failures are reported as [`Error::OutOfMemory`].
 ///
@@ -477,19 +477,19 @@ impl PeriodicKernel {
         }));
     }
 
-    /// Lower bound on the squared distance over every translation within `radius` of `centre`, or `None` when it exceeds the incumbent distance `best`. The minimum-image distance of a pair changes by at most the translation, so each pair costs `max(0, d - radius)^2`; the cheap bound screens before the exact assignment.
+    /// Lower bound on the squared distance over every translation within `radius` of `center`, or `None` when it exceeds the incumbent distance `best`. The minimum-image distance of a pair changes by at most the translation, so each pair costs `max(0, d - radius)^2`; the cheap bound screens before the exact assignment.
     fn bound(
         &self,
         reference: &[Point],
         moved: &[Point],
-        centre: Point,
+        center: Point,
         radius: f64,
         best: f64,
         ws: &mut PeriodicWorkspace,
     ) -> Result<Option<f64>> {
         let limit = best * best;
         let threshold = limit + PRUNE_MARGIN * limit.max(1.0);
-        self.squared_distances(reference, moved, centre, &mut ws.cost);
+        self.squared_distances(reference, moved, center, &mut ws.cost);
         let cost = ws.bounds.costs_mut();
         cost.clear();
         cost.extend(ws.cost.iter().map(|&d2| {
@@ -520,7 +520,7 @@ impl PeriodicKernel {
             ws,
             moved: Vec::with_capacity(target.points.len()),
             domain: None,
-            centre: [0.0; 3],
+            center: [0.0; 3],
             radius: 0.0,
             distances_ready: false,
         };
@@ -617,7 +617,7 @@ impl PeriodicKernel {
 /// A box of fractional translations.
 #[derive(Debug, Clone, Copy)]
 struct TranslationCube {
-    centre: Point,
+    center: Point,
     half: Point,
 }
 
@@ -629,7 +629,7 @@ struct TranslationSpace<'a> {
     ws: &'a mut PeriodicWorkspace,
     moved: Vec<Point>,
     domain: Option<u8>,
-    centre: Point,
+    center: Point,
     radius: f64,
     distances_ready: bool,
 }
@@ -643,7 +643,7 @@ impl Space for TranslationSpace<'_> {
                 (
                     d,
                     TranslationCube {
-                        centre: [0.5; 3],
+                        center: [0.5; 3],
                         half: [0.5; 3],
                     },
                 )
@@ -664,7 +664,7 @@ impl Space for TranslationSpace<'_> {
             .into_iter()
             .map(|shift| {
                 let mut child = *cell;
-                child.centre[axis] += shift;
+                child.center[axis] += shift;
                 child.half[axis] = quarter;
                 child
             })
@@ -679,8 +679,8 @@ impl Space for TranslationSpace<'_> {
         }
         let lattice = self.method.cell.lattice();
         let widths = self.method.cell.widths();
-        self.centre =
-            std::array::from_fn(|k| (0..3).map(|a| cell.centre[a] * lattice[a][k]).sum::<f64>());
+        self.center =
+            std::array::from_fn(|k| (0..3).map(|a| cell.center[a] * lattice[a][k]).sum::<f64>());
         self.radius = (0..3)
             .map(|a| (cell.half[a] * widths[a]).powi(2))
             .sum::<f64>()
@@ -693,21 +693,21 @@ impl Space for TranslationSpace<'_> {
         self.method.bound(
             self.reference,
             &self.moved,
-            self.centre,
+            self.center,
             self.radius,
             self.incumbent.distance,
             self.ws,
         )
     }
 
-    /// The centre is refined only when its assignment alone beats the incumbent.
+    /// The center is refined only when its assignment alone beats the incumbent.
     fn evaluate_upper(&mut self, domain: u8, _: &TranslationCube) -> Result<()> {
         let value = if self.distances_ready {
             self.method
                 .assign_squared(self.reference.len(), None, self.ws)?
         } else {
             self.method
-                .assign(self.reference, &self.moved, self.centre, None, self.ws)?
+                .assign(self.reference, &self.moved, self.center, None, self.ws)?
         }
         .sqrt();
         if value >= self.incumbent.distance {
@@ -715,7 +715,7 @@ impl Space for TranslationSpace<'_> {
         }
         let (distance, t, perm) =
             self.method
-                .refine(self.reference, &self.moved, self.centre, None, self.ws)?;
+                .refine(self.reference, &self.moved, self.center, None, self.ws)?;
         if distance < self.incumbent.distance {
             let op = &self.method.ops[usize::from(domain)];
             self.incumbent =
@@ -987,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn translations_are_wrapped_to_the_centred_cell_for_both_methods_and_transposed() {
+    fn translations_are_wrapped_to_the_centered_cell_for_both_methods_and_transposed() {
         let l = [9.0, 11.0, 13.0];
         let cell = ortho(l);
         let mut rng = ChaCha8Rng::seed_from_u64(5);
@@ -1271,7 +1271,7 @@ mod tests {
                 ws: &mut ws,
                 moved: Vec::new(),
                 domain: None,
-                centre: [0.0; 3],
+                center: [0.0; 3],
                 radius: 0.0,
                 distances_ready: false,
             };
@@ -1295,7 +1295,7 @@ mod tests {
                     } else {
                         rng.gen_range(-1.0..=1.0)
                     };
-                    cube.centre[k] + u * cube.half[k]
+                    cube.center[k] + u * cube.half[k]
                 });
                 let truth = method
                     .assign(&reference, &moved, at(f), None, &mut truth_ws)
@@ -1303,27 +1303,27 @@ mod tests {
                 assert!(lb <= truth * (1.0 + 1e-12) + 1e-12, "{lb} > {truth}");
             }
             informative += usize::from(lb > 0.0);
-            let centre = space.centre;
-            let at_centre = method
-                .assign(&reference, &moved, centre, None, &mut truth_ws)
+            let center = space.center;
+            let at_center = method
+                .assign(&reference, &moved, center, None, &mut truth_ws)
                 .unwrap();
             let point_bound = method
                 .bound(
                     &reference,
                     &moved,
-                    centre,
+                    center,
                     0.0,
                     f64::INFINITY,
                     &mut truth_ws,
                 )
                 .unwrap()
                 .unwrap();
-            assert!((point_bound - at_centre).abs() <= 1e-9 * at_centre.max(1.0));
+            assert!((point_bound - at_center).abs() <= 1e-9 * at_center.max(1.0));
             let perm = truth_ws.perm.clone();
             let reused = method
                 .assign_squared(reference.len(), None, &mut truth_ws)
                 .unwrap();
-            assert_eq!(reused.to_bits(), at_centre.to_bits());
+            assert_eq!(reused.to_bits(), at_center.to_bits());
             assert_eq!(truth_ws.perm, perm);
         }
         assert!(informative > 100, "only {informative} informative boxes");

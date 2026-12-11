@@ -4,7 +4,7 @@ use crate::{Error, Point, Result, Side, Source};
 
 /// Result of matching a smaller structure (the reference) inside a larger one (the target).
 ///
-/// `aligned[i] = s * R @ target_u[permutation[i]] + translation`, where `target_u` are the target positions unwrapped around the winning centre; `matched_centroid` is the centroid of the matched target atoms, kept for reference.
+/// `aligned[i] = s * R @ target_u[permutation[i]] + translation`, where `target_u` are the target positions unwrapped around the winning center; `matched_centroid` is the centroid of the matched target atoms, kept for reference.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

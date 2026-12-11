@@ -8,7 +8,7 @@ use crate::blocks::cshda;
 use crate::blocks::environment::{extract, Environment};
 use crate::blocks::frames::{basis_len, frame, improves};
 use crate::blocks::geometry::{
-    centered, centroid, check_finite, check_labelled, check_magnitude, norm, sub,
+    centered, centroid, check_finite, check_labeled, check_magnitude, norm, sub,
 };
 use crate::blocks::groups::Groups;
 use crate::blocks::labels::paired;
@@ -20,17 +20,17 @@ use crate::methods::frame::{candidate_rotations, PairLimits, RefBasis, CUTOFF_SL
 use crate::structure::{reject_weights, search_cell, search_labels};
 use crate::{Error, Label, MotifMatch, Point, Result, Side, Structure};
 
-/// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centres are target atoms with the label of the motif atom nearest its centroid (or of each motif atom given by `with_centres`); frames from pairs of atoms around that atom are matched to frames around each centre, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
+/// Best match of a smaller structure (the motif) inside a larger one, a cluster or a periodic box. Candidate centers are target atoms with the label of the motif atom nearest its centroid (or of each motif atom given by `with_centers`); frames from pairs of atoms around that atom are matched to frames around each center, scored by the Hausdorff distance of the label-wise greedy assignment, and the best `n_frames` are refined by rectangular assignment and Kabsch fits.
 #[derive(Debug, Clone)]
 pub struct MotifSearch {
     invert: bool,
     k_ref: usize,
     cutoff_factor: f64,
     n_frames: usize,
-    n_per_centre: usize,
+    n_per_center: usize,
     max_iter: usize,
     strict: bool,
-    centres: Option<Vec<usize>>,
+    centers: Option<Vec<usize>>,
 }
 
 impl Default for MotifSearch {
@@ -46,10 +46,10 @@ impl MotifSearch {
             k_ref: 4,
             cutoff_factor: 1.5,
             n_frames: 8,
-            n_per_centre: 8,
+            n_per_center: 8,
             max_iter: 50,
             strict: false,
-            centres: None,
+            centers: None,
         }
     }
 
@@ -58,7 +58,7 @@ impl MotifSearch {
         self
     }
 
-    /// Number of motif atoms nearest the central atom whose ordered pairs define motif frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
+    /// Number of motif atoms nearest the central atom whose ordered pairs define motif frames; when these hold too few pairs at an angle of 30 to 150 degrees from the center, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -90,13 +90,13 @@ impl MotifSearch {
         Ok(self)
     }
 
-    pub fn with_n_per_centre(mut self, n_per_centre: usize) -> Result<Self> {
-        if n_per_centre == 0 {
+    pub fn with_n_per_center(mut self, n_per_center: usize) -> Result<Self> {
+        if n_per_center == 0 {
             return Err(Error::InvalidParameter(
-                "n_per_centre must be at least 1".into(),
+                "n_per_center must be at least 1".into(),
             ));
         }
-        self.n_per_centre = n_per_centre;
+        self.n_per_center = n_per_center;
         Ok(self)
     }
 
@@ -116,21 +116,21 @@ impl MotifSearch {
         self
     }
 
-    /// Motif atoms to use as central atoms in place of the one nearest the centroid. Each runs the whole search, and `align` keeps the lowest distance (ties to the earlier centre), while `find_all` pools the matches of all centres. Indices refer to the motif, the smaller structure, whichever order the structures are passed; they must be distinct and are checked against its size at search time.
-    pub fn with_centres(mut self, centres: Vec<usize>) -> Result<Self> {
-        if centres.is_empty() {
+    /// Motif atoms to use as central atoms in place of the one nearest the centroid. Each runs the whole search, and `align` keeps the lowest distance (ties to the earlier center), while `find_all` pools the matches of all centers. Indices refer to the motif, the smaller structure, whichever order the structures are passed; they must be distinct and are checked against its size at search time.
+    pub fn with_centers(mut self, centers: Vec<usize>) -> Result<Self> {
+        if centers.is_empty() {
             return Err(Error::InvalidParameter(
-                "centres must name at least one motif atom".into(),
+                "centers must name at least one motif atom".into(),
             ));
         }
-        for (k, &c) in centres.iter().enumerate() {
-            if centres[..k].contains(&c) {
+        for (k, &c) in centers.iter().enumerate() {
+            if centers[..k].contains(&c) {
                 return Err(Error::InvalidParameter(format!(
-                    "centres lists motif atom {c} more than once"
+                    "centers lists motif atom {c} more than once"
                 )));
             }
         }
-        self.centres = Some(centres);
+        self.centers = Some(centers);
         Ok(self)
     }
 
@@ -150,8 +150,8 @@ impl MotifSearch {
         self.n_frames
     }
 
-    pub fn n_per_centre(&self) -> usize {
-        self.n_per_centre
+    pub fn n_per_center(&self) -> usize {
+        self.n_per_center
     }
 
     pub fn max_iter(&self) -> usize {
@@ -162,8 +162,8 @@ impl MotifSearch {
         self.strict
     }
 
-    pub fn centres(&self) -> Option<&[usize]> {
-        self.centres.as_deref()
+    pub fn centers(&self) -> Option<&[usize]> {
+        self.centers.as_deref()
     }
 }
 
@@ -220,13 +220,13 @@ struct Candidate {
     radius: Option<f64>,
     wide: bool,
     score: f64,
-    centre: usize,
+    center: usize,
     rotation: Rotation,
     inverted: bool,
 }
 
 struct Found {
-    centre: usize,
+    center: usize,
     distance: f64,
     rotation: Rotation,
     inverted: bool,
@@ -239,7 +239,7 @@ struct Found {
 /// The motif seen from its central atom (for frames and scoring) and from its centroid (for refinement).
 struct Motif {
     relative: Vec<Point>,
-    centred: Vec<Point>,
+    centered: Vec<Point>,
     centroid: Point,
     offset: Point,
     ids: Vec<u32>,
@@ -267,11 +267,11 @@ struct Run<'a> {
     cell: Option<&'a Cell>,
 }
 
-fn central_atom(centred: &[Point]) -> usize {
-    (0..centred.len())
+fn central_atom(centered: &[Point]) -> usize {
+    (0..centered.len())
         .min_by(|&i, &j| {
-            norm(centred[i])
-                .total_cmp(&norm(centred[j]))
+            norm(centered[i])
+                .total_cmp(&norm(centered[j]))
                 .then(i.cmp(&j))
         })
         .unwrap_or(0)
@@ -293,8 +293,8 @@ impl Motif {
         ids: Vec<u32>,
         central: Option<usize>,
     ) -> (Motif, usize) {
-        let (centred, centroid) = centered(points);
-        let central = central.unwrap_or_else(|| central_atom(&centred));
+        let (centered, centroid) = centered(points);
+        let central = central.unwrap_or_else(|| central_atom(&centered));
         let c = points[central];
         let relative: Vec<Point> = points.iter().map(|&p| sub(p, c)).collect();
         let mut basis: Vec<u32> = (0..points.len() as u32)
@@ -313,7 +313,7 @@ impl Motif {
         basis.truncate(conditioned.max(framed));
         let radii: Vec<f64> = relative.iter().map(|&p| norm(p)).collect();
         let r_max = radii.iter().copied().fold(0.0, f64::max);
-        let axes = Axes::new(&centred);
+        let axes = Axes::new(&centered);
         let axis = (0..points.len() as u32)
             .filter(|&i| norm(relative[i as usize]) > MIN_RADIUS)
             .max_by(|&i, &j| {
@@ -332,7 +332,7 @@ impl Motif {
             Motif {
                 offset: sub(c, centroid),
                 relative,
-                centred,
+                centered,
                 centroid,
                 ids,
                 basis,
@@ -368,7 +368,7 @@ fn compact<T>(v: &mut Vec<T>, keep: &[bool]) {
     });
 }
 
-fn relative_to_centre(env: &Environment, out: &mut Vec<Point>) {
+fn relative_to_center(env: &Environment, out: &mut Vec<Point>) {
     out.clear();
     let c = env.positions[0];
     out.extend(env.positions.iter().map(|&p| sub(p, c)));
@@ -378,7 +378,7 @@ impl MotifSearch {
     /// Finds the smaller of the two structures inside the larger one. The smaller is the motif, always a finite set of atoms whose cell is not used, and `swapped` is set when it is `b`. The cell of the larger structure is the periodic box (that of `b` when both have the same size, and the two cells must then agree when both are present); `periodic` of the result names that side. Labels pair atoms of the two structures, and target atoms whose label is not in the motif are never matched. Weights are rejected.
     pub fn align(&self, motif: &Structure, structure: &Structure) -> Result<MotifMatch> {
         let (la, lb, cell) = self.inputs(motif, structure)?;
-        self.align_labelled(
+        self.align_labeled(
             motif.positions(),
             &la,
             structure.positions(),
@@ -398,10 +398,10 @@ impl MotifSearch {
         self.find_all_with(motif, structure, Some(max_rmsd), None, DEFAULT_MAX_OVERLAP)
     }
 
-    fn check_centres(&self, motif_len: usize) -> Result<()> {
-        match self.centres.iter().flatten().find(|&&c| c >= motif_len) {
+    fn check_centers(&self, motif_len: usize) -> Result<()> {
+        match self.centers.iter().flatten().find(|&&c| c >= motif_len) {
             Some(c) => Err(Error::InvalidParameter(format!(
-                "centres index {c} is out of range for a motif of {motif_len} atoms"
+                "centers index {c} is out of range for a motif of {motif_len} atoms"
             ))),
             None => Ok(()),
         }
@@ -417,7 +417,7 @@ impl MotifSearch {
         Ok((la, lb, search_cell(a, b)?))
     }
 
-    pub(crate) fn align_labelled<L: Eq + Hash + Clone + Debug>(
+    pub(crate) fn align_labeled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -452,7 +452,7 @@ impl MotifSearch {
         })
     }
 
-    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank; the ranks of one centre run from 0 without gaps. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required; a `max_rmsd` of infinity keeps every match. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_center` frame candidates of each center are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another center, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then center index, then rank; the ranks of one center run from 0 without gaps. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required; a `max_rmsd` of infinity keeps every match. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
     pub fn find_all_with(
         &self,
         motif: &Structure,
@@ -462,7 +462,7 @@ impl MotifSearch {
         max_overlap: f64,
     ) -> Result<Vec<MotifMatch>> {
         let (la, lb, cell) = self.inputs(motif, structure)?;
-        self.find_all_labelled(
+        self.find_all_labeled(
             motif.positions(),
             &la,
             structure.positions(),
@@ -476,7 +476,7 @@ impl MotifSearch {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn find_all_labelled<L: Eq + Hash + Clone + Debug>(
+    pub(crate) fn find_all_labeled<L: Eq + Hash + Clone + Debug>(
         &self,
         a: &[Point],
         a_labels: &[L],
@@ -519,9 +519,9 @@ impl MotifSearch {
             for r in runs {
                 if let Some(mut f) = r.best_frame_match(ws)? {
                     f.source = Source::Frame {
-                        rank: ranks[f.centre],
+                        rank: ranks[f.center],
                     };
-                    ranks[f.centre] += 1;
+                    ranks[f.center] += 1;
                     let n = found.len();
                     add_unless_repeat(&mut found, n, f);
                 }
@@ -537,10 +537,10 @@ impl MotifSearch {
             found.sort_by(|x, y| {
                 x.distance
                     .total_cmp(&y.distance)
-                    .then(x.centre.cmp(&y.centre))
+                    .then(x.center.cmp(&y.center))
                     .then(x.rank().cmp(&y.rank()))
             });
-            let n_m = run.motif.centred.len();
+            let n_m = run.motif.centered.len();
             let limit = max_overlap * n_m as f64;
             let mut kept: Vec<(Found, Vec<u32>)> = Vec::new();
             for f in found {
@@ -580,15 +580,15 @@ impl MotifSearch {
             ));
         }
         reject_weights("MotifSearch", &[motif])?;
-        check_labelled(motif.positions(), motif.len())?;
-        self.check_centres(motif.len())?;
+        check_labeled(motif.positions(), motif.len())?;
+        self.check_centers(motif.len())?;
         map_structures(
             structures,
             opts.threads,
             MotifWorkspace::default,
             |ws, structure| {
                 let (la, lb, cell) = self.inputs(motif, structure)?;
-                self.align_labelled(motif.positions(), &la, structure.positions(), &lb, cell, ws)
+                self.align_labeled(motif.positions(), &la, structure.positions(), &lb, cell, ws)
             },
         )
     }
@@ -621,8 +621,8 @@ impl MotifSearch {
             ((a, a_labels), (b, b_labels))
         };
         for p in [motif_points, points] {
-            let (centred, centroid) = centered(p);
-            check_magnitude(&centred, &centroid)?;
+            let (centered, centroid) = centered(p);
+            check_magnitude(&centered, &centroid)?;
         }
         let (motif_groups, target_groups) = paired(motif_labels, labels)?;
         let mut ids = vec![0u32; motif_points.len()];
@@ -640,15 +640,15 @@ impl MotifSearch {
             }
         }
         let counts: Vec<usize> = motif_groups.iter().map(|m| m.len()).collect();
-        self.check_centres(motif_points.len())?;
-        let centres: Vec<Option<usize>> = match &self.centres {
+        self.check_centers(motif_points.len())?;
+        let centers: Vec<Option<usize>> = match &self.centers {
             None => vec![None],
-            Some(centres) => centres.iter().map(|&c| Some(c)).collect(),
+            Some(centers) => centers.iter().map(|&c| Some(c)).collect(),
         };
-        let runs: Vec<Run> = centres
+        let runs: Vec<Run> = centers
             .into_iter()
-            .map(|centre| {
-                let (motif, central) = Motif::new(motif_points, self.k_ref, ids.clone(), centre);
+            .map(|center| {
+                let (motif, central) = Motif::new(motif_points, self.k_ref, ids.clone(), center);
                 Run {
                     cfg: self,
                     central_id: motif.ids[central],
@@ -676,12 +676,12 @@ impl Found {
     }
 }
 
-/// Renumbers the frame ranks of each centre to 0, 1, 2, ... in their existing order, so that dropped candidates leave no gaps.
+/// Renumbers the frame ranks of each center to 0, 1, 2, ... in their existing order, so that dropped candidates leave no gaps.
 fn close_rank_gaps(found: &mut [Found]) {
     let mut ranks: Vec<(usize, u32)> = found
         .iter()
         .filter_map(|f| match f.source {
-            Source::Frame { rank } => Some((f.centre, rank)),
+            Source::Frame { rank } => Some((f.center, rank)),
             _ => None,
         })
         .collect();
@@ -690,9 +690,9 @@ fn close_rank_gaps(found: &mut [Found]) {
     for f in found {
         if let Source::Frame { rank } = &mut f.source {
             let at = ranks
-                .binary_search(&(f.centre, *rank))
+                .binary_search(&(f.center, *rank))
                 .expect("ranks holds every frame rank of found");
-            *rank = (at - ranks.partition_point(|&(c, _)| c < f.centre)) as u32;
+            *rank = (at - ranks.partition_point(|&(c, _)| c < f.center)) as u32;
         }
     }
 }
@@ -781,8 +781,8 @@ impl Run<'_> {
         let candidates = self.candidates(self.motif.plain_basis(), true, ws)?;
         let mut tight_end = start;
         for c in &candidates {
-            let f = self.refine_one(c, ranks[c.centre], ws)?;
-            ranks[c.centre] += 1;
+            let f = self.refine_one(c, ranks[c.center], ws)?;
+            ranks[c.center] += 1;
             let scope = if c.wide { tight_end } else { start };
             add_unless_repeat(found, scope, f);
             if !c.wide {
@@ -794,8 +794,8 @@ impl Run<'_> {
             None => Vec::new(),
         };
         for c in &extended {
-            let f = self.refine_one(c, ranks[c.centre], ws)?;
-            ranks[c.centre] += 1;
+            let f = self.refine_one(c, ranks[c.center], ws)?;
+            ranks[c.center] += 1;
             add_unless_repeat(found, found.len(), f);
         }
         Ok(!(candidates.is_empty() && extended.is_empty()))
@@ -821,24 +821,24 @@ impl Run<'_> {
     fn candidates(
         &self,
         basis: &[u32],
-        per_centre: bool,
+        per_center: bool,
         ws: &mut MotifWorkspace,
     ) -> Result<Vec<Candidate>> {
         let tight = self.radius(self.cfg.cutoff_factor.min(TIGHT_FACTOR));
-        let mut out = self.collect(basis, Some(tight), per_centre, false, ws)?;
+        let mut out = self.collect(basis, Some(tight), per_center, false, ws)?;
         if out.is_empty() {
-            out = self.collect(basis, None, per_centre, false, ws)?;
+            out = self.collect(basis, None, per_center, false, ws)?;
         }
         if let Some(r) = self.wide_radius() {
-            out.extend(self.collect(basis, Some(r), per_centre, true, ws)?);
+            out.extend(self.collect(basis, Some(r), per_center, true, ws)?);
         }
         Ok(out)
     }
 
-    /// Fills `env` with the atoms within `radius` of `centre` and returns its groups (motif labels first, in motif order), or `None` when the environment lacks atoms of a motif label. Without a radius the environment is widened to the cell (or everything) and keeps only the `n_m` atoms nearest the centre for each motif label.
+    /// Fills `env` with the atoms within `radius` of `center` and returns its groups (motif labels first, in motif order), or `None` when the environment lacks atoms of a motif label. Without a radius the environment is widened to the cell (or everything) and keeps only the `n_m` atoms nearest the center for each motif label.
     fn environment(
         &self,
-        centre: usize,
+        center: usize,
         radius: Option<f64>,
         env: &mut Environment,
     ) -> Result<Option<Groups>> {
@@ -848,7 +848,7 @@ impl Run<'_> {
             (None, Some(cell)) => cell.max_radius(),
             (None, None) => UNBOUNDED_RADIUS,
         };
-        extract(self.points, centre, radius, self.cell, env)?;
+        extract(self.points, center, radius, self.cell, env)?;
         if widen {
             self.keep_nearest(env);
         }
@@ -875,7 +875,7 @@ impl Run<'_> {
     }
 
     fn keep_nearest(&self, env: &mut Environment) {
-        let n_m = self.motif.centred.len();
+        let n_m = self.motif.centered.len();
         let n_labels = self.counts.len();
         let c = env.positions[0];
         let d2 = |i: usize| {
@@ -899,52 +899,52 @@ impl Run<'_> {
         compact(&mut env.images, &keep);
     }
 
-    /// Frame candidates of every target atom with the central label, best `n_frames` overall ordered by score, then centre index, then generation order.
-    /// With `per_centre`, each centre instead keeps its own best `n_per_centre` candidates, listed by centre.
+    /// Frame candidates of every target atom with the central label, best `n_frames` overall ordered by score, then center index, then generation order.
+    /// With `per_center`, each center instead keeps its own best `n_per_center` candidates, listed by center.
     fn collect(
         &self,
         basis: &[u32],
         radius: Option<f64>,
-        per_centre: bool,
+        per_center: bool,
         wide: bool,
         ws: &mut MotifWorkspace,
     ) -> Result<Vec<Candidate>> {
         let mut top: Vec<Candidate> = Vec::new();
         let mut kept: Vec<Candidate> = Vec::new();
-        let cap = if per_centre {
-            self.cfg.n_per_centre
+        let cap = if per_center {
+            self.cfg.n_per_center
         } else {
             self.cfg.n_frames
         };
-        for centre in 0..self.points.len() {
-            if self.target_ids[centre] != self.central_id {
+        for center in 0..self.points.len() {
+            if self.target_ids[center] != self.central_id {
                 continue;
             }
             ws.cached = None;
-            let Some(env_groups) = self.environment(centre, radius, &mut ws.env)? else {
+            let Some(env_groups) = self.environment(center, radius, &mut ws.env)? else {
                 continue;
             };
             self.score_environment(
-                centre,
+                center,
                 basis,
                 (radius, wide),
                 &env_groups,
                 cap,
-                per_centre,
+                per_center,
                 ws,
                 &mut top,
             )?;
-            if per_centre {
+            if per_center {
                 kept.append(&mut top);
             }
         }
-        Ok(if per_centre { kept } else { top })
+        Ok(if per_center { kept } else { top })
     }
 
     #[allow(clippy::too_many_arguments)]
     fn score_environment(
         &self,
-        centre: usize,
+        center: usize,
         basis: &[u32],
         (radius, wide): (Option<f64>, bool),
         env_groups: &Groups,
@@ -971,7 +971,7 @@ impl Run<'_> {
         let prune = !*unpruned;
         #[cfg(not(test))]
         let prune = true;
-        relative_to_centre(env, relative);
+        relative_to_center(env, relative);
         let motif = &self.motif;
         let full = prune && top.len() >= cap;
         if full && self.radially_excluded(relative, env_groups, radii, top[cap - 1].score) {
@@ -1036,7 +1036,7 @@ impl Run<'_> {
                     radius,
                     wide,
                     score,
-                    centre,
+                    center,
                     rotation,
                     inverted,
                 },
@@ -1046,7 +1046,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Rotations about the centre keep radii, so every candidate of a centre scores at least the largest, over motif atoms, gap between its radius and the nearest radius of an environment atom of its label.
+    /// Rotations about the center keep radii, so every candidate of a center scores at least the largest, over motif atoms, gap between its radius and the nearest radius of an environment atom of its label.
     fn radially_excluded(
         &self,
         relative: &[Point],
@@ -1121,7 +1121,7 @@ impl Run<'_> {
     ) -> Found {
         let positions: Vec<Point> = local.iter().map(|&l| env.positions[l as usize]).collect();
         Found {
-            centre: env.indices[0] as usize,
+            center: env.indices[0] as usize,
             distance,
             rotation,
             inverted,
@@ -1152,10 +1152,10 @@ impl Run<'_> {
     }
 
     fn refine_one(&self, c: &Candidate, rank: u32, ws: &mut MotifWorkspace) -> Result<Found> {
-        let key = (c.centre, c.radius.map(f64::to_bits));
+        let key = (c.center, c.radius.map(f64::to_bits));
         if ws.cached != Some(key) {
             ws.cached = None;
-            ws.env_groups = self.environment(c.centre, c.radius, &mut ws.env)?;
+            ws.env_groups = self.environment(c.center, c.radius, &mut ws.env)?;
             ws.cached = ws.env_groups.is_some().then_some(key);
         }
         let Some(env_groups) = ws.env_groups.as_ref() else {
@@ -1163,7 +1163,7 @@ impl Run<'_> {
                 "a scored environment lost atoms of a motif label".into(),
             ));
         };
-        relative_to_centre(&ws.env, &mut ws.relative);
+        relative_to_center(&ws.env, &mut ws.relative);
         let s = if c.inverted { -1.0 } else { 1.0 };
         rotate_into(&mut ws.moved, &c.rotation, s, &ws.relative);
         for p in ws.moved.iter_mut() {
@@ -1174,7 +1174,7 @@ impl Run<'_> {
             ];
         }
         let fit = iterate_sub_about(
-            &self.motif.centred,
+            &self.motif.centered,
             &ws.moved,
             &self.ref_groups,
             env_groups,
@@ -1194,19 +1194,19 @@ impl Run<'_> {
         ))
     }
 
-    /// Principal-axes starts of the motif against the widened environment of every centre.
+    /// Principal-axes starts of the motif against the widened environment of every center.
     fn fallback(&self, ws: &mut MotifWorkspace) -> Result<Option<Found>> {
         let mut best: Option<Found> = None;
-        for centre in 0..self.points.len() {
-            if self.target_ids[centre] != self.central_id {
+        for center in 0..self.points.len() {
+            if self.target_ids[center] != self.central_id {
                 continue;
             }
             ws.cached = None;
-            let Some(env_groups) = self.environment(centre, None, &mut ws.env)? else {
+            let Some(env_groups) = self.environment(center, None, &mut ws.env)? else {
                 continue;
             };
-            let (env_centred, _) = centered(&ws.env.positions);
-            let mut starts = principal_axes(&self.motif.axes, &Axes::new(&env_centred));
+            let (env_centered, _) = centered(&ws.env.positions);
+            let mut starts = principal_axes(&self.motif.axes, &Axes::new(&env_centered));
             if self.cfg.invert {
                 let proper = starts.clone();
                 starts.extend(proper.into_iter().map(|s| Start {
@@ -1215,7 +1215,7 @@ impl Run<'_> {
                 }));
             }
             let (fit, _) = best_of_sub_starts(
-                &self.motif.centred,
+                &self.motif.centered,
                 &ws.env.positions,
                 &self.ref_groups,
                 &env_groups,
@@ -1252,10 +1252,10 @@ fn no_candidates<'r, 'a>(
         return Err(Error::Degenerate(cause.into()));
     }
     best_fallback(runs, ws)?
-        .ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
+        .ok_or_else(|| Error::Degenerate("no target atom can serve as a center".into()))
 }
 
-/// The principal-axes fallback of the run with the lowest distance (ties to the earlier one), or `None` when no target atom can serve as a centre.
+/// The principal-axes fallback of the run with the lowest distance (ties to the earlier one), or `None` when no target atom can serve as a center.
 fn best_fallback<'r, 'a>(
     runs: &'r [Run<'a>],
     ws: &mut MotifWorkspace,
@@ -1337,11 +1337,11 @@ mod tests {
         (target, labels, planted)
     }
 
-    fn far_atoms(rng: &mut ChaCha8Rng, n: usize, centre: Point, labels: &[u8]) -> Vec<(Point, u8)> {
+    fn far_atoms(rng: &mut ChaCha8Rng, n: usize, center: Point, labels: &[u8]) -> Vec<(Point, u8)> {
         let mut out = Vec::new();
         while out.len() < n {
-            let p: Point = std::array::from_fn(|k| rng.gen_range(-6.0..6.0) + centre[k]);
-            let d = norm(sub(p, centre));
+            let p: Point = std::array::from_fn(|k| rng.gen_range(-6.0..6.0) + center[k]);
+            let d = norm(sub(p, center));
             if d > 2.5 {
                 out.push((p, labels[rng.gen_range(0..labels.len())]));
             }
@@ -1378,7 +1378,7 @@ mod tests {
         MotifSearch::new()
             .with_cutoff_factor(factor)
             .unwrap()
-            .align_labelled(
+            .align_labeled(
                 &case.0,
                 &case.1,
                 &case.2,
@@ -1431,7 +1431,7 @@ mod tests {
                 }
                 (motif, ml, host, hl)
             };
-            for per_centre in [false, true] {
+            for per_center in [false, true] {
                 let collect = |unpruned: bool| {
                     let mut ws = MotifWorkspace {
                         unpruned,
@@ -1439,7 +1439,7 @@ mod tests {
                     };
                     search
                         .with_run(&motif, &ml, &host, &hl, None, |runs, _| {
-                            runs[0].candidates(runs[0].motif.plain_basis(), per_centre, &mut ws)
+                            runs[0].candidates(runs[0].motif.plain_basis(), per_center, &mut ws)
                         })
                         .unwrap()
                 };
@@ -1447,7 +1447,7 @@ mod tests {
                 assert_eq!(pruned.len(), full.len(), "case {case}");
                 for (p, q) in pruned.iter().zip(&full) {
                     assert_eq!(p.score, q.score, "case {case}");
-                    assert_eq!(p.centre, q.centre, "case {case}");
+                    assert_eq!(p.center, q.center, "case {case}");
                     assert_eq!(p.rotation, q.rotation, "case {case}");
                     assert_eq!(p.inverted, q.inverted, "case {case}");
                 }
@@ -1461,11 +1461,11 @@ mod tests {
         let search = MotifSearch::new().with_invert(true);
         for s in [1.0, -1.0] {
             let (motif, ml) = two_label_motif(&mut rng);
-            let centre = [0.5, -1.0, 2.0];
-            let others = far_atoms(&mut rng, 52, centre, b"ABC");
-            let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, centre);
+            let center = [0.5, -1.0, 2.0];
+            let others = far_atoms(&mut rng, 52, center, b"ABC");
+            let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, center);
             let result = search
-                .align_labelled(
+                .align_labeled(
                     &motif,
                     &ml,
                     &target,
@@ -1499,7 +1499,7 @@ mod tests {
             labels.insert(at, b'o');
             let planted: Vec<u32> = (0..5u32).filter(|&i| i as usize != at).collect();
             let result = search
-                .align_labelled(
+                .align_labeled(
                     &motif,
                     &ml,
                     &target,
@@ -1573,7 +1573,7 @@ mod tests {
         let planted: Vec<u32> = slots[..8].to_vec();
         let result = MotifSearch::new()
             .with_invert(true)
-            .align_labelled(
+            .align_labeled(
                 &motif,
                 &ml,
                 &target,
@@ -1590,7 +1590,7 @@ mod tests {
         assert!(result.apply(&target).is_err());
         let boxed_first = MotifSearch::new()
             .with_invert(true)
-            .align_labelled(
+            .align_labeled(
                 &target,
                 &tl,
                 &motif,
@@ -1652,10 +1652,10 @@ mod tests {
         let search = MotifSearch::new();
         let mut ws = MotifWorkspace::default();
         let straight = search
-            .align_labelled(&motif, &ml, &target, &tl, None, &mut ws)
+            .align_labeled(&motif, &ml, &target, &tl, None, &mut ws)
             .unwrap();
         let flipped = search
-            .align_labelled(&target, &tl, &motif, &ml, None, &mut ws)
+            .align_labeled(&target, &tl, &motif, &ml, None, &mut ws)
             .unwrap();
         assert!(flipped.swapped && !straight.swapped);
         assert!(flipped.distance < 1e-8);
@@ -1672,7 +1672,7 @@ mod tests {
         let mut ws = MotifWorkspace::default();
         let only_a = vec![b'A'; 20];
         assert!(matches!(
-            search.align_labelled(&motif, &ml, &big, &only_a, None, &mut ws),
+            search.align_labeled(&motif, &ml, &big, &only_a, None, &mut ws),
             Err(Error::InvalidGroups(_))
         ));
         let mixed: Vec<u8> = (0..20)
@@ -1680,7 +1680,7 @@ mod tests {
             .collect();
         let tiny = Cell::new([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]]).unwrap();
         assert!(matches!(
-            search.align_labelled(&motif, &ml, &big, &mixed, Some(&tiny), &mut ws),
+            search.align_labeled(&motif, &ml, &big, &mixed, Some(&tiny), &mut ws),
             Err(Error::InvalidParameter(_))
         ));
     }
@@ -1696,12 +1696,12 @@ mod tests {
         for (motif, ml) in [diatomic, triatomic] {
             for seed in 0..50u64 {
                 let mut rng = ChaCha8Rng::seed_from_u64(900 + seed);
-                let centre = [0.5, -1.0, 2.0];
-                let others = far_atoms(&mut rng, 40, centre, b"ABC");
+                let center = [0.5, -1.0, 2.0];
+                let others = far_atoms(&mut rng, 40, center, b"ABC");
                 let s = if seed % 2 == 0 { 1.0 } else { -1.0 };
-                let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, centre);
+                let (target, tl, planted) = plant(&mut rng, &motif, &ml, others, s, center);
                 let result = search
-                    .align_labelled(
+                    .align_labeled(
                         &motif,
                         &ml,
                         &target,
@@ -1727,7 +1727,7 @@ mod tests {
         let others = far_atoms(&mut rng, 10, [0.0; 3], b"A");
         let (target, tl, _) = plant(&mut rng, &single, &sl, others, 1.0, [1.0, 1.0, 1.0]);
         let lax = MotifSearch::new()
-            .align_labelled(
+            .align_labeled(
                 &single,
                 &sl,
                 &target,
@@ -1737,7 +1737,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(lax.source, Source::Fallback);
-        let strict = MotifSearch::new().with_strict(true).align_labelled(
+        let strict = MotifSearch::new().with_strict(true).align_labeled(
             &single,
             &sl,
             &target,
@@ -1754,8 +1754,8 @@ mod tests {
         for seed in 0..30u64 {
             let mut rng = ChaCha8Rng::seed_from_u64(500 + seed);
             let (motif, ml) = two_label_motif(&mut rng);
-            let (centred, _) = centered(&motif);
-            let central = central_atom(&centred);
+            let (centered, _) = centered(&motif);
+            let central = central_atom(&centered);
             let r_max = motif
                 .iter()
                 .map(|&p| norm(sub(p, motif[central])))
@@ -1784,7 +1784,7 @@ mod tests {
             let (target, tl, planted) =
                 plant(&mut rng, &moved_motif, &ml, moved_others, 1.0, [0.0; 3]);
             let result = search
-                .align_labelled(
+                .align_labeled(
                     &motif,
                     &ml,
                     &target,
@@ -1799,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_occurrences_resolve_to_the_lower_centre() {
+    fn identical_occurrences_resolve_to_the_lower_center() {
         let motif: Vec<Point> = vec![
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
@@ -1811,7 +1811,7 @@ mod tests {
         target.extend(motif.iter().map(|p| [p[0] + 16.0, p[1], p[2]]));
         let tl = vec![b'A'; 8];
         let result = MotifSearch::new()
-            .align_labelled(
+            .align_labeled(
                 &motif,
                 &ml,
                 &target,
@@ -1839,7 +1839,7 @@ mod tests {
             Err(Error::InvalidParameter(_))
         ));
         assert!(matches!(
-            g().with_n_per_centre(0),
+            g().with_n_per_center(0),
             Err(Error::InvalidParameter(_))
         ));
         assert!(matches!(
@@ -1853,7 +1853,7 @@ mod tests {
             .unwrap()
             .with_n_frames(1)
             .unwrap()
-            .with_n_per_centre(1)
+            .with_n_per_center(1)
             .unwrap()
             .with_invert(false);
         assert_eq!(
@@ -1861,7 +1861,7 @@ mod tests {
                 ok.k_ref(),
                 ok.cutoff_factor(),
                 ok.n_frames(),
-                ok.n_per_centre(),
+                ok.n_per_center(),
                 ok.invert()
             ),
             (2, 1.0, 1, 1, false)
@@ -1873,7 +1873,7 @@ mod tests {
                 d.k_ref(),
                 d.cutoff_factor(),
                 d.n_frames(),
-                d.n_per_centre(),
+                d.n_per_center(),
                 d.max_iter(),
                 d.strict()
             ),
@@ -1897,7 +1897,7 @@ mod tests {
         }
         assert_eq!(target.len(), 120);
         let found = MotifSearch::new()
-            .find_all_labelled(
+            .find_all_labeled(
                 &motif,
                 &ml,
                 &target,
@@ -1917,7 +1917,7 @@ mod tests {
     }
 
     #[test]
-    fn find_all_symmetric_partial_motif_shares_centre() {
+    fn find_all_symmetric_partial_motif_shares_center() {
         let motif: Vec<Point> = vec![
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],
@@ -1935,7 +1935,7 @@ mod tests {
         let (ml, tl) = (vec![b'A'; 4], vec![b'A'; 7]);
         let search = |max_overlap| {
             let found = MotifSearch::new()
-                .find_all_labelled(
+                .find_all_labeled(
                     &motif,
                     &ml,
                     &target,
@@ -1971,7 +1971,7 @@ mod tests {
         let ml = vec![b'A'; 3];
         let target = motif.clone();
         let call = |max_rmsd, top_k, overlap| {
-            MotifSearch::new().find_all_labelled(
+            MotifSearch::new().find_all_labeled(
                 &motif,
                 &ml,
                 &target,
@@ -2062,7 +2062,7 @@ mod tests {
             search.align_many(&far, &[], &opts(None)),
             Err(Error::OutOfRange)
         );
-        let misplaced = MotifSearch::new().with_centres(vec![99]).unwrap();
+        let misplaced = MotifSearch::new().with_centers(vec![99]).unwrap();
         assert!(matches!(
             misplaced.align_many(&m, &[], &opts(None)),
             Err(Error::InvalidParameter(_))
@@ -2226,7 +2226,7 @@ mod tests {
         let search = MotifSearch::new()
             .with_cutoff_factor(2.2)
             .unwrap()
-            .with_centres(vec![0, 1])
+            .with_centers(vec![0, 1])
             .unwrap();
         let best = search.align(&m, &t).unwrap();
         let all = search.find_all(&m, &t, 1.5).unwrap();

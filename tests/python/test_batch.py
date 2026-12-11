@@ -134,9 +134,9 @@ def test_invalid_batches_raise_error(structures):
     bad[1, 2, 0] = np.inf
     with pytest.raises(congrust.Error):
         aligner.pairwise(bad)
-    labelled = congrust.Structure(references[0], [0, 0, 0, 1, 1, 1, 1, 1])
+    labeled = congrust.Structure(references[0], [0, 0, 0, 1, 1, 1, 1, 1])
     with pytest.raises(congrust.Error):
-        aligner.align_many(labelled, targets)
+        aligner.align_many(labeled, targets)
 
 
 def test_errors_name_the_offending_index(structures):
@@ -183,7 +183,7 @@ def test_ase_input_agrees(structures):
     np.testing.assert_array_equal(from_array.rotation, from_atoms.rotation)
 
 
-def test_unlabelled_adapts_to_each_call(rng):
+def test_unlabeled_adapts_to_each_call(rng):
     aligner = congrust.IterativeAlign()
     for n in (4, 9):
         a = random_cluster(rng, n)

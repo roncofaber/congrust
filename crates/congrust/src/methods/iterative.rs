@@ -1,4 +1,4 @@
-use crate::aligner::{public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
@@ -31,7 +31,7 @@ public_aligner! {
 
 impl IterativeAlign {
     pub fn new() -> Self {
-        Self(Labelled::from_kernel(IterativeKernel::new(Groups::single(
+        Self(Labeled::from_kernel(IterativeKernel::new(Groups::single(
             0,
         ))))
     }
@@ -81,7 +81,7 @@ impl Recompose for IterativeKernel {
 
 #[derive(Debug, Clone)]
 pub(crate) struct IterativePrepared {
-    centred: Vec<Point>,
+    centered: Vec<Point>,
     centroid: Point,
     axes: Axes,
 }
@@ -114,11 +114,11 @@ impl GroupAligner for IterativeKernel {
             return Err(Error::Empty);
         }
         check_finite(structure)?;
-        let (centred, centroid) = centered(structure);
-        check_magnitude(&centred, &centroid)?;
-        let axes = Axes::new(&centred);
+        let (centered, centroid) = centered(structure);
+        check_magnitude(&centered, &centroid)?;
+        let axes = Axes::new(&centered);
         Ok(IterativePrepared {
-            centred,
+            centered,
             centroid,
             axes,
         })
@@ -143,16 +143,16 @@ impl GroupAligner for IterativeKernel {
             }));
         }
         let best = best_of_starts(
-            &reference.centred,
-            &target.centred,
+            &reference.centered,
+            &target.centered,
             &self.groups,
             &starts,
             self.max_iter,
             ws,
         )?;
-        Ok(best.finish_centred(
-            &reference.centred,
-            &target.centred,
+        Ok(best.finish_centered(
+            &reference.centered,
+            &target.centered,
             reference.centroid,
             target.centroid,
         ))

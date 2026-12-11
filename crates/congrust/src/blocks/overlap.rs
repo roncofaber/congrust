@@ -125,7 +125,7 @@ pub fn spherical_harmonics(lmax: usize, point: Point, out: &mut [Complex64]) {
     }
 }
 
-/// Per-atom radii and spherical harmonics of a centred structure; row `i` of `values` has length `(lmax + 1)^2`.
+/// Per-atom radii and spherical harmonics of a centered structure; row `i` of `values` has length `(lmax + 1)^2`.
 #[derive(Debug, Clone)]
 pub struct Harmonics {
     pub lmax: usize,
@@ -134,11 +134,11 @@ pub struct Harmonics {
 }
 
 impl Harmonics {
-    pub fn new(centred: &[Point], lmax: usize) -> Harmonics {
+    pub fn new(centered: &[Point], lmax: usize) -> Harmonics {
         let width = (lmax + 1) * (lmax + 1);
-        let mut radii = Vec::with_capacity(centred.len());
-        let mut values = vec![Complex64::new(0.0, 0.0); centred.len() * width];
-        for (p, row) in centred.iter().zip(values.chunks_exact_mut(width)) {
+        let mut radii = Vec::with_capacity(centered.len());
+        let mut values = vec![Complex64::new(0.0, 0.0); centered.len() * width];
+        for (p, row) in centered.iter().zip(values.chunks_exact_mut(width)) {
             radii.push(p[0].hypot(p[1]).hypot(p[2]));
             spherical_harmonics(lmax, *p, row);
         }

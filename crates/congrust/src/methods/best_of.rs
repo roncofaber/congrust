@@ -1,4 +1,4 @@
-use crate::aligner::{public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::Method;
 use crate::blocks::cell::Cell;
 use crate::blocks::groups::Groups;
@@ -74,11 +74,11 @@ pub(crate) enum AnyWorkspace {
 impl AnyKernel {
     fn aligner(&self) -> AnyAligner {
         match self {
-            AnyKernel::Iterative(m) => IterativeAlign(Labelled::from_kernel(m.clone())).into(),
-            AnyKernel::Spherical(m) => SphericalAlign(Labelled::from_kernel(m.clone())).into(),
-            AnyKernel::Frame(m) => FrameAlign(Labelled::from_kernel(m.clone())).into(),
-            AnyKernel::BranchBound(m) => BranchBoundAlign(Labelled::from_kernel(m.clone())).into(),
-            AnyKernel::Periodic(m) => PeriodicAlign(Labelled::from_kernel(m.clone())).into(),
+            AnyKernel::Iterative(m) => IterativeAlign(Labeled::from_kernel(m.clone())).into(),
+            AnyKernel::Spherical(m) => SphericalAlign(Labeled::from_kernel(m.clone())).into(),
+            AnyKernel::Frame(m) => FrameAlign(Labeled::from_kernel(m.clone())).into(),
+            AnyKernel::BranchBound(m) => BranchBoundAlign(Labeled::from_kernel(m.clone())).into(),
+            AnyKernel::Periodic(m) => PeriodicAlign(Labeled::from_kernel(m.clone())).into(),
         }
     }
 
@@ -303,7 +303,7 @@ impl BestOf {
             ));
         }
         let members = members.iter().map(AnyAligner::kernel).collect();
-        Ok(Self(Labelled::from_kernel(BestOfKernel { members })))
+        Ok(Self(Labeled::from_kernel(BestOfKernel { members })))
     }
 
     /// The members in the order they run, with the settings they were given.

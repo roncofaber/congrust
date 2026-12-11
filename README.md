@@ -1,6 +1,6 @@
 # congrust
 
-`congrust` is a package for the fast alignment of atomic structures. It finds the translation, rotation, optional inversion and atom permutation that best bring one structure onto another by minimising the RMSD, or for common parts the largest set of atoms that match within a tolerance. It is a Rust library with Python bindings. It handles clusters, periodic cells, motifs inside larger structures and common parts of two structures.
+`congrust` is a package for the fast alignment of atomic structures. It finds the translation, rotation, optional inversion and atom permutation that best bring one structure onto another by minimizing the RMSD, or for common parts the largest set of atoms that match within a tolerance. It is a Rust library with Python bindings. It handles clusters, periodic cells, motifs inside larger structures and common parts of two structures.
 
 ## Install
 

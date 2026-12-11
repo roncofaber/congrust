@@ -31,7 +31,7 @@ pub trait Aligner: Sync {
     ) -> Result<Alignments>;
 }
 
-/// The group-parameterised kernels that the batch functions drive; the public aligners wrap them.
+/// The group-parameterized kernels that the batch functions drive; the public aligners wrap them.
 pub(crate) trait GroupAligner: Sync {
     type Prepared: Send + Sync;
     type Workspace: Send;
@@ -162,12 +162,12 @@ macro_rules! builders {
 }
 pub(crate) use builders;
 
-/// Declares a public aligner as a wrapper around the cached labelled form of its kernel.
+/// Declares a public aligner as a wrapper around the cached labeled form of its kernel.
 macro_rules! public_aligner {
     ($(#[$meta:meta])* $name:ident($kernel:ty)) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
-        pub struct $name(pub(crate) $crate::aligner::Labelled<$kernel>);
+        pub struct $name(pub(crate) $crate::aligner::Labeled<$kernel>);
 
         impl $crate::aligner::Aligner for $name {
             fn align(
@@ -204,30 +204,30 @@ type Key = (Vec<u32>, Option<[u64; 9]>);
 
 const CACHE_LIMIT: usize = 256;
 
-/// An aligner over labelled structures: a kernel template whose group-parameterised copies are cached per composition, so repeated calls with the same label counts do not rebuild tables.
-pub(crate) struct Labelled<K: Recompose + GroupAligner> {
+/// An aligner over labeled structures: a kernel template whose group-parameterized copies are cached per composition, so repeated calls with the same label counts do not rebuild tables.
+pub(crate) struct Labeled<K: Recompose + GroupAligner> {
     template: K,
     cache: Mutex<HashMap<Key, Arc<K>>>,
 }
 
-impl<K: Recompose + GroupAligner> Clone for Labelled<K> {
+impl<K: Recompose + GroupAligner> Clone for Labeled<K> {
     fn clone(&self) -> Self {
-        Labelled::from_kernel(self.template.clone())
+        Labeled::from_kernel(self.template.clone())
     }
 }
 
-impl<K: Recompose + GroupAligner + std::fmt::Debug> std::fmt::Debug for Labelled<K> {
+impl<K: Recompose + GroupAligner + std::fmt::Debug> std::fmt::Debug for Labeled<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Labelled")
+        f.debug_struct("Labeled")
             .field("template", &self.template)
             .finish_non_exhaustive()
     }
 }
 
-impl<K: Recompose + GroupAligner> Labelled<K> {
+impl<K: Recompose + GroupAligner> Labeled<K> {
     /// Wraps `template`, whose own groups are ignored.
     pub(crate) fn from_kernel(template: K) -> Self {
-        Labelled {
+        Labeled {
             template,
             cache: Mutex::new(HashMap::new()),
         }
@@ -238,11 +238,11 @@ impl<K: Recompose + GroupAligner> Labelled<K> {
     }
 
     pub(crate) fn map(self, f: impl FnOnce(K) -> K) -> Self {
-        Labelled::from_kernel(f(self.template))
+        Labeled::from_kernel(f(self.template))
     }
 
     pub(crate) fn try_map(self, f: impl FnOnce(K) -> Result<K>) -> Result<Self> {
-        Ok(Labelled::from_kernel(f(self.template)?))
+        Ok(Labeled::from_kernel(f(self.template)?))
     }
 
     fn check_cell(&self, has_cell: bool) -> Result<()> {
@@ -506,7 +506,7 @@ fn per_atom(ids: &[u32], label_weights: &[f64]) -> Vec<f64> {
     ids.iter().map(|&id| label_weights[id as usize]).collect()
 }
 
-impl<K: Recompose + GroupAligner> Labelled<K> {
+impl<K: Recompose + GroupAligner> Labeled<K> {
     fn check_weights(&self) -> Result<()> {
         match self.template.weights_unsupported() {
             Some(name) => Err(Error::InvalidParameter(format!(
@@ -517,7 +517,7 @@ impl<K: Recompose + GroupAligner> Labelled<K> {
     }
 }
 
-impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
+impl<K: Recompose + GroupAligner> Aligner for Labeled<K> {
     fn align(&self, reference: &Structure, target: &Structure) -> Result<Alignment> {
         let canonical = Canonical::new(reference, target)?;
         self.check_cell(canonical.cell.is_some())?;

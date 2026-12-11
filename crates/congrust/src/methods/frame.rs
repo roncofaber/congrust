@@ -1,4 +1,4 @@
-use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{builders, public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::{Method, Source};
 use crate::blocks::cell::Cell;
 use crate::blocks::cshda;
@@ -19,7 +19,7 @@ public_aligner! {
 
 impl FrameAlign {
     pub fn new() -> Self {
-        Self(Labelled::from_kernel(FrameKernel::new(Groups::single(0))))
+        Self(Labeled::from_kernel(FrameKernel::new(Groups::single(0))))
     }
 
     pub fn k_ref(&self) -> usize {
@@ -104,7 +104,7 @@ impl FrameKernel {
         }
     }
 
-    /// Number of reference atoms nearest the centroid whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the centre, a longer basis is searched as well and its result kept only if it fits better.
+    /// Number of reference atoms nearest the centroid whose ordered pairs define reference frames; when these hold too few pairs at an angle of 30 to 150 degrees from the center, a longer basis is searched as well and its result kept only if it fits better.
     pub fn with_k_ref(mut self, k_ref: usize) -> Result<Self> {
         if k_ref < 2 {
             return Err(Error::InvalidParameter(format!(
@@ -184,7 +184,7 @@ impl FrameKernel {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FramePrepared {
-    centred: Vec<Point>,
+    centered: Vec<Point>,
     centroid: Point,
     axes: Axes,
     by_radius: Vec<u32>,
@@ -296,7 +296,7 @@ impl PairLimits {
     };
 }
 
-/// The reference seen from its central atom, as far as candidate rotations need it: positions relative to the centre, label ids, the basis atoms whose ordered pairs define frames, and the axis atom when the structure is collinear with the centre.
+/// The reference seen from its central atom, as far as candidate rotations need it: positions relative to the center, label ids, the basis atoms whose ordered pairs define frames, and the axis atom when the structure is collinear with the center.
 pub(super) struct RefBasis<'a> {
     pub relative: &'a [Point],
     pub ids: &'a [u32],
@@ -304,7 +304,7 @@ pub(super) struct RefBasis<'a> {
     pub axis: Option<(Point, u32)>,
 }
 
-/// Candidate rotations of one environment (target atoms relative to the centre, `near` listing the usable ones) in generation order, proper before mirrored for each frame. A reference with two independent directions yields one rotation per matched pair of basis atoms and target atoms; a collinear one only has its axis, which is mapped onto the best matching target directions, the rotation about the axis being irrelevant.
+/// Candidate rotations of one environment (target atoms relative to the center, `near` listing the usable ones) in generation order, proper before mirrored for each frame. A reference with two independent directions yields one rotation per matched pair of basis atoms and target atoms; a collinear one only has its axis, which is mapped onto the best matching target directions, the rotation about the axis being irrelevant.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidate_rotations(
     reference: &RefBasis<'_>,
@@ -406,19 +406,19 @@ impl GroupAligner for FrameKernel {
             return Err(Error::Empty);
         }
         check_finite(structure)?;
-        let (centred, centroid) = centered(structure);
-        check_magnitude(&centred, &centroid)?;
-        let axes = Axes::new(&centred);
-        let mut by_radius: Vec<u32> = (0..centred.len() as u32)
-            .filter(|&i| norm(centred[i as usize]) > MIN_RADIUS)
+        let (centered, centroid) = centered(structure);
+        check_magnitude(&centered, &centroid)?;
+        let axes = Axes::new(&centered);
+        let mut by_radius: Vec<u32> = (0..centered.len() as u32)
+            .filter(|&i| norm(centered[i as usize]) > MIN_RADIUS)
             .collect();
         by_radius.sort_by(|&i, &j| {
-            norm(centred[i as usize])
-                .total_cmp(&norm(centred[j as usize]))
+            norm(centered[i as usize])
+                .total_cmp(&norm(centered[j as usize]))
                 .then(i.cmp(&j))
         });
         Ok(FramePrepared {
-            centred,
+            centered,
             centroid,
             axes,
             by_radius,
@@ -437,16 +437,16 @@ impl GroupAligner for FrameKernel {
     ) -> Result<Alignment> {
         let n_atoms = self.groups.n_atoms();
         for prepared in [reference, target] {
-            if prepared.centred.len() != n_atoms {
+            if prepared.centered.len() != n_atoms {
                 return Err(Error::ShapeMismatch {
                     expected: n_atoms,
-                    found: prepared.centred.len(),
+                    found: prepared.centered.len(),
                 });
             }
         }
         let plain = reference.by_radius.len().min(self.k_ref);
         let found = self.search(reference, target, &reference.by_radius[..plain], ws)?;
-        let extended = basis_len(&reference.by_radius, &reference.centred, self.k_ref);
+        let extended = basis_len(&reference.by_radius, &reference.centered, self.k_ref);
         let extended = if extended > plain {
             self.search(reference, target, &reference.by_radius[..extended], ws)?
         } else {
@@ -458,9 +458,9 @@ impl GroupAligner for FrameKernel {
             (None, Some(e)) => e,
             (None, None) => self.fallback(reference, target, ws)?,
         };
-        Ok(best.finish_centred(
-            &reference.centred,
-            &target.centred,
+        Ok(best.finish_centered(
+            &reference.centered,
+            &target.centered,
             reference.centroid,
             target.centroid,
         ))
@@ -468,7 +468,7 @@ impl GroupAligner for FrameKernel {
 }
 
 impl FrameKernel {
-    /// Refines the best `n_frames` frame candidates of the reference `basis` on the centred structures; `None` when the basis gives no candidate.
+    /// Refines the best `n_frames` frame candidates of the reference `basis` on the centered structures; `None` when the basis gives no candidate.
     fn search(
         &self,
         reference: &FramePrepared,
@@ -487,12 +487,12 @@ impl FrameKernel {
         starts.clear();
         let r_max = basis
             .iter()
-            .map(|&i| norm(reference.centred[i as usize]))
+            .map(|&i| norm(reference.centered[i as usize]))
             .fold(0.0, f64::max);
         let cutoff = (self.cutoff_factor + CUTOFF_SLACK) * r_max;
         near.clear();
-        near.extend((0..target.centred.len() as u32).filter(|&p| {
-            let r = norm(target.centred[p as usize]);
+        near.extend((0..target.centered.len() as u32).filter(|&p| {
+            let r = norm(target.centered[p as usize]);
             r > MIN_RADIUS && r <= cutoff
         }));
         self.score_candidates(reference, target, basis, near, scratch)?;
@@ -509,8 +509,8 @@ impl FrameKernel {
             ..c.start
         }));
         best_of_starts(
-            &reference.centred,
-            &target.centred,
+            &reference.centered,
+            &target.centered,
             &self.groups,
             starts,
             self.max_iter,
@@ -545,8 +545,8 @@ impl FrameKernel {
             s.source = Source::Fallback;
         }
         best_of_starts(
-            &reference.centred,
-            &target.centred,
+            &reference.centered,
+            &target.centered,
             &self.groups,
             starts,
             self.max_iter,
@@ -604,14 +604,17 @@ impl FrameKernel {
         };
         let near_norms: Vec<f64> = near
             .iter()
-            .map(|&p| norm(target.centred[p as usize]))
+            .map(|&p| norm(target.centered[p as usize]))
             .collect();
         for &i in basis {
             for &j in basis {
                 if i == j {
                     continue;
                 }
-                let (ai, aj) = (reference.centred[i as usize], reference.centred[j as usize]);
+                let (ai, aj) = (
+                    reference.centered[i as usize],
+                    reference.centered[j as usize],
+                );
                 let Some(fa) = frame(ai, aj) else {
                     continue;
                 };
@@ -620,14 +623,14 @@ impl FrameKernel {
                     pairs,
                     near,
                     &near_norms,
-                    &target.centred,
+                    &target.centered,
                     |p| self.labels[p as usize],
                     (self.labels[i as usize], self.labels[j as usize]),
                     (ri, rj, dij),
                     PairLimits::UNBOUNDED,
                 );
                 for &(_, p, q) in pairs.iter() {
-                    let Some(fb) = frame(target.centred[p as usize], target.centred[q as usize])
+                    let Some(fb) = frame(target.centered[p as usize], target.centered[q as usize])
                     else {
                         continue;
                     };
@@ -638,10 +641,10 @@ impl FrameKernel {
                             proper_rotation(&fa, &fb)
                         };
                         let s = if inverted { -1.0 } else { 1.0 };
-                        rotate_into(rotated, &rotation, s, &target.centred);
+                        rotate_into(rotated, &rotation, s, &target.centered);
                         let score = if prune && top.len() >= self.n_frames {
                             let Some(score) = cshda::distance_below(
-                                &reference.centred,
+                                &reference.centered,
                                 rotated,
                                 &self.groups,
                                 &self.groups,
@@ -654,7 +657,7 @@ impl FrameKernel {
                             score
                         } else {
                             cshda::distance(
-                                &reference.centred,
+                                &reference.centered,
                                 rotated,
                                 &self.groups,
                                 &self.groups,

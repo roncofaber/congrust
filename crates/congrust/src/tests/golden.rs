@@ -29,7 +29,7 @@ fn transform(points: &[Point], r: &[[f64; 3]; 3], s: f64, shift: Point) -> Vec<P
         .collect()
 }
 
-fn cube_with_centre() -> Vec<Point> {
+fn cube_with_center() -> Vec<Point> {
     let mut pts = Vec::new();
     for x in [-1.0, 1.0] {
         for y in [-1.0, 1.0] {
@@ -87,7 +87,7 @@ fn pairs() -> Vec<(Vec<Point>, Vec<Point>, Vec<u8>)> {
         let target = scrambled(&mut rng, &reference, 6, s, noise);
         out.push((reference, target, two_labels(6, n)));
     }
-    let cube = cube_with_centre();
+    let cube = cube_with_center();
     let target = scrambled(&mut rng, &cube, 8, 1.0, 0.0);
     out.push((cube.clone(), target, two_labels(8, 9)));
     let target = scrambled(&mut rng, &cube, 8, -1.0, 0.05);
@@ -250,7 +250,7 @@ fn inverse_round_trips() {
     }
 }
 
-fn labelled<'a>(positions: &'a [Point], labels: &[&str]) -> Structure<'a> {
+fn labeled<'a>(positions: &'a [Point], labels: &[&str]) -> Structure<'a> {
     Structure::new(positions).with_labels(labels).unwrap()
 }
 
@@ -269,7 +269,7 @@ fn label_order_independent() {
         sorted_order.sort_by_key(|&k| shuffled_labels[k] != "O");
         let sorted: Vec<Point> = sorted_order.iter().map(|&k| shuffled[k]).collect();
         let sorted_labels: Vec<&str> = sorted_order.iter().map(|&k| shuffled_labels[k]).collect();
-        let reference_structure = labelled(&reference, &labels);
+        let reference_structure = labeled(&reference, &labels);
         let spherical = SphericalAlign::new(1.0, 8).unwrap();
         for aligner in [
             &IterativeAlign::new() as &dyn Aligner,
@@ -277,10 +277,10 @@ fn label_order_independent() {
             &FrameAlign::new(),
         ] {
             let a = aligner
-                .align(&reference_structure, &labelled(&shuffled, &shuffled_labels))
+                .align(&reference_structure, &labeled(&shuffled, &shuffled_labels))
                 .unwrap();
             let b = aligner
-                .align(&reference_structure, &labelled(&sorted, &sorted_labels))
+                .align(&reference_structure, &labeled(&sorted, &sorted_labels))
                 .unwrap();
             assert_eq!(a.distance().to_bits(), b.distance().to_bits(), "pair {i}");
             assert_eq!(a.rotation(), b.rotation());
@@ -407,11 +407,11 @@ fn errors_name_the_problem_and_degenerate_inputs_return() {
     let aligner = IterativeAlign::new();
     let message = |result: Result<Alignment, Error>| result.unwrap_err().to_string();
 
-    let a = labelled(&points, &["x", "x", "x", "y"]);
-    let b = labelled(&points, &["x", "x", "y", "y"]);
+    let a = labeled(&points, &["x", "x", "x", "y"]);
+    let b = labeled(&points, &["x", "x", "y", "y"]);
     let text = message(aligner.align(&a, &b));
     assert!(text.contains("[3, 1]") && text.contains("[2, 2]"), "{text}");
-    let c = labelled(&points, &["x", "x", "x", "z"]);
+    let c = labeled(&points, &["x", "x", "x", "z"]);
     assert!(message(aligner.align(&a, &c)).contains("[3, 1]"));
 
     let mixed = Structure::new(&points).with_labels(&[
@@ -496,7 +496,7 @@ fn non_contiguous_labels_match_index_groups_bit_for_bit() {
         let target: Vec<Point> = (0..5)
             .map(|_| std::array::from_fn(|_| rng.gen_range(-3.0..3.0)))
             .collect();
-        let (a, b) = (labelled(&reference, &labels), labelled(&target, &labels));
+        let (a, b) = (labeled(&reference, &labels), labeled(&target, &labels));
         let spherical = SphericalAlign::new(1.0, 8).unwrap();
         let cases = [
             (
@@ -596,12 +596,10 @@ fn uniform_weights_scale() {
     for (i, (reference, target, labels)) in pairs().into_iter().enumerate().take(6) {
         let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
         let weights = vec![c; reference.len()];
-        let plain = (labelled(&reference, &labels), labelled(&target, &labels));
+        let plain = (labeled(&reference, &labels), labeled(&target, &labels));
         let heavy = (
-            labelled(&reference, &labels)
-                .with_weights(&weights)
-                .unwrap(),
-            labelled(&target, &labels),
+            labeled(&reference, &labels).with_weights(&weights).unwrap(),
+            labeled(&target, &labels),
         );
         for aligner in [
             &IterativeAlign::new() as &dyn Aligner,
@@ -648,14 +646,12 @@ fn weighted_fit_is_optimal() {
     let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
     let weighted = IterativeAlign::new()
         .align(
-            &labelled(&reference, &labels)
-                .with_weights(&integer)
-                .unwrap(),
-            &labelled(&target, &labels),
+            &labeled(&reference, &labels).with_weights(&integer).unwrap(),
+            &labeled(&target, &labels),
         )
         .unwrap();
     let unweighted = IterativeAlign::new()
-        .align(&labelled(&reference, &labels), &labelled(&target, &labels))
+        .align(&labeled(&reference, &labels), &labeled(&target, &labels))
         .unwrap();
     let identity: Vec<u32> = (0..8).collect();
     assert_eq!(weighted.permutation().0, identity);
@@ -715,14 +711,12 @@ fn weighted_changes_result() {
     ] {
         let weighted = aligner
             .align(
-                &labelled(&reference, &labels)
-                    .with_weights(&weights)
-                    .unwrap(),
-                &labelled(&target, &labels),
+                &labeled(&reference, &labels).with_weights(&weights).unwrap(),
+                &labeled(&target, &labels),
             )
             .unwrap();
         let plain = aligner
-            .align(&labelled(&reference, &labels), &labelled(&target, &labels))
+            .align(&labeled(&reference, &labels), &labeled(&target, &labels))
             .unwrap();
         let own = weighted_sum(
             &reference,
@@ -799,7 +793,7 @@ fn weight_errors_and_rules() {
     let w = [2.0, 2.0, 2.0, 1.0, 1.0, 1.0];
     let uneven = [2.0, 2.0, 3.0, 1.0, 1.0, 1.0];
     let heavier = [3.0, 3.0, 3.0, 1.0, 1.0, 1.0];
-    let plain = labelled(&points, &labels);
+    let plain = labeled(&points, &labels);
     let aligner = IterativeAlign::new();
     let text = message(aligner.align(&plain.clone().with_weights(&uneven).unwrap(), &plain));
     assert!(text.contains("differ within"), "{text}");
@@ -855,8 +849,8 @@ fn weighted_batches_match_single_aligns() {
         .take(5)
         .map(|(_, t, l)| (t.clone(), l.iter().map(|&l| names[l as usize]).collect()))
         .collect();
-    let reference_structure = labelled(reference, &labels).with_weights(&weights).unwrap();
-    let structures: Vec<Structure> = targets.iter().map(|(t, l)| labelled(t, l)).collect();
+    let reference_structure = labeled(reference, &labels).with_weights(&weights).unwrap();
+    let structures: Vec<Structure> = targets.iter().map(|(t, l)| labeled(t, l)).collect();
     let aligner = FrameAlign::new();
     for threads in [1, 24] {
         let opts = crate::BatchOptions {
@@ -881,7 +875,7 @@ fn weighted_batches_match_single_aligns() {
 
     let other: Vec<f64> = weights.iter().map(|w| w * 2.0).collect();
     let mut clashing = structures.clone();
-    clashing[3] = labelled(&targets[3].0, &targets[3].1)
+    clashing[3] = labeled(&targets[3].0, &targets[3].1)
         .with_weights(&other)
         .unwrap();
     let error = aligner
@@ -915,10 +909,8 @@ fn best_of_compares_members_under_the_weights() {
         let labels = two_labels(5, n);
         let weights = atom_weights(&labels, weights_by_label);
         let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
-        let a = labelled(&reference, &labels)
-            .with_weights(&weights)
-            .unwrap();
-        let b = labelled(&target, &labels);
+        let a = labeled(&reference, &labels).with_weights(&weights).unwrap();
+        let b = labeled(&target, &labels);
         let single: Vec<f64> = [
             IterativeAlign::new().align(&a, &b).unwrap().distance(),
             spherical.align(&a, &b).unwrap().distance(),
@@ -1137,10 +1129,8 @@ fn best_of_reports_winner_under_weights() {
         let labels = two_labels(5, n);
         let weights = atom_weights(&labels, weights_by_label);
         let labels: Vec<&str> = labels.iter().map(|&l| names[l as usize]).collect();
-        let a = labelled(&reference, &labels)
-            .with_weights(&weights)
-            .unwrap();
-        let b = labelled(&target, &labels);
+        let a = labeled(&reference, &labels).with_weights(&weights).unwrap();
+        let b = labeled(&target, &labels);
         let distances = [
             IterativeAlign::new().align(&a, &b).unwrap().distance(),
             spherical.align(&a, &b).unwrap().distance(),

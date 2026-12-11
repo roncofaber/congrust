@@ -148,12 +148,12 @@ fn symmetric_clusters_are_deterministic() {
         [0.0, 0.0, 1.0],
         [0.0, 0.0, -1.0],
     ];
-    let mut cube_centre: Vec<Point> = (0..8)
+    let mut cube_center: Vec<Point> = (0..8)
         .map(|k| std::array::from_fn(|a| if k >> a & 1 == 1 { 1.0 } else { -1.0 }))
         .collect();
-    cube_centre.push([0.0; 3]);
+    cube_center.push([0.0; 3]);
     let mut rng = ChaCha8Rng::seed_from_u64(17);
-    for shape in [octahedron, cube_centre] {
+    for shape in [octahedron, cube_center] {
         let n = shape.len();
         let mut coords = Vec::new();
         for _ in 0..4 {
@@ -374,7 +374,7 @@ fn zero_threads_is_an_error() {
 
 #[test]
 fn spherical_batch_is_thread_independent() {
-    let cube_and_centre: Vec<Point> = (0..9)
+    let cube_and_center: Vec<Point> = (0..9)
         .map(|i| {
             if i == 8 {
                 [0.0; 3]
@@ -400,9 +400,9 @@ fn spherical_batch_is_thread_independent() {
             .collect()
     };
     let mut refs = random(5, 20);
-    refs.extend(&cube_and_centre);
+    refs.extend(&cube_and_center);
     let mut tgts = random(4, 21);
-    tgts.extend(&cube_and_centre);
+    tgts.extend(&cube_and_center);
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
     let m = SphericalKernel::new(groups, 1.0, 6).unwrap();
     let rs = StructureSet::new(&refs, 9).unwrap();
@@ -415,7 +415,7 @@ fn spherical_batch_is_thread_independent() {
 
 #[test]
 fn frame_batch_is_thread_independent() {
-    let cube_and_centre: Vec<Point> = (0..9)
+    let cube_and_center: Vec<Point> = (0..9)
         .map(|i| {
             if i == 8 {
                 [0.0; 3]
@@ -441,9 +441,9 @@ fn frame_batch_is_thread_independent() {
             .collect()
     };
     let mut refs = random(5, 30);
-    refs.extend(&cube_and_centre);
+    refs.extend(&cube_and_center);
     let mut tgts = random(4, 31);
-    tgts.extend(&cube_and_centre);
+    tgts.extend(&cube_and_center);
     let groups = Groups::new(vec![(0..4).collect(), (4..9).collect()], 9).unwrap();
     let m = FrameKernel::new(groups);
     let rs = StructureSet::new(&refs, 9).unwrap();
@@ -634,9 +634,9 @@ fn best_of_batch_is_thread_independent() {
 
 const LABELS: [&str; N_ATOMS] = ["A", "A", "A", "A", "A", "B", "B", "B", "B", "C", "C", "C"];
 
-type Labelled = (Vec<Point>, Vec<&'static str>);
+type Labeled = (Vec<Point>, Vec<&'static str>);
 
-fn labelled_structures(count: usize, seed: u64) -> Vec<Labelled> {
+fn labeled_structures(count: usize, seed: u64) -> Vec<Labeled> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     (0..count)
         .map(|_| {
@@ -651,7 +651,7 @@ fn labelled_structures(count: usize, seed: u64) -> Vec<Labelled> {
         .collect()
 }
 
-fn view(set: &[Labelled]) -> Vec<Structure<'_>> {
+fn view(set: &[Labeled]) -> Vec<Structure<'_>> {
     set.iter()
         .map(|(p, l)| Structure::new(p).with_labels(l).unwrap())
         .collect()
@@ -666,7 +666,7 @@ fn with_threads(threads: usize) -> BatchOptions {
 
 #[test]
 fn align_many_matches_loop() {
-    let set = labelled_structures(9, 40);
+    let set = labeled_structures(9, 40);
     let structures = view(&set);
     let aligner = IterativeAlign::new();
     for threads in [1, 24] {
@@ -696,7 +696,7 @@ fn distance_after(alignment: &Alignment, target: &[Point], reference: &[Point]) 
 
 #[test]
 fn pairwise_matches_loop() {
-    let set = labelled_structures(7, 41);
+    let set = labeled_structures(7, 41);
     let structures = view(&set);
     let aligners: [&dyn Aligner; 2] = [&IterativeAlign::new(), &FrameAlign::new()];
     for (which, aligner) in aligners.into_iter().enumerate() {
@@ -740,8 +740,8 @@ fn pairwise_matches_loop() {
 
 #[test]
 fn pairwise_within_set_shape() {
-    let set = labelled_structures(5, 42);
-    let others = labelled_structures(3, 43);
+    let set = labeled_structures(5, 42);
+    let others = labeled_structures(3, 43);
     let (a, b) = (view(&set), view(&others));
     let aligner = IterativeAlign::new();
     let square = aligner
@@ -764,7 +764,7 @@ fn pairwise_within_set_shape() {
 
 #[test]
 fn batch_errors_name_the_structure() {
-    let mut set = labelled_structures(4, 44);
+    let mut set = labeled_structures(4, 44);
     set[3].1[0] = "Z";
     let structures = view(&set);
     let aligner = IterativeAlign::new();
@@ -785,7 +785,7 @@ fn batch_errors_name_the_structure() {
         assert!(err.to_string().contains("different label counts"), "{err}");
     }
 
-    let mut others = labelled_structures(3, 46);
+    let mut others = labeled_structures(3, 46);
     others[1].1[0] = "Z";
     let others = view(&others);
     let err = aligner
@@ -794,7 +794,7 @@ fn batch_errors_name_the_structure() {
     assert!(matches!(&err, Error::Other { index: 1, .. }), "{err}");
     assert!(err.to_string().contains("different label counts"), "{err}");
 
-    let plain = labelled_structures(3, 45);
+    let plain = labeled_structures(3, 45);
     let cell = Cell::new([[9.0, 0.0, 0.0], [0.0, 9.0, 0.0], [0.0, 0.0, 9.0]]).unwrap();
     let mut mixed = view(&plain);
     mixed[2] = mixed[2].clone().with_cell(cell);
@@ -927,7 +927,7 @@ fn new_batch_is_thread_independent_for_tied_optima() {
 
 #[test]
 fn distances_only_keeps_no_transforms() {
-    let set = labelled_structures(4, 46);
+    let set = labeled_structures(4, 46);
     let structures = view(&set);
     let aligner = IterativeAlign::new();
     let lean = BatchOptions {

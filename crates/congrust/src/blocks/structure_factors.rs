@@ -205,7 +205,7 @@ impl Factors {
             vec![zero; layout.dims[2]],
         ];
         let len = layout.modes.len();
-        let centre = len / 2;
+        let center = len / 2;
         let mut s = Vec::new();
         for group in groups.iter() {
             let mut acc = zeroed(len, zero)?;
@@ -226,7 +226,7 @@ impl Factors {
                 }
                 let mut last = None;
                 let mut t01 = zero;
-                for (mode, v) in layout.modes[..=centre].iter().zip(&mut acc[..=centre]) {
+                for (mode, v) in layout.modes[..=center].iter().zip(&mut acc[..=center]) {
                     let i = |a: usize| (mode.n[a] + nmax[a] as i32) as usize;
                     if last != Some((i(0), i(1))) {
                         last = Some((i(0), i(1)));
@@ -235,8 +235,8 @@ impl Factors {
                     *v += t01 * tables[2][i(2)];
                 }
             }
-            let (low, high) = acc.split_at_mut(centre + 1);
-            for (dst, src) in high.iter_mut().zip(low[..centre].iter().rev()) {
+            let (low, high) = acc.split_at_mut(center + 1);
+            for (dst, src) in high.iter_mut().zip(low[..center].iter().rev()) {
                 *dst = Complex64::new(src.re, 0.0 - src.im);
             }
             s.push(acc);
@@ -392,7 +392,7 @@ impl Workspace {
 
 /// Overlap of `a` with `b_rotated` translated by every grid translation:
 /// `(1/V) sum_k exp(-k^2 sigma^2) conj(S_a(k)) S_b(k) exp(-i k . t)`, equal to the periodic sum of
-/// normalised Gaussians of variance `2 sigma^2` over all atom pairs of equal group.
+/// normalized Gaussians of variance `2 sigma^2` over all atom pairs of equal group.
 pub fn overlap_grid(
     a: &Factors,
     b_rotated: &Factors,
@@ -443,7 +443,7 @@ fn key(x: f64) -> i64 {
     b ^ (((b >> 63) as u64) >> 1) as i64
 }
 
-/// Writes into `out` the largest key of each point's 3x3 neighbourhood within one periodic plane of `n1` rows of `n2`.
+/// Writes into `out` the largest key of each point's 3x3 neighborhood within one periodic plane of `n1` rows of `n2`.
 fn plane_max(vals: &[f64], n1: usize, n2: usize, row_max: &mut Vec<i64>, out: &mut Vec<i64>) {
     row_max.resize(n1 * n2, 0);
     out.resize(n1 * n2, 0);
@@ -468,9 +468,9 @@ fn plane_max(vals: &[f64], n1: usize, n2: usize, row_max: &mut Vec<i64>, out: &m
 }
 
 /// Periodic 3D local maxima of the grid, largest first. Ties are broken towards the lower flat
-/// index: of two equal neighbouring values only the lower-index one is a peak. The 3x3x3
-/// neighbourhood maximum, built from separable passes, selects the candidates, which are then
-/// checked against their 26 neighbours.
+/// index: of two equal neighboring values only the lower-index one is a peak. The 3x3x3
+/// neighborhood maximum, built from separable passes, selects the candidates, which are then
+/// checked against their 26 neighbors.
 pub fn peaks(grid: &Grid3, n: usize, ws: &mut PeakWorkspace) -> Vec<([usize; 3], f64)> {
     let [n0, n1, n2] = grid.dims;
     let v = &grid.values;
@@ -697,7 +697,7 @@ mod tests {
         ));
     }
 
-    /// The 27-neighbour scan that `peaks` replaces.
+    /// The 27-neighbor scan that `peaks` replaces.
     fn peaks_reference(grid: &Grid3, n: usize) -> Vec<([usize; 3], f64)> {
         let [n0, n1, n2] = grid.dims;
         let v = &grid.values;

@@ -125,7 +125,7 @@ fn bench(c: &mut Criterion) {
     let labels: Vec<u32> = (0..28)
         .map(|i| u32::from(i >= 1) + u32::from(i >= 13))
         .collect();
-    let labelled: Vec<Structure> = targets
+    let labeled: Vec<Structure> = targets
         .chunks(28)
         .map(|t| Structure::new(t).with_labels(&labels).unwrap())
         .collect();
@@ -133,10 +133,10 @@ fn bench(c: &mut Criterion) {
     let frame = FrameAlign::new();
     let spherical = SphericalAlign::new(1.0, 10).unwrap();
     c.bench_function("spherical_align_many", |bench| {
-        bench.iter(|| spherical.align_many(&reference, &labelled, &opts).unwrap())
+        bench.iter(|| spherical.align_many(&reference, &labeled, &opts).unwrap())
     });
     c.bench_function("frame_align_many", |bench| {
-        bench.iter(|| frame.align_many(&reference, &labelled, &opts).unwrap())
+        bench.iter(|| frame.align_many(&reference, &labeled, &opts).unwrap())
     });
 }
 

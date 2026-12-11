@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Breaking
+
+- American spelling in the public API: Python `MotifSearch(centres=..., n_per_centre=...)` and the `centres` and `n_per_centre` properties are now `centers` and `n_per_center`; Rust `MotifSearch::with_centres`, `with_n_per_centre`, `centres` and `n_per_centre` are now `with_centers`, `with_n_per_center`, `centers` and `n_per_center`. The old names are removed.
+
 ## [0.2.0] - 2026-12-11
 
 ### Breaking

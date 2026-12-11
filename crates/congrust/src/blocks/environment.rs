@@ -1,7 +1,7 @@
 use super::cell::Cell;
 use crate::{Error, Point, Result};
 
-/// Atoms around a centre, with positions unwrapped next to the centre.
+/// Atoms around a center, with positions unwrapped next to the center.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Environment {
     pub indices: Vec<u32>,
@@ -27,18 +27,18 @@ impl Environment {
     }
 }
 
-/// Collects the atoms within `radius` of `target[centre]` (minimum image when a cell is given), in index order with the centre first.
+/// Collects the atoms within `radius` of `target[center]` (minimum image when a cell is given), in index order with the center first.
 pub fn extract(
     target: &[Point],
-    centre: usize,
+    center: usize,
     radius: f64,
     cell: Option<&Cell>,
     out: &mut Environment,
 ) -> Result<()> {
     out.clear();
-    let Some(&c) = target.get(centre) else {
+    let Some(&c) = target.get(center) else {
         return Err(Error::InvalidParameter(format!(
-            "centre {centre} is outside the {} atoms",
+            "center {center} is outside the {} atoms",
             target.len()
         )));
     };
@@ -65,9 +65,9 @@ pub fn extract(
         out.positions.push([c[0] + d[0], c[1] + d[1], c[2] + d[2]]);
         out.images.push(image);
     };
-    push(centre, [0.0; 3], [0; 3]);
+    push(center, [0.0; 3], [0; 3]);
     for (j, p) in target.iter().enumerate() {
-        if j == centre {
+        if j == center {
             continue;
         }
         let mut d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];

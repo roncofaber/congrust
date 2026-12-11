@@ -149,7 +149,7 @@ mod raw {
     use crate::blocks::cell::Cell;
     use crate::{Point, Source};
 
-    /// The serialised form of [`Alignments`]; deserialising checks every length against `shape` and `n_atoms` so that no accessor can index out of range.
+    /// The serialized form of [`Alignments`]; deserializing checks every length against `shape` and `n_atoms` so that no accessor can index out of range.
     #[derive(serde::Deserialize)]
     pub(super) struct AlignmentsData {
         shape: (usize, usize),

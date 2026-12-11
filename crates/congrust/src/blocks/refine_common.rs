@@ -18,8 +18,8 @@ const REWEIGHT_ROUNDS: usize = 16;
 pub struct CommonWorkspace {
     partial: partial::Workspace,
     rotated: Vec<Point>,
-    a_centred: Vec<Point>,
-    b_centred: Vec<Point>,
+    a_centered: Vec<Point>,
+    b_centered: Vec<Point>,
 }
 
 /// A rigid fit of the common part of two structures: `s * rotation * (b - matched_centroid) + a_centroid` maps the matched target atoms onto the matched reference atoms, with `s = -1` when `inverted`.
@@ -211,8 +211,8 @@ pub fn iterate(
     let CommonWorkspace {
         partial,
         rotated,
-        a_centred,
-        b_centred,
+        a_centered,
+        b_centered,
     } = ws;
     let s = sign(inverted);
     let mut placed = Placed {
@@ -252,7 +252,7 @@ pub fn iterate(
                 &pairs,
                 &placed.rotation,
                 inverted,
-                (a_centred, b_centred),
+                (a_centered, b_centered),
             );
             iteration += 1;
             transform(&placed, rotated);
@@ -290,7 +290,7 @@ pub fn iterate(
             &pairs,
             &placed.rotation,
             inverted,
-            (a_centred, b_centred),
+            (a_centered, b_centered),
         );
     };
     let most = widest
@@ -302,7 +302,7 @@ pub fn iterate(
         let mut best = most;
         for _ in 0..REWEIGHT_ROUNDS {
             let Some(trial) =
-                place_weighted(a, b, &lost, &weights, inverted, (a_centred, b_centred))
+                place_weighted(a, b, &lost, &weights, inverted, (a_centered, b_centered))
             else {
                 break;
             };
@@ -334,7 +334,14 @@ pub fn iterate(
         }
     }
     if let Some((wide, at)) = widest.filter(|(wide, _)| wide.len() > pairs.len()) {
-        let fitted = place(a, b, &wide, &at.rotation, inverted, (a_centred, b_centred));
+        let fitted = place(
+            a,
+            b,
+            &wide,
+            &at.rotation,
+            inverted,
+            (a_centered, b_centered),
+        );
         let d2_fitted: Vec<f64> = wide
             .iter()
             .map(|&pair| residual2(a, b, pair, &fitted, s))

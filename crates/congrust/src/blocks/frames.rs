@@ -4,7 +4,7 @@ use crate::Point;
 
 const MIN_PRIMARY: f64 = 1e-8;
 const MIN_ORTHOGONAL: f64 = 1e-6;
-/// Least sine of the angle at the centre between two basis atoms for the pair to count as conditioned (an angle of 30 to 150 degrees).
+/// Least sine of the angle at the center between two basis atoms for the pair to count as conditioned (an angle of 30 to 150 degrees).
 const MIN_SIN: f64 = 0.5;
 /// Conditioned pairs a frame basis must hold, capped at the pairs `k_ref` atoms can form.
 const MIN_CONDITIONED_PAIRS: usize = 3;
@@ -16,7 +16,7 @@ fn conditioned(u: Point, v: Point) -> bool {
     norm(cross(u, v)) >= MIN_SIN * norm(u) * norm(v)
 }
 
-/// The length of the extended frame basis taken from `order` (no longer than `k_ref` when there is none), atom indices sorted by distance to the centre with `relative` their positions from it: the shortest prefix at least `k_ref` long holding `min(MIN_CONDITIONED_PAIRS, k_ref (k_ref - 1) / 2)` conditioned unordered pairs, or `k_ref` (at most `order.len()`) when no prefix holds them.
+/// The length of the extended frame basis taken from `order` (no longer than `k_ref` when there is none), atom indices sorted by distance to the center with `relative` their positions from it: the shortest prefix at least `k_ref` long holding `min(MIN_CONDITIONED_PAIRS, k_ref (k_ref - 1) / 2)` conditioned unordered pairs, or `k_ref` (at most `order.len()`) when no prefix holds them.
 pub fn basis_len(order: &[u32], relative: &[Point], k_ref: usize) -> usize {
     let base = k_ref.min(order.len());
     let needed = MIN_CONDITIONED_PAIRS.min(k_ref * k_ref.saturating_sub(1) / 2);

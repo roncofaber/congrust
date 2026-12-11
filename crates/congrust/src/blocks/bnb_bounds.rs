@@ -69,7 +69,7 @@ impl<'a> Problem<'a> {
     }
 }
 
-/// Lower bound on `|a - s R b|^2` over every rotation `R` whose angle to `rotation` is at most `delta`, minimised over the within-group assignments. The angle between `a_i` and `s R b_j` shrinks by at most `delta`, and the distance of two vectors of fixed lengths grows with their angle; a zero-length atom has no angle, so its distance is exact.
+/// Lower bound on `|a - s R b|^2` over every rotation `R` whose angle to `rotation` is at most `delta`, minimized over the within-group assignments. The angle between `a_i` and `s R b_j` shrinks by at most `delta`, and the distance of two vectors of fixed lengths grows with their angle; a zero-length atom has no angle, so its distance is exact.
 ///
 /// With `exact` false the bound per group is the larger of the row-minimum sum and the column-minimum sum, which is cheaper and weaker; with `exact` true it is the optimal assignment of the pairwise bounds.
 #[cfg(test)]
@@ -250,13 +250,13 @@ mod tests {
             _ => rng.gen_range(1.0..PI),
         };
         Cube {
-            centre: std::array::from_fn(|_| rng.gen_range(-PI..PI)),
+            center: std::array::from_fn(|_| rng.gen_range(-PI..PI)),
             half,
         }
     }
 
     fn point_in(cube: &Cube, rng: &mut ChaCha8Rng) -> [f64; 3] {
-        std::array::from_fn(|a| cube.centre[a] + rng.gen_range(-cube.half..=cube.half))
+        std::array::from_fn(|a| cube.center[a] + rng.gen_range(-cube.half..=cube.half))
     }
 
     fn random_point(rng: &mut ChaCha8Rng) -> Point {
@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_delta_bound_is_the_centre_cost() {
+    fn zero_delta_bound_is_the_center_cost() {
         let mut rng = ChaCha8Rng::seed_from_u64(55);
         let mut ws = Workspace::default();
         for _ in 0..100 {
@@ -427,7 +427,7 @@ mod tests {
         let r = [-0.48 * PI, 0.02 * PI, 0.0];
         let x = [0.12 * PI, -0.14 * PI, 0.0];
         let cube = Cube {
-            centre: v,
+            center: v,
             half: 0.25 * PI,
         };
         assert!((0..3).all(|k| (r[k] - v[k]).abs() <= cube.half));

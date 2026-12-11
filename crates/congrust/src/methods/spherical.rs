@@ -1,4 +1,4 @@
-use crate::aligner::{builders, public_aligner, GroupAligner, Labelled, Recompose};
+use crate::aligner::{builders, public_aligner, GroupAligner, Labeled, Recompose};
 use crate::alignment::{Method, Source};
 use crate::blocks::cell::Cell;
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
@@ -65,7 +65,7 @@ impl SphericalAlign {
 
     /// `scale` is the absolute Gaussian width sigma in the coordinates' length units; `lmax` (at most 64) is the harmonic cutoff and fixes the rotation grid.
     pub fn new(scale: f64, lmax: usize) -> Result<Self> {
-        Ok(Self(Labelled::from_kernel(SphericalKernel::new(
+        Ok(Self(Labeled::from_kernel(SphericalKernel::new(
             Groups::single(0),
             scale,
             lmax,
@@ -292,7 +292,7 @@ fn refine_peak_counted(
 
 #[derive(Debug, Clone)]
 pub(crate) struct SphericalPrepared {
-    centred: Vec<Point>,
+    centered: Vec<Point>,
     centroid: Point,
     harmonics: Harmonics,
 }
@@ -509,11 +509,11 @@ impl GroupAligner for SphericalKernel {
             return Err(Error::Empty);
         }
         check_finite(structure)?;
-        let (centred, centroid) = centered(structure);
-        check_magnitude(&centred, &centroid)?;
-        let harmonics = Harmonics::new(&centred, self.settings.lmax);
+        let (centered, centroid) = centered(structure);
+        check_magnitude(&centered, &centroid)?;
+        let harmonics = Harmonics::new(&centered, self.settings.lmax);
         Ok(SphericalPrepared {
-            centred,
+            centered,
             centroid,
             harmonics,
         })
@@ -537,10 +537,10 @@ impl GroupAligner for SphericalKernel {
         self.validate()?;
         let n_atoms = self.groups.n_atoms();
         for prepared in [reference, target] {
-            if prepared.centred.len() != n_atoms {
+            if prepared.centered.len() != n_atoms {
                 return Err(Error::ShapeMismatch {
                     expected: n_atoms,
-                    found: prepared.centred.len(),
+                    found: prepared.centered.len(),
                 });
             }
             if prepared.harmonics.lmax != self.settings.lmax
@@ -570,13 +570,13 @@ impl GroupAligner for SphericalKernel {
             &self.settings,
             &self.grid,
             &self.groups,
-            &reference.centred,
-            &target.centred,
+            &reference.centered,
+            &target.centered,
             &mut ws.search,
         )?;
-        Ok(best.finish_centred(
-            &reference.centred,
-            &target.centred,
+        Ok(best.finish_centered(
+            &reference.centered,
+            &target.centered,
             reference.centroid,
             target.centroid,
         ))

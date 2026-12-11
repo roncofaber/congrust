@@ -78,13 +78,13 @@ pub(crate) struct Motif {
     #[pyo3(get)]
     n_frames: usize,
     #[pyo3(get)]
-    n_per_centre: usize,
+    n_per_center: usize,
     #[pyo3(get)]
     max_iter: usize,
     #[pyo3(get)]
     strict: bool,
     #[pyo3(get)]
-    centres: Option<Vec<usize>>,
+    centers: Option<Vec<usize>>,
     method: MotifSearch,
 }
 
@@ -92,38 +92,38 @@ pub(crate) struct Motif {
 impl Motif {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (invert, k_ref, cutoff_factor, n_frames, n_per_centre, max_iter, strict, centres))]
+    #[pyo3(signature = (invert, k_ref, cutoff_factor, n_frames, n_per_center, max_iter, strict, centers))]
     fn new(
         invert: bool,
         k_ref: usize,
         cutoff_factor: f64,
         n_frames: usize,
-        n_per_centre: usize,
+        n_per_center: usize,
         max_iter: usize,
         strict: bool,
-        centres: Option<Vec<usize>>,
+        centers: Option<Vec<usize>>,
     ) -> PyResult<Self> {
         let mut method = MotifSearch::new()
             .with_invert(invert)
             .with_k_ref(k_ref)
             .and_then(|m| m.with_cutoff_factor(cutoff_factor))
             .and_then(|m| m.with_n_frames(n_frames))
-            .and_then(|m| m.with_n_per_centre(n_per_centre))
+            .and_then(|m| m.with_n_per_center(n_per_center))
             .and_then(|m| m.with_max_iter(max_iter))
             .map_err(core_error)?
             .with_strict(strict);
-        if let Some(centres) = &centres {
-            method = method.with_centres(centres.clone()).map_err(core_error)?;
+        if let Some(centers) = &centers {
+            method = method.with_centers(centers.clone()).map_err(core_error)?;
         }
         Ok(Motif {
             invert,
             k_ref,
             cutoff_factor,
             n_frames,
-            n_per_centre,
+            n_per_center,
             max_iter,
             strict,
-            centres,
+            centers,
             method,
         })
     }

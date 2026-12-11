@@ -227,11 +227,11 @@ pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alig
     }
     check_finite(reference)?;
     check_finite(target)?;
-    let (ref_centred, ref_centroid) = centered(reference);
-    let (target_centred, target_centroid) = centered(target);
-    check_magnitude(&ref_centred, &ref_centroid)?;
-    check_magnitude(&target_centred, &target_centroid)?;
-    let (rotation, distance) = fit_centered(&ref_centred, &target_centred, inverted);
+    let (ref_centered, ref_centroid) = centered(reference);
+    let (target_centered, target_centroid) = centered(target);
+    check_magnitude(&ref_centered, &ref_centroid)?;
+    check_magnitude(&target_centered, &target_centroid)?;
+    let (rotation, distance) = fit_centered(&ref_centered, &target_centered, inverted);
     Ok(Alignment::new(
         distance,
         rotation,
@@ -240,7 +240,12 @@ pub fn fit(reference: &[Point], target: &[Point], inverted: bool) -> Result<Alig
         Permutation::identity(reference.len()),
     )
     .with_source(Source::Direct)
-    .finish_centred(&ref_centred, &target_centred, ref_centroid, target_centroid))
+    .finish_centered(
+        &ref_centered,
+        &target_centered,
+        ref_centroid,
+        target_centroid,
+    ))
 }
 
 #[cfg(test)]

@@ -76,7 +76,7 @@ struct Search<'a, F> {
     clique: Vec<usize>,
 }
 
-/// Visits cliques larger than `bound`, not in size order, by branch and bound with greedy colouring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the colouring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. The budget `max_expansions` is spent one unit per branch node expanded and `visit_cost` units per clique passed to `visit`, so callers whose visits are expensive bound their work too.
+/// Visits cliques larger than `bound`, not in size order, by branch and bound with greedy coloring bounds. Every maximal clique larger than the bound is visited at least once, as a sorted slice of vertices, and some non-maximal ones may be too. Vertices are tried from the end of the coloring order, so large cliques tend to come first; `visit` can raise the bound with `Prune::AtMost`, which cuts every branch that cannot beat it. The vertex order (degree descending, then index) makes the visiting order deterministic. The budget `max_expansions` is spent one unit per branch node expanded and `visit_cost` units per clique passed to `visit`, so callers whose visits are expensive bound their work too.
 pub fn search_cliques<F>(
     graph: &Graph,
     bound: usize,
@@ -141,28 +141,28 @@ impl<F: FnMut(&[usize]) -> Result<Prune>> Search<'_, F> {
         &self.adjacency[v * self.words..(v + 1) * self.words]
     }
 
-    /// Greedy sequential colouring of `p`; returns the vertices of the colour classes that can still beat the bound, with their colours, in ascending colour order.
-    fn colour_sort(&self, p: &[u64]) -> (Vec<usize>, Vec<usize>) {
+    /// Greedy sequential coloring of `p`; returns the vertices of the color classes that can still beat the bound, with their colors, in ascending color order.
+    fn color_sort(&self, p: &[u64]) -> (Vec<usize>, Vec<usize>) {
         let size = self.clique.len();
-        let mut uncoloured = p.to_vec();
-        let (mut vertices, mut colours) = (Vec::new(), Vec::new());
-        let mut colour = 0;
-        while uncoloured.iter().any(|&w| w != 0) {
-            colour += 1;
-            let mut class = uncoloured.clone();
+        let mut uncolored = p.to_vec();
+        let (mut vertices, mut colors) = (Vec::new(), Vec::new());
+        let mut color = 0;
+        while uncolored.iter().any(|&w| w != 0) {
+            color += 1;
+            let mut class = uncolored.clone();
             while let Some(v) = first_bit(&class) {
                 class[v / 64] &= !(1 << (v % 64));
-                uncoloured[v / 64] &= !(1 << (v % 64));
+                uncolored[v / 64] &= !(1 << (v % 64));
                 for (c, a) in class.iter_mut().zip(self.row(v)) {
                     *c &= !a;
                 }
-                if size + colour > self.bound {
+                if size + color > self.bound {
                     vertices.push(v);
-                    colours.push(colour);
+                    colors.push(color);
                 }
             }
         }
-        (vertices, colours)
+        (vertices, colors)
     }
 
     fn expand(&mut self, mut p: Vec<u64>) -> Result<()> {
@@ -171,9 +171,9 @@ impl<F: FnMut(&[usize]) -> Result<Prune>> Search<'_, F> {
             self.stopped = true;
             return Ok(());
         }
-        let (vertices, colours) = self.colour_sort(&p);
+        let (vertices, colors) = self.color_sort(&p);
         for k in (0..vertices.len()).rev() {
-            if self.clique.len() + colours[k] <= self.bound {
+            if self.clique.len() + colors[k] <= self.bound {
                 return Ok(());
             }
             let v = vertices[k];

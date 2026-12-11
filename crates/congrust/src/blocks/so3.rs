@@ -209,7 +209,7 @@ impl PeakWorkspace {
     }
 }
 
-/// Maximum that is NaN when either input is, so a NaN cell blocks every neighbour from being a peak.
+/// Maximum that is NaN when either input is, so a NaN cell blocks every neighbor from being a peak.
 #[inline(always)]
 fn max_nan(a: f64, b: f64) -> f64 {
     if a > b || a.is_nan() {
@@ -219,7 +219,7 @@ fn max_nan(a: f64, b: f64) -> f64 {
     }
 }
 
-/// Fills `out` with the flat indices of the grid points not below any of their 26 neighbours (periodic in `j` and `j'`, not in `k`), best first, ties by ascending index, at most `max_peaks`. The 3x3x3 neighbourhood maximum is built from three 1D passes instead of 26 comparisons per point.
+/// Fills `out` with the flat indices of the grid points not below any of their 26 neighbors (periodic in `j` and `j'`, not in `k`), best first, ties by ascending index, at most `max_peaks`. The 3x3x3 neighborhood maximum is built from three 1D passes instead of 26 comparisons per point.
 pub(crate) fn peaks_with(
     values: &[f64],
     n: usize,

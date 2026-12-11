@@ -2,17 +2,17 @@ use std::f64::consts::PI;
 
 use crate::blocks::rotation::Rotation;
 
-/// An axis-aligned cube of angle-axis vectors: every `r` with `|r - centre|_inf <= half`.
+/// An axis-aligned cube of angle-axis vectors: every `r` with `|r - center|_inf <= half`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cube {
-    pub centre: [f64; 3],
+    pub center: [f64; 3],
     pub half: f64,
 }
 
 impl Cube {
     pub fn root() -> Cube {
         Cube {
-            centre: [0.0; 3],
+            center: [0.0; 3],
             half: PI,
         }
     }
@@ -21,26 +21,26 @@ impl Cube {
     pub fn children(&self) -> [Cube; 8] {
         let h = self.half / 2.0;
         std::array::from_fn(|k| Cube {
-            centre: std::array::from_fn(|a| self.centre[a] + if k >> a & 1 == 1 { h } else { -h }),
+            center: std::array::from_fn(|a| self.center[a] + if k >> a & 1 == 1 { h } else { -h }),
             half: h,
         })
     }
 
     pub fn rotation(&self) -> Rotation {
-        from_angle_axis(self.centre)
+        from_angle_axis(self.center)
     }
 
     /// Whether every vector of the cube is longer than pi, so it only holds rotations that the ball of radius pi already covers.
     pub fn outside_ball(&self) -> bool {
         let closest: f64 = self
-            .centre
+            .center
             .iter()
             .map(|c| (c.abs() - self.half).max(0.0).powi(2))
             .sum();
         closest.sqrt() > PI
     }
 
-    /// An upper bound on the angle between `R(r)` and the centre rotation for every `r` in the cube: the exponential map does not stretch distances, and the farthest corner is `sqrt(3) half` away.
+    /// An upper bound on the angle between `R(r)` and the center rotation for every `r` in the cube: the exponential map does not stretch distances, and the farthest corner is `sqrt(3) half` away.
     pub fn delta(&self) -> f64 {
         PI.min(3.0_f64.sqrt() * self.half)
     }
@@ -84,17 +84,17 @@ mod tests {
     }
 
     fn random_cube(rng: &mut ChaCha8Rng) -> Cube {
-        let centre = std::array::from_fn(|_| rng.gen_range(-PI..PI));
+        let center = std::array::from_fn(|_| rng.gen_range(-PI..PI));
         let half = match rng.gen_range(0..3) {
             0 => rng.gen_range(1e-4..0.05),
             1 => rng.gen_range(0.05..1.0),
             _ => rng.gen_range(1.0..PI),
         };
-        Cube { centre, half }
+        Cube { center, half }
     }
 
     pub(crate) fn point_in(cube: &Cube, rng: &mut ChaCha8Rng) -> [f64; 3] {
-        std::array::from_fn(|a| cube.centre[a] + rng.gen_range(-cube.half..=cube.half))
+        std::array::from_fn(|a| cube.center[a] + rng.gen_range(-cube.half..=cube.half))
     }
 
     #[test]
@@ -135,21 +135,21 @@ mod tests {
                 assert!((child.half - parent.half / 2.0).abs() < 1e-15);
                 for a in 0..3 {
                     assert!(
-                        (child.centre[a] - parent.centre[a]).abs() + child.half
+                        (child.center[a] - parent.center[a]).abs() + child.half
                             <= parent.half + 1e-12
                     );
                 }
             }
             for k in 0..8 {
                 for l in k + 1..8 {
-                    assert_ne!(children[k].centre, children[l].centre);
+                    assert_ne!(children[k].center, children[l].center);
                 }
             }
             for _ in 0..50 {
                 let p = point_in(&parent, &mut rng);
                 let hits = children
                     .iter()
-                    .filter(|c| (0..3).all(|a| (p[a] - c.centre[a]).abs() <= c.half + 1e-12))
+                    .filter(|c| (0..3).all(|a| (p[a] - c.center[a]).abs() <= c.half + 1e-12))
                     .count();
                 assert!(hits >= 1);
             }
@@ -160,7 +160,7 @@ mod tests {
     fn outside_ball_matches_sampling() {
         assert!(!Cube::root().outside_ball());
         let far = Cube {
-            centre: [PI, PI, PI],
+            center: [PI, PI, PI],
             half: 0.5,
         };
         assert!(far.outside_ball());

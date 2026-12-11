@@ -83,8 +83,8 @@ pub(crate) fn check_proper_rotation(r: &crate::blocks::rotation::Rotation) -> Re
 
 pub(crate) const MAX_SQUARED_NORM: f64 = 1e300;
 
-pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()> {
-    let squared_norm: f64 = centred.iter().flatten().map(|x| x * x).sum();
+pub(crate) fn check_magnitude(centered: &[Point], centroid: &Point) -> Result<()> {
+    let squared_norm: f64 = centered.iter().flatten().map(|x| x * x).sum();
     if !squared_norm.is_finite()
         || squared_norm >= MAX_SQUARED_NORM
         || !centroid.iter().all(|x| x.is_finite())
@@ -94,7 +94,7 @@ pub(crate) fn check_magnitude(centred: &[Point], centroid: &Point) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn check_labelled(points: &[Point], n_labels: usize) -> Result<()> {
+pub(crate) fn check_labeled(points: &[Point], n_labels: usize) -> Result<()> {
     if points.len() != n_labels {
         return Err(Error::ShapeMismatch {
             expected: points.len(),
@@ -105,8 +105,8 @@ pub(crate) fn check_labelled(points: &[Point], n_labels: usize) -> Result<()> {
         return Err(Error::Empty);
     }
     check_finite(points)?;
-    let (centred, centroid) = centered(points);
-    check_magnitude(&centred, &centroid)
+    let (centered, centroid) = centered(points);
+    check_magnitude(&centered, &centroid)
 }
 
 pub fn check_finite(points: &[Point]) -> Result<()> {

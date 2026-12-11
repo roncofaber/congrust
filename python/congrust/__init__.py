@@ -382,8 +382,8 @@ class FrameAlign(_Aligner):
     no frame can be built: the reference has fewer than two atoms away from its centroid, or
     all its frame pairs are collinear with it (and no longer basis helps), or the target has no
     usable atom pair in the matching labels. With `strict=True` that raises `Error` instead. Atoms
-    within 1e-8 length units of a centre are not used for frames; coordinates are expected in units
-    like Angstrom, and much smaller units (metres) make the frame methods fall back.
+    within 1e-8 length units of a center are not used for frames; coordinates are expected in units
+    like Angstrom, and much smaller units (meters) make the frame methods fall back.
     """
 
     def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.2,
@@ -506,7 +506,7 @@ class PeriodicAlign(_Aligner):
     `symmetries=True` also one of the lattice symmetry operations (with `invert`, which needs
     `symmetries=True`, 48 for a cubic cell, 16 for a tetragonal one and 8 for an orthorhombic one;
     without it only the proper rotations, half as many), and a
-    permutation within equal labels. It minimises the minimum-image distance, and the result satisfies
+    permutation within equal labels. It minimizes the minimum-image distance, and the result satisfies
     ``aligned = wrap(s * target[permutation] @ rotation.T + translation)`` with ``s = -1`` if
     ``inverted``, compared with the reference by minimum image. The result carries its cell and
     its `apply` wraps into it.
@@ -748,47 +748,47 @@ def _real(value, name):
         raise Error(f"{name} must be a number, got {value!r}") from None
 
 
-def _centres(centres):
-    if centres is None:
+def _centers(centers):
+    if centers is None:
         return None
-    if isinstance(centres, (str, bytes)):
-        raise Error("centres must be a sequence of motif atom indices")
+    if isinstance(centers, (str, bytes)):
+        raise Error("centers must be a sequence of motif atom indices")
     try:
-        centres = list(centres)
+        centers = list(centers)
     except TypeError:
-        raise Error("centres must be a sequence of motif atom indices") from None
-    return [_count(c, "centres", 0) for c in centres]
+        raise Error("centers must be a sequence of motif atom indices") from None
+    return [_count(c, "centers", 0) for c in centers]
 
 
 class MotifSearch(_Settings):
     """Finds a smaller structure (the motif) inside a larger one, a cluster or a periodic box.
 
     The smaller of the two structures is the motif, whichever is passed first. Atoms are paired
-    by label (the `labels` of each structure; unlabelled structures pair freely, and mixing labelled
-    with unlabelled structures raises): the motif may use a subset of the atoms of each label of the
+    by label (the `labels` of each structure; unlabeled structures pair freely, and mixing labeled
+    with unlabeled structures raises): the motif may use a subset of the atoms of each label of the
     larger structure, target atoms with labels absent from the motif are never matched, and a motif
     label missing from the larger structure, or with more atoms than it has, raises `Error`.
     Structures with weights are rejected.
 
-    Candidate centres are atoms of the larger structure carrying the label of the motif atom
-    nearest the motif centroid, or of each motif atom indexed by `centres`; each runs the whole
-    search, `align` keeps the lowest distance (ties to the earlier centre) and `find_all` pools
+    Candidate centers are atoms of the larger structure carrying the label of the motif atom
+    nearest the motif centroid, or of each motif atom indexed by `centers`; each runs the whole
+    search, `align` keeps the lowest distance (ties to the earlier center) and `find_all` pools
     the matches (the indices refer to the motif, the smaller structure, whichever order the
     structures are passed). Frames from ordered pairs among the `k_ref` motif atoms nearest
     that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
     pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`; when there is
     none and no pair of the `k_ref` atoms defines a frame, from the nearest atoms up to the first
-    that defines one with a nearer atom) are matched to frames around each centre within
+    that defines one with a nearer atom) are matched to frames around each center within
     `cutoff_factor` times the largest distance of a motif atom from it (at least 1). Scoring
     runs at `min(cutoff_factor, 1.2)` and, when
     `cutoff_factor` is larger, again at `cutoff_factor`, keeping the better fit, so the default
     1.5 also finds atoms displaced beyond the motif. The best `n_frames` are refined by
     rectangular assignment and rotation fits (`max_iter` rounds), and `invert` also tries mirror
     images. `align` is never worse than the single pass at 1.2 (or the `k_ref` basis) when that pass
-    has a candidate; `find_all` pools both passes. `find_all` refines the best `n_per_centre`
-    distinct candidates of each centre. Atoms within 1e-8 length units of a centre are not used for
-    frames; coordinates are expected in units like Angstrom, and much smaller units (metres) make
-    the method fall back. If no centre yields a candidate the method falls back to principal-axis
+    has a candidate; `find_all` pools both passes. `find_all` refines the best `n_per_center`
+    distinct candidates of each center. Atoms within 1e-8 length units of a center are not used for
+    frames; coordinates are expected in units like Angstrom, and much smaller units (meters) make
+    the method fall back. If no center yields a candidate the method falls back to principal-axis
     starts reported as source `fallback`, or with `strict=True` raises `Error`. When only the wide
     pass or the longer basis yields a candidate, its result is used instead and `strict` does not
     raise; when only the basis grown to the first atom that defines a frame does, without `strict`
@@ -805,23 +805,23 @@ class MotifSearch(_Settings):
     """
 
     def __init__(self, invert: bool = False, k_ref: int = 4, cutoff_factor: float = 1.5,
-                 n_frames: int = 8, n_per_centre: int = 8, max_iter: int = 50,
-                 strict: bool = False, centres: Sequence[int] | None = None):
+                 n_frames: int = 8, n_per_center: int = 8, max_iter: int = 50,
+                 strict: bool = False, centers: Sequence[int] | None = None):
         self._core = _core.Motif(
             _flag(invert, "invert"), _count(k_ref, "k_ref", 2), _real(cutoff_factor, "cutoff_factor"),
-            _count(n_frames, "n_frames", 1), _count(n_per_centre, "n_per_centre", 1),
-            _count(max_iter, "max_iter", 1), _flag(strict, "strict"), _centres(centres),
+            _count(n_frames, "n_frames", 1), _count(n_per_center, "n_per_center", 1),
+            _count(max_iter, "max_iter", 1), _flag(strict, "strict"), _centers(centers),
         )
 
     _settings = (
-        "invert", "k_ref", "cutoff_factor", "n_frames", "n_per_centre", "max_iter", "strict",
-        "centres",
+        "invert", "k_ref", "cutoff_factor", "n_frames", "n_per_center", "max_iter", "strict",
+        "centers",
     )
 
     def __reduce__(self):
         return (MotifSearch, (
-            self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.n_per_centre,
-            self.max_iter, self.strict, self.centres,
+            self.invert, self.k_ref, self.cutoff_factor, self.n_frames, self.n_per_center,
+            self.max_iter, self.strict, self.centers,
         ))
 
     @property
@@ -841,8 +841,8 @@ class MotifSearch(_Settings):
         return self._core.n_frames
 
     @property
-    def n_per_centre(self) -> int:
-        return self._core.n_per_centre
+    def n_per_center(self) -> int:
+        return self._core.n_per_center
 
     @property
     def max_iter(self) -> int:
@@ -853,9 +853,9 @@ class MotifSearch(_Settings):
         return self._core.strict
 
     @property
-    def centres(self) -> tuple[int, ...] | None:
-        centres = self._core.centres
-        return None if centres is None else tuple(centres)
+    def centers(self) -> tuple[int, ...] | None:
+        centers = self._core.centers
+        return None if centers is None else tuple(centers)
 
     def align(self, motif: StructureLike, structure: StructureLike) -> MotifMatch:
         """The best match of the smaller of `motif` and `structure` inside the larger."""
@@ -869,11 +869,11 @@ class MotifSearch(_Settings):
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
         Needs `max_rmsd` (non-negative; `float("inf")` keeps every match), `top_k` or both.
-        Results are ordered by distance (ties by centre and rank); `source_rank` counts the
-        results of one centre from 0 without gaps. One is dropped when it shares
+        Results are ordered by distance (ties by center and rank); `source_rank` counts the
+        results of one center from 0 without gaps. One is dropped when it shares
         more than `max_overlap` (0 to 1) of the motif's atoms with a better one already kept. The
         pool includes the match `align` returns, so the best result is never worse than `align`'s
-        (to 1e-9 relative), and a repeat of a match from an earlier stage (another centre, pass or
+        (to 1e-9 relative), and a repeat of a match from an earlier stage (another center, pass or
         basis) keeps the lower distance. When no frame candidate exists the single fallback result
         is returned (subject to the filters).
         """
@@ -928,18 +928,18 @@ class CommonSearch(_Settings):
     """Finds the largest set of same-label atom pairs of two structures that one rigid motion
     brings within `tolerance` (required, in the unit of the coordinates).
 
-    Atoms are paired by label (the `labels` of each structure; unlabelled structures pair freely,
-    and mixing labelled with unlabelled structures, or integer with string labels, raises); only
+    Atoms are paired by label (the `labels` of each structure; unlabeled structures pair freely,
+    and mixing labeled with unlabeled structures, or integer with string labels, raises); only
     labels present in both structures can match. Structures with weights are rejected. A result
     with fewer than `min_matched` pairs is no common part and `align` returns `None`.
 
-    `method="frames"` tries every same-label centre pair, builds candidate frames from the
-    `k_ref` atoms nearest the centre (and from a longer basis when they hold fewer than
-    `min(3, k_ref * (k_ref - 1) / 2)` pairs whose angle at the centre has a sine of at least 0.5,
+    `method="frames"` tries every same-label center pair, builds candidate frames from the
+    `k_ref` atoms nearest the center (and from a longer basis when they hold fewer than
+    `min(3, k_ref * (k_ref - 1) / 2)` pairs whose angle at the center has a sine of at least 0.5,
     as in `FrameAlign`), scores them by a greedy count within the tolerance and refines the best
     `n_frames` (`max_iter` rounds), returning the widest set of pairs assigned within the
     tolerance under the start or on the way; it also handles periodic structures. When the
-    `k_ref` atoms are collinear with the centre and the basis is widened past them, a separate
+    `k_ref` atoms are collinear with the center and the basis is widened past them, a separate
     pass maps their line onto the target and replaces the result only with more pairs, or as many
     at a lower distance. When no other frame candidate exists its result is used and `strict` does
     not raise; without `strict` the translation-only fallback also runs and replaces it on the
@@ -956,8 +956,8 @@ class CommonSearch(_Settings):
     `max_work` limits the frames search (also the frames result used when the exact search
     reaches a guard); the default `None` is unbounded. Integral floats such as `1e10` are
     accepted. It counts, over all candidate frames scored, the atom pairs compared (atoms of the
-    reference times atoms of the centre's environment) plus 16 for each pair within the
-    tolerance. The work grows roughly as n**4 for structures with a single label (centre pairs
+    reference times atoms of the center's environment) plus 16 for each pair within the
+    tolerance. The work grows roughly as n**4 for structures with a single label (center pairs
     times candidates times the cost of scoring one), and a tolerance large against a
     single-element structure makes every pair count and can run very long; a 100-atom
     single-label case takes about 20 s. About 1e9 units take a second or so, so `max_work=1e10`
@@ -972,11 +972,11 @@ class CommonSearch(_Settings):
 
     The smaller structure is the reference; equal sizes without a cell are searched with both roles,
     each with its own `max_expansions` budget so the cost can double, and the better result kept,
-    so the order of the arguments does not matter. Atoms within 1e-8 length units of a centre are
+    so the order of the arguments does not matter. Atoms within 1e-8 length units of a center are
     not used for frames; coordinates are expected in units like Angstrom, and much smaller units
-    (metres) make the frame search fall back. The cell of the larger structure (of `b` when equal,
+    (meters) make the frame search fall back. The cell of the larger structure (of `b` when equal,
     where both cells must agree) is used, `images` of the result belong to its atoms, and `periodic`
-    names that side. Centres whose environment (the extent of the smaller structure around the atom
+    names that side. Centers whose environment (the extent of the smaller structure around the atom
     plus twice the tolerance) exceeds half the shortest perpendicular width of the cell are skipped;
     if none fits, `Error` names the supercell needed. Settings are fixed at
     construction. Arrays are read without holding the GIL, so they must not be modified from

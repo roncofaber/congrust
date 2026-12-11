@@ -72,7 +72,7 @@ fn check_groups(
     Ok(())
 }
 
-/// Refines a rotation of `target` onto `reference`, matching every reference atom to a distinct target atom of its label. `reference` must be centred; `target` may be in any frame and the rotation acts about the centroid of the currently matched target atoms.
+/// Refines a rotation of `target` onto `reference`, matching every reference atom to a distinct target atom of its label. `reference` must be centered; `target` may be in any frame and the rotation acts about the centroid of the currently matched target atoms.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate_sub(
     reference: &[Point],

@@ -249,7 +249,7 @@ fn rms(distance: f64, n: usize) -> f64 {
 }
 
 impl Alignment {
-    /// `max_deviation` is NaN, and serialised as null, until the producer records it.
+    /// `max_deviation` is NaN, and serialized as null, until the producer records it.
     pub fn new(
         distance: f64,
         rotation: [[f64; 3]; 3],
@@ -346,8 +346,8 @@ impl Alignment {
         self
     }
 
-    /// Converts a result found on centred structures, where `aligned = s R (target - c_t) + c_r`, to the absolute convention and records the largest deviation. `reference` and `target` are the centred coordinates.
-    pub(crate) fn finish_centred(
+    /// Converts a result found on centered structures, where `aligned = s R (target - c_t) + c_r`, to the absolute convention and records the largest deviation. `reference` and `target` are the centered coordinates.
+    pub(crate) fn finish_centered(
         mut self,
         reference: &[Point],
         target: &[Point],

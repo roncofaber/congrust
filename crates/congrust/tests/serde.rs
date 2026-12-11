@@ -139,7 +139,7 @@ fn malformed_alignments_are_rejected_not_indexed() {
 }
 
 #[test]
-fn deserialisation_validates_what_the_types_can_check() {
+fn deserialization_validates_what_the_types_can_check() {
     use congrust::{CommonMatch, MotifMatch};
     use serde_json::json;
 
