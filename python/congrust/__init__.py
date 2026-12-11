@@ -938,10 +938,13 @@ class CommonSearch(_Settings):
     `method="frames"` tries every same-label centre pair, builds candidate frames from the
     `k_ref` atoms nearest the centre (and from a longer basis when they hold fewer than
     `min(3, k_ref * (k_ref - 1) / 2)` pairs whose angle at the centre has a sine of at least 0.5,
-    as in `FrameAlign`, and from the line of the `k_ref` atoms when they are collinear with the
-    centre), scores them by a greedy count within the tolerance and refines the best `n_frames`
-    (`max_iter` rounds), returning the widest set of pairs assigned within the tolerance on the
-    way; it also handles periodic structures.
+    as in `FrameAlign`), scores them by a greedy count within the tolerance and refines the best
+    `n_frames` (`max_iter` rounds), returning the widest set of pairs assigned within the
+    tolerance under the start or on the way; it also handles periodic structures. When the
+    `k_ref` atoms are collinear with the centre and the basis is widened past them, a separate
+    pass maps their line onto the target and replaces the result only with more pairs, or as many
+    at a lower distance; when no other frame candidate exists it is used, and `strict` does not
+    raise.
     `method="exact"` searches a consistency graph whose nodes are all same-label atom pairs (at
     most `max_nodes`), with a budget of `max_expansions` units, one per branch node of the clique
     search and 1000 per clique visited (each visit runs two refinements; the default is at most
@@ -963,8 +966,9 @@ class CommonSearch(_Settings):
     false; with `strict=True` `Error` naming `max_work` is raised instead. The limit is
     applied to each role separately when equal sizes are searched twice. A search stopped by the
     limit that finds no common part of `min_matched` atoms raises `Error` too, since
-    there is no result to flag. The search from a longer basis (see above) also counts towards
-    the limit and stops there silently, keeping the result found without it.
+    there is no result to flag. The searches from a longer basis and from collinear lines (see
+    above) also count towards the limit and stop there silently, keeping the result found without
+    them.
 
     The smaller structure is the reference; equal sizes without a cell are searched with both roles,
     each with its own `max_expansions` budget so the cost can double, and the better result kept,

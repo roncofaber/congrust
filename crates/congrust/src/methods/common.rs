@@ -39,9 +39,9 @@ pub enum CommonMethod {
 
 /// Largest set of same-label atom pairs of two structures that one rigid motion (rotation, optional inversion, translation) brings within a tolerance.
 ///
-/// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead. The search from an extended basis (see `with_k_ref`) counts towards the limit too and stops there silently, keeping the result found without it.
+/// The frames search is unbounded by default. With `max_work` set (see `with_max_work`) it stops collecting candidates once its work exceeds the limit, refines the best ones found so far and flags the result with `search_complete == false`; with `strict` it returns `Error::Incomplete` naming `max_work` instead. The searches from an extended basis (see `with_k_ref`) and from collinear lines count towards the limit too and stop there silently, keeping the result found without them.
 ///
-/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`; when they are collinear with i, their line also gives candidates), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
+/// The frames method tries every same-label centre pair (atom i of the smaller structure, atom j of the larger one). The invariants of the `k_ref` atoms nearest i (and of a longer basis when these are nearly collinear, as in `FrameAlign`), compared within twice the tolerance, give candidate frames; each is scored by a greedy count of atoms within the tolerance on the whole structures, or on the environment of j when a cell is given. The best `n_frames` candidates are refined by `refine_common`, which returns the widest set of pairs it assigned within the tolerance, under the start or along the way. When the `k_ref` atoms of a centre are collinear with it and its basis is widened past them, a separate pass maps their line onto the target; its result replaces the frames result only with more pairs, or as many at a distance lower by the margin of the extended basis, and is used when the frames give no candidate, in which case `strict` does not raise. The cost is about `n_a * n_b` centre pairs times a few candidates, each scored in `n_a * n_b` operations, so it grows roughly as `n^4` for single-label structures and suits clusters and environments of tens of atoms: a 100-atom single-label case takes about 20 s. A tolerance that is large against a single-element structure makes every atom pair a hit and can run much longer; set `max_work` to bound the time.
 #[derive(Debug, Clone)]
 pub struct CommonSearch {
     tolerance: f64,
@@ -356,6 +356,19 @@ impl RefCentre {
     }
 }
 
+/// The candidates a frames pass collects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Frames from the `k_ref` basis, or the axis of a collinear structure.
+    Basis,
+    /// Each basis atom alone defines a rotation mapping it onto the candidate target atoms.
+    OneVector,
+    /// Frames from the extended basis.
+    Extended,
+    /// The axis of the collinear `k_ref` atoms of a centre whose basis was widened past them.
+    Line,
+}
+
 /// Whether `found` beats `held`: more pairs, or as many at a smaller distance.
 fn more_or_closer(found: &Found, held: &Found) -> bool {
     found.fit.pairs.len() > held.fit.pairs.len()
@@ -650,9 +663,13 @@ impl<'a> Run<'a> {
         self.check_cell(ws)?;
         let mut top: Vec<Candidate> = Vec::new();
         ws.work = 0;
-        let mut complete = self.collect(false, false, &mut top, ws)?;
+        let mut complete = self.collect(Pass::Basis, &mut top, ws)?;
         if complete && top.first().is_none_or(|c| c.count < ENOUGH_MATCHED) {
-            complete = self.collect(true, false, &mut top, ws)?;
+            complete = self.collect(Pass::OneVector, &mut top, ws)?;
+        }
+        let lines_tried = top.is_empty() && complete;
+        if lines_tried {
+            self.collect(Pass::Line, &mut top, ws)?;
         }
         let fallback = top.is_empty();
         if fallback {
@@ -664,46 +681,52 @@ impl<'a> Run<'a> {
             }
             complete = self.collect_fallback(&mut top, ws)? && complete;
         }
-        let mut best: Option<Found> = None;
-        for (rank, c) in top.iter().enumerate() {
-            let source = if fallback {
+        let source = |rank: usize| {
+            if fallback {
                 Source::Fallback
             } else {
                 Source::Frame { rank: rank as u32 }
-            };
-            let found = self.refine_one(c, source, ws)?;
-            let better = match (&found, &best) {
-                (None, _) => false,
-                (Some(f), Some(held)) => more_or_closer(f, held),
-                (Some(_), None) => true,
-            };
-            if better {
-                best = found;
             }
-        }
+        };
+        let mut best = self.refine_top(&top, source, ws)?;
         if complete {
-            best = self.extend(best, ws)?;
+            best = self.replace_if_better(best, Pass::Extended, ws)?;
+            if !lines_tried {
+                best = self.replace_if_better(best, Pass::Line, ws)?;
+            }
         }
         Ok((best, complete))
     }
 
-    /// Replaces `best` by the best result of the frames from the extended bases, if it has more pairs or as many at a distance lower by more than the margin of `improves`. Its work counts towards `max_work`, which stops it without flagging the search.
-    fn extend(&self, best: Option<Found>, ws: &mut CommonSearchWorkspace) -> Result<Option<Found>> {
-        let mut top: Vec<Candidate> = Vec::new();
-        self.collect(false, true, &mut top, ws)?;
-        let mut extended: Option<Found> = None;
+    /// The best refined candidate: most pairs, then lowest distance, the earlier one on ties.
+    fn refine_top(
+        &self,
+        top: &[Candidate],
+        source: impl Fn(usize) -> Source,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<Option<Found>> {
+        let mut best: Option<Found> = None;
         for (rank, c) in top.iter().enumerate() {
-            let found = self.refine_one(c, Source::Frame { rank: rank as u32 }, ws)?;
-            if let Some(f) = found {
-                if extended
-                    .as_ref()
-                    .is_none_or(|held| more_or_closer(&f, held))
-                {
-                    extended = Some(f);
+            if let Some(f) = self.refine_one(c, source(rank), ws)? {
+                if best.as_ref().is_none_or(|held| more_or_closer(&f, held)) {
+                    best = Some(f);
                 }
             }
         }
-        Ok(match (best, extended) {
+        Ok(best)
+    }
+
+    /// Replaces `best` by the best result of the candidates of `pass` (the extended bases or the lines), if it has more pairs or as many at a distance lower by more than the margin of `improves`. Its work counts towards `max_work`, which stops it without flagging the search.
+    fn replace_if_better(
+        &self,
+        best: Option<Found>,
+        pass: Pass,
+        ws: &mut CommonSearchWorkspace,
+    ) -> Result<Option<Found>> {
+        let mut top: Vec<Candidate> = Vec::new();
+        self.collect(pass, &mut top, ws)?;
+        let other = self.refine_top(&top, |rank| Source::Frame { rank: rank as u32 }, ws)?;
+        Ok(match (best, other) {
             (Some(b), Some(e))
                 if e.fit.pairs.len() > b.fit.pairs.len()
                     || (e.fit.pairs.len() == b.fit.pairs.len()
@@ -821,6 +844,7 @@ impl<'a> Run<'a> {
                         inverted,
                         b_centroid,
                         self.cfg.max_iter,
+                        false,
                         &mut ws.common,
                     )?;
                     let better = !fit.pairs.is_empty()
@@ -861,11 +885,10 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`); `Ok(false)` when stopped at `max_work`. With `one_vector`, each basis atom alone defines a rotation mapping it onto the candidate target atoms.
+    /// Frame candidates of every same-label centre pair, merged into `top` (best `n_frames`); `Ok(false)` when stopped at `max_work`.
     fn collect(
         &self,
-        one_vector: bool,
-        extended: bool,
+        pass: Pass,
         top: &mut Vec<Candidate>,
         ws: &mut CommonSearchWorkspace,
     ) -> Result<bool> {
@@ -875,13 +898,13 @@ impl<'a> Run<'a> {
         };
         for i in 0..self.reference.len() {
             let centre = RefCentre::new(&self.reference, i, self.cfg.k_ref);
-            let centre = if extended {
-                match centre.extended() {
+            let centre = match pass {
+                Pass::Extended => match centre.extended() {
                     Some(c) => c,
                     None => continue,
-                }
-            } else {
-                centre
+                },
+                Pass::Line if centre.line.is_none() => continue,
+                _ => centre,
             };
             if !self.fits(centre.r_all) || (centre.basis.is_empty() && centre.axis.is_none()) {
                 continue;
@@ -900,7 +923,7 @@ impl<'a> Run<'a> {
                     more,
                     ..
                 } = ws;
-                if one_vector {
+                if pass == Pass::OneVector {
                     rotations.clear();
                     for &u in &centre.basis {
                         let reference = RefBasis {
@@ -928,6 +951,15 @@ impl<'a> Run<'a> {
                         basis: &centre.basis,
                         axis: centre.axis,
                     };
+                    let reference = if pass == Pass::Line {
+                        RefBasis {
+                            basis: &[],
+                            axis: centre.line,
+                            ..reference
+                        }
+                    } else {
+                        reference
+                    };
                     candidate_rotations(
                         &reference,
                         self.cfg.invert,
@@ -938,29 +970,11 @@ impl<'a> Run<'a> {
                         pairs,
                         rotations,
                     );
-                    if centre.line.is_some() {
-                        let reference = RefBasis {
-                            basis: &[],
-                            axis: centre.line,
-                            ..reference
-                        };
-                        candidate_rotations(
-                            &reference,
-                            self.cfg.invert,
-                            limits,
-                            near,
-                            relative,
-                            env_ids,
-                            pairs,
-                            more,
-                        );
-                        rotations.append(more);
-                    }
                 }
                 let rotations = std::mem::take(&mut ws.rotations);
                 for &(rotation, inverted) in &rotations {
                     self.score((i as u32, j as u32), &centre, rotation, inverted, top, ws);
-                    let within = if extended {
+                    let within = if matches!(pass, Pass::Extended | Pass::Line) {
                         self.cfg.max_work.is_none_or(|limit| ws.work <= limit)
                     } else {
                         self.within_limit(ws)?
@@ -1365,6 +1379,17 @@ mod tests {
 
     /// Ten common atoms in two labels, one displaced by 0.2 (within the tolerance) and one by 0.55 (beyond it), extras on both sides including labels the other side lacks, noise and a random rigid motion.
     fn planted(seed: u64, extras_a: usize, extras_b: usize, inverted: bool) -> Case {
+        planted_beyond(seed, extras_a, extras_b, inverted, 0.55)
+    }
+
+    /// As `planted`, with the second atom displaced by `beyond`. At 0.55 a motion that keeps the other common atoms within the tolerance can reach it; at 0.9 none does in these cases, so the planted pairs are the largest common part.
+    fn planted_beyond(
+        seed: u64,
+        extras_a: usize,
+        extras_b: usize,
+        inverted: bool,
+        beyond: f64,
+    ) -> Case {
         let s = if inverted { -1.0 } else { 1.0 };
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let rotation = random_rotation(&mut rng);
@@ -1383,7 +1408,7 @@ mod tests {
             }
             let push = match k {
                 0 => 0.2,
-                1 => 0.55,
+                1 => beyond,
                 _ => 0.0,
             };
             q[0] += push;
@@ -1443,7 +1468,7 @@ mod tests {
         for seed in 0..20u64 {
             let (extras_a, extras_b) = if seed % 2 == 0 { (5, 3) } else { (3, 5) };
             let inverted = seed % 3 == 0;
-            let case = planted(seed, extras_a, extras_b, inverted);
+            let case = planted_beyond(seed, extras_a, extras_b, inverted, 0.9);
             let r = align(&search(), &case.a, &case.la, &case.b, &case.lb)
                 .unwrap_or_else(|| panic!("seed {seed}: no common part"));
             assert_eq!(pairs_of(&r), case.expected, "seed {seed}");

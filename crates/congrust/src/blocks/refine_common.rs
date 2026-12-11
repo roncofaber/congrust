@@ -141,7 +141,7 @@ fn keep_widest(
     }
 }
 
-/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends. A least-squares fit can push pairs that were within the tolerance beyond it, so when an assignment within `tolerance` along the way held more pairs than this result, that assignment is returned instead, with the transform it was made under and `distance` measured there.
+/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends. A least-squares fit can push pairs that were within the tolerance beyond it, so when an assignment within `tolerance` along the way, or under the start with `keep_start`, held more pairs than this result, that assignment is returned instead, with its least-squares fit when that keeps every pair within the tolerance and otherwise the transform it was made under, and `distance` measured there.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate(
     a: &[Point],
@@ -153,6 +153,7 @@ pub fn iterate(
     inverted: bool,
     pivot: Point,
     max_iter: usize,
+    keep_start: bool,
     ws: &mut CommonWorkspace,
 ) -> Result<CommonFit> {
     let CommonWorkspace {
@@ -176,7 +177,12 @@ pub fn iterate(
     };
 
     let mut pairs = Vec::new();
-    let mut widest: Option<(Vec<(u32, u32)>, Placed)> = None;
+    let mut widest = None;
+    if keep_start {
+        transform(&placed, rotated);
+        let at_start = assign(a, rotated, a_groups, b_groups, tolerance, partial)?.0;
+        widest = Some((at_start, placed));
+    }
     for tol_k in [LOOSE * tolerance, tolerance] {
         transform(&placed, rotated);
         pairs = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
@@ -232,13 +238,22 @@ pub fn iterate(
         );
     };
     if let Some((wide, at)) = widest.filter(|(wide, _)| wide.len() > pairs.len()) {
+        let fitted = place(a, b, &wide, &at.rotation, inverted, (a_centred, b_centred));
+        let d2_fitted: Vec<f64> = wide
+            .iter()
+            .map(|&pair| residual2(a, b, pair, &fitted, s))
+            .collect();
+        placed = if d2_fitted.iter().all(|&d| d <= tol2) {
+            fitted
+        } else {
+            at
+        };
         distance = wide
             .iter()
-            .map(|&pair| residual2(a, b, pair, &at, s))
+            .map(|&pair| residual2(a, b, pair, &placed, s))
             .sum::<f64>()
             .sqrt();
         pairs = wide;
-        placed = at;
     }
     Ok(CommonFit {
         pairs,
@@ -274,6 +289,7 @@ pub fn best_of(
             start.inverted,
             *pivot,
             max_iter,
+            true,
             ws,
         )?;
         let better = best.as_ref().is_none_or(|(held, _)| {
@@ -410,6 +426,7 @@ mod tests {
                 inverted,
                 pivot,
                 50,
+                false,
                 &mut CommonWorkspace::default(),
             )
             .unwrap();
@@ -456,6 +473,7 @@ mod tests {
             false,
             [0.0; 3],
             50,
+            false,
             &mut CommonWorkspace::default(),
         )
         .unwrap();
@@ -471,7 +489,7 @@ mod tests {
         assert_eq!(fit.pairs, expected);
     }
 
-    /// Seven pairs lie within 0.29 of each other at the identity, but their least-squares fit leaves three beyond the tolerance and the refits shrink the set to four. The first assignment within the tolerance comes after the loose pass, under that fit, and the widest one made holds five, which is kept.
+    /// Seven pairs lie within 0.29 of each other at the identity start, but their least-squares fit leaves three beyond the tolerance and the refits shrink the set to four; the assignment under the start is kept.
     #[test]
     fn keeps_the_widest_assignment_within_tolerance() {
         let b: Vec<Point> = vec![
@@ -496,10 +514,11 @@ mod tests {
             false,
             [0.0; 3],
             50,
+            true,
             &mut CommonWorkspace::default(),
         )
         .unwrap();
-        assert_eq!(fit.pairs.len(), 5, "{:?}", fit.pairs);
+        assert_eq!(fit.pairs.len(), 7, "{:?}", fit.pairs);
         let mut sum = 0.0;
         for &(i, j) in &fit.pairs {
             let moved = apply(&fit.rotation, 1.0, sub(b[j as usize], fit.matched_centroid));
@@ -530,6 +549,7 @@ mod tests {
                 inverted,
                 pivot,
                 20,
+                false,
                 &mut CommonWorkspace::default(),
             )
             .unwrap();
@@ -565,6 +585,7 @@ mod tests {
             false,
             pivot,
             20,
+            false,
             &mut CommonWorkspace::default(),
         )
         .unwrap();
@@ -585,6 +606,7 @@ mod tests {
             false,
             sub(b1[0], apply(&transpose(&start), 1.0, a1[0])),
             20,
+            false,
             &mut CommonWorkspace::default(),
         )
         .unwrap();
@@ -641,6 +663,7 @@ mod tests {
             false,
             pivot,
             30,
+            false,
             &mut ws,
         )
         .unwrap();
