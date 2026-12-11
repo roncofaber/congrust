@@ -192,8 +192,27 @@ const UNBOUNDED_RADIUS: f64 = 1e150;
 const DEFAULT_MAX_OVERLAP: f64 = 0.5;
 /// A larger `cutoff_factor` adds a second scoring pass at this factor, so widening the radius cannot lose the candidates it keeps.
 const TIGHT_FACTOR: f64 = 1.2;
-/// Relative margin by which a wide-pass match must beat the tight-pass one, so that equal fits keep the tight result.
-const WIDE_MARGIN: f64 = 1e-9;
+/// Relative margin by which a match must beat another to replace it (a wide-pass match the tight-pass one, a repeated `find_all` match the kept one), so that equal fits keep the earlier result.
+const REPLACE_MARGIN: f64 = 1e-9;
+
+fn replaces(distance: f64, kept: f64) -> bool {
+    distance < kept - REPLACE_MARGIN * kept.max(1.0)
+}
+
+/// Adds `f` to `found` unless it repeats (same `inverted` and `permutation`) a match in `found[..scope]`, which it then replaces when `replaces` says so.
+fn add_unless_repeat(found: &mut Vec<Found>, scope: usize, f: Found) {
+    match found[..scope]
+        .iter()
+        .position(|t| t.inverted == f.inverted && t.permutation == f.permutation)
+    {
+        None => found.push(f),
+        Some(e) => {
+            if replaces(f.distance, found[e].distance) {
+                found[e] = f;
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
@@ -224,9 +243,11 @@ struct Motif {
     centroid: Point,
     offset: Point,
     ids: Vec<u32>,
-    /// The extended basis (`basis_len`); its first `n_plain` atoms are the `k_ref` basis.
+    /// The extended basis (`basis_len`, or `framed_len` when that is longer); its first `n_plain` atoms are the `k_ref` basis.
     basis: Vec<u32>,
     n_plain: usize,
+    /// Whether the basis was grown by `framed_len`, its `k_ref` atoms holding no pair that defines a frame.
+    grown: bool,
     r_max: f64,
     radii: Vec<f64>,
     axes: Axes,
@@ -285,7 +306,11 @@ impl Motif {
                 .then(i.cmp(&j))
         });
         let n_plain = basis.len().min(k_ref);
-        basis.truncate(basis_len(&basis, &relative, k_ref));
+        let (conditioned, framed) = (
+            basis_len(&basis, &relative, k_ref),
+            framed_len(&basis, &relative),
+        );
+        basis.truncate(conditioned.max(framed));
         let radii: Vec<f64> = relative.iter().map(|&p| norm(p)).collect();
         let r_max = radii.iter().copied().fold(0.0, f64::max);
         let axes = Axes::new(&centred);
@@ -312,6 +337,7 @@ impl Motif {
                 ids,
                 basis,
                 n_plain,
+                grown: framed > conditioned,
                 r_max,
                 radii,
                 axes,
@@ -320,6 +346,18 @@ impl Motif {
             central,
         )
     }
+}
+
+/// The length of the shortest prefix of `order` holding a pair of atoms that defines a frame, or 0 when no prefix does.
+fn framed_len(order: &[u32], relative: &[Point]) -> usize {
+    (1..order.len())
+        .find(|&m| {
+            let v = relative[order[m] as usize];
+            order[..m]
+                .iter()
+                .any(|&i| frame(relative[i as usize], v).is_some())
+        })
+        .map_or(0, |m| m + 1)
 }
 
 fn compact<T>(v: &mut Vec<T>, keep: &[bool]) {
@@ -390,8 +428,10 @@ impl MotifSearch {
     ) -> Result<MotifMatch> {
         self.with_run(a, a_labels, b, b_labels, cell, |runs, swapped| {
             let mut best: Option<(&Run, Found)> = None;
+            let mut only_grown = true;
             for run in runs {
                 if let Some(found) = run.best_frame_match(ws)? {
+                    only_grown &= run.motif.grown;
                     if best
                         .as_ref()
                         .is_none_or(|(_, b)| found.distance < b.distance)
@@ -401,6 +441,10 @@ impl MotifSearch {
                 }
             }
             let (run, found) = match best {
+                Some(best) if only_grown && !self.strict => match best_fallback(runs, ws)? {
+                    Some(fb) if replaces(fb.1.distance, best.1.distance) => fb,
+                    _ => best,
+                },
                 Some(best) => best,
                 None => no_candidates(runs, ws)?,
             };
@@ -408,7 +452,7 @@ impl MotifSearch {
         })
     }
 
-    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`.
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
     pub fn find_all_with(
         &self,
         motif: &Structure,
@@ -466,12 +510,29 @@ impl MotifSearch {
             let run = &runs[0];
             let mut found: Vec<Found> = Vec::new();
             let mut ranks = vec![0u32; run.points.len()];
-            let mut any = false;
+            let (mut any, mut only_grown) = (false, true);
             for r in runs {
-                any |= r.refine_all(&mut found, &mut ranks, ws)?;
+                let had = r.refine_all(&mut found, &mut ranks, ws)?;
+                any |= had;
+                only_grown &= !had || r.motif.grown;
+            }
+            for r in runs {
+                if let Some(mut f) = r.best_frame_match(ws)? {
+                    f.source = Source::Frame {
+                        rank: ranks[f.centre],
+                    };
+                    ranks[f.centre] += 1;
+                    let n = found.len();
+                    add_unless_repeat(&mut found, n, f);
+                }
             }
             if !any {
                 found.push(no_candidates(runs, ws)?.1);
+            } else if only_grown && !self.strict {
+                if let Some((_, f)) = best_fallback(runs, ws)? {
+                    let n = found.len();
+                    add_unless_repeat(&mut found, n, f);
+                }
             }
             found.sort_by(|x, y| {
                 x.distance
@@ -687,17 +748,13 @@ impl Run<'_> {
         })
     }
 
-    /// Adds the `find_all` matches of this centre to `found`, dropping those that repeat a match of an earlier centre, wide-pass matches that repeat a tight-pass one, and extended-basis matches that repeat any; returns whether there was a frame candidate.
+    /// Adds the `find_all` matches of this run to `found`. A match that repeats one of an earlier run, a wide-pass match that repeats a tight-pass one, and an extended-basis match that repeats any is dropped, or replaces the repeated match when `replaces` says so; returns whether there was a frame candidate.
     fn refine_all(
         &self,
         found: &mut Vec<Found>,
         ranks: &mut [u32],
         ws: &mut MotifWorkspace,
     ) -> Result<bool> {
-        let repeats = |seen: &[Found], f: &Found| {
-            seen.iter()
-                .any(|t| t.inverted == f.inverted && t.permutation == f.permutation)
-        };
         let start = found.len();
         let candidates = self.candidates(self.motif.plain_basis(), true, ws)?;
         let mut tight_end = start;
@@ -705,9 +762,7 @@ impl Run<'_> {
             let f = self.refine_one(c, ranks[c.centre], ws)?;
             ranks[c.centre] += 1;
             let scope = if c.wide { tight_end } else { start };
-            if !repeats(&found[..scope], &f) {
-                found.push(f);
-            }
+            add_unless_repeat(found, scope, f);
             if !c.wide {
                 tight_end = found.len();
             }
@@ -719,9 +774,7 @@ impl Run<'_> {
         for c in &extended {
             let f = self.refine_one(c, ranks[c.centre], ws)?;
             ranks[c.centre] += 1;
-            if !repeats(found, &f) {
-                found.push(f);
-            }
+            add_unless_repeat(found, found.len(), f);
         }
         Ok(!(candidates.is_empty() && extended.is_empty()))
     }
@@ -1028,8 +1081,8 @@ impl Run<'_> {
     fn has_usable_basis(&self) -> bool {
         let m = &self.motif;
         m.axis.is_some()
-            || m.plain_basis().iter().any(|&i| {
-                m.plain_basis().iter().any(|&j| {
+            || m.basis.iter().any(|&i| {
+                m.basis.iter().any(|&j| {
                     i != j && frame(m.relative[i as usize], m.relative[j as usize]).is_some()
                 })
             })
@@ -1059,7 +1112,7 @@ impl Run<'_> {
         }
     }
 
-    /// Refines each candidate against its own environment. The environment is first moved by the candidate frame rotation onto the motif, so the refinement starts from the identity and its rotation is composed back afterwards. The best wide-pass match replaces the best tight-pass one only when it is lower by more than `WIDE_MARGIN`.
+    /// Refines each candidate against its own environment. The environment is first moved by the candidate frame rotation onto the motif, so the refinement starts from the identity and its rotation is composed back afterwards. The best wide-pass match replaces the best tight-pass one only when it is lower by more than `REPLACE_MARGIN`.
     fn refine(&self, candidates: &[Candidate], ws: &mut MotifWorkspace) -> Result<Found> {
         let (mut tight, mut wide): (Option<Found>, Option<Found>) = (None, None);
         for (rank, c) in candidates.iter().enumerate() {
@@ -1070,9 +1123,7 @@ impl Run<'_> {
             }
         }
         match (tight, wide) {
-            (Some(t), Some(w)) if w.distance < t.distance - WIDE_MARGIN * t.distance.max(1.0) => {
-                Ok(w)
-            }
+            (Some(t), Some(w)) if replaces(w.distance, t.distance) => Ok(w),
             (Some(t), _) => Ok(t),
             (None, w) => w.ok_or_else(|| Error::Degenerate("no candidate could be refined".into())),
         }
@@ -1174,10 +1225,19 @@ fn no_candidates<'r, 'a>(
         let cause = if runs.iter().any(Run::has_usable_basis) {
             "no frame candidates: no target atom with the central label has a usable atom or atom pair of the motif labels around it"
         } else {
-            "no frame candidates: the motif has no atom away from its central atom, or its atoms nearest the central atom are collinear with it while farther ones are not"
+            "no frame candidates: the motif has no atom away from its central atom"
         };
         return Err(Error::Degenerate(cause.into()));
     }
+    best_fallback(runs, ws)?
+        .ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
+}
+
+/// The principal-axes fallback of the run with the lowest distance (ties to the earlier one), or `None` when no target atom can serve as a centre.
+fn best_fallback<'r, 'a>(
+    runs: &'r [Run<'a>],
+    ws: &mut MotifWorkspace,
+) -> Result<Option<(&'r Run<'a>, Found)>> {
     let mut best: Option<(&Run, Found)> = None;
     for run in runs {
         if let Some(found) = run.fallback(ws)? {
@@ -1189,7 +1249,7 @@ fn no_candidates<'r, 'a>(
             }
         }
     }
-    best.ok_or_else(|| Error::Degenerate("no target atom can serve as a centre".into()))
+    Ok(best)
 }
 
 #[cfg(test)]
@@ -2086,5 +2146,104 @@ mod tests {
         assert!((found.rmsd() - distance / (motif.len() as f64).sqrt()).abs() < 1e-9);
         assert!(found.max_deviation() <= found.distance());
         assert_eq!(found.periodic(), None);
+    }
+
+    #[test]
+    fn bent_line_motif_among_distractors_gets_a_frame() {
+        let motif: Vec<Point> = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 0.0, -2.0],
+            [1.0, 0.0, 2.2],
+            [-1.0, 0.0, -2.2],
+        ];
+        let r = crate::rotation::from_euler_zyz(0.4, 1.1, -0.7);
+        let mut target = transform(&motif, &r, 1.0, [3.0, 1.0, -2.0]);
+        target.extend([
+            [4.5, 1.0, -2.0],
+            [3.0, 2.6, -2.5],
+            [1.8, 0.2, -1.0],
+            [3.5, -0.5, -3.0],
+            [2.0, 2.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ]);
+        let found = MotifSearch::new()
+            .with_strict(true)
+            .align(&Structure::new(&motif), &Structure::new(&target))
+            .unwrap();
+        assert!(matches!(found.source, Source::Frame { .. }));
+        assert!(found.distance < 1e-9, "{}", found.distance);
+        assert_eq!(found.permutation, (0..7).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn find_all_keeps_the_better_periodic_image_of_a_repeat() {
+        let motif = [
+            [2.5, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ];
+        let target = [
+            [5.2, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [6.0, 6.0, 6.0],
+        ];
+        let cell = Cell::new([[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]]).unwrap();
+        let m = Structure::new(&motif)
+            .with_labels(&["A", "B", "C", "D"])
+            .unwrap();
+        let t = Structure::new(&target)
+            .with_labels(&["A", "B", "C", "D", "X"])
+            .unwrap()
+            .with_cell(cell);
+        let search = MotifSearch::new()
+            .with_cutoff_factor(2.2)
+            .unwrap()
+            .with_centres(vec![0, 1])
+            .unwrap();
+        let best = search.align(&m, &t).unwrap();
+        let all = search.find_all(&m, &t, 1.5).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!((all[0].distance - best.distance).abs() < 1e-9 * best.distance.max(1.0));
+        assert_eq!(all[0].images, best.images);
+    }
+
+    #[test]
+    fn find_all_best_is_never_worse_than_align() {
+        let side = 6.289659866937542;
+        let target = [
+            [3.77894075686393, 0.33669350066230136, 3.8145289407396157],
+            [1.8804860172875304, 0.41433159915856727, 2.8134397035418375],
+            [5.030119354407832, 5.4082335663918935, 4.721294423902097],
+            [0.8547987802400481, 0.5960819879769822, 0.9549877288436425],
+            [0.15129544025660993, 5.593369263069767, 0.7829565532924379],
+            [3.5496806592607135, 4.398955575111041, 3.6981483268383775],
+        ];
+        let motif = [
+            [
+                -0.4287656237272771,
+                0.04507859832753371,
+                -0.36187820020856126,
+            ],
+            [0.6097274943333088, 1.1380105127794578, 1.4574236888002712],
+            [0.4363686023149898, 1.5023534677592014, 0.12582378778613323],
+        ];
+        let cell = Cell::new([[side, 0.0, 0.0], [0.0, side, 0.0], [0.0, 0.0, side]]).unwrap();
+        let (m, t) = (
+            Structure::new(&motif),
+            Structure::new(&target).with_cell(cell),
+        );
+        let search = MotifSearch::new().with_cutoff_factor(1.2).unwrap();
+        let best = search.align(&m, &t).unwrap();
+        let all = search.find_all_with(&m, &t, None, Some(50), 1.0).unwrap();
+        assert!(all[0].distance <= best.distance + 1e-9 * best.distance.max(1.0));
+        assert!(all
+            .iter()
+            .any(|f| f.permutation == best.permutation && f.inverted == best.inverted));
     }
 }

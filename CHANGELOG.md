@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `MotifSearch` builds frames for a motif whose nearest atoms are collinear with the central atom and whose farther atoms bend from that line by less than 30 degrees, keeping the principal-axes fallback only when it fits better, and no longer raises for it with `strict`.
+- `MotifSearch.find_all` includes the match `align` returns and keeps the lower-distance copy of a repeated match, such as one in another periodic image, so its best result is never worse than `align`'s.
 - `max_cubes` counts the root cubes of `BranchBoundAlign` and `PeriodicAlign` branch and bound, so a budget below the root count stops early with a zero lower bound.
 
 - A batch aligns a pair under the call's weights only when one of its structures carries weights, so an unweighted pair no longer depends on its batch neighbours.

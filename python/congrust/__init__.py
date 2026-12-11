@@ -781,8 +781,9 @@ class MotifSearch(_Settings):
     the matches (the indices refer to the motif, the smaller structure, whichever order the
     structures are passed). Frames from ordered pairs among the `k_ref` motif atoms nearest
     that atom (and from a longer basis when they hold fewer than `min(3, k_ref * (k_ref - 1) / 2)`
-    pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`) are matched
-    to frames around each centre within `cutoff_factor` times the largest distance of a motif
+    pairs whose angle at that atom has a sine of at least 0.5, as in `FrameAlign`; when there is
+    none and no pair of the `k_ref` atoms defines a frame, from the nearest atoms up to the first
+    that defines one with a nearer atom) are matched to frames around each centre within `cutoff_factor` times the largest distance of a motif
     atom from it (at least 1). Scoring runs at `min(cutoff_factor, 1.2)` and, when
     `cutoff_factor` is larger, again at `cutoff_factor`, keeping the better fit, so the default
     1.5 also finds atoms displaced beyond the motif. The best `n_frames` are refined by
@@ -794,7 +795,8 @@ class MotifSearch(_Settings):
     the method fall back. If no centre yields a candidate the method falls back to principal-axis
     starts reported as source `fallback`, or with `strict=True` raises `Error`. When only the wide
     pass or the longer basis yields a candidate, its result is used instead and `strict` does not
-    raise.
+    raise; when only the basis grown to the first atom that defines a frame does, without `strict`
+    the fallback also runs and wins when lower by a 1e-9 relative margin.
 
     Only the larger structure's cell is used (the periodic box; `b`'s of the two when the sizes
     are equal, and both cells must then agree), the motif is always a finite set of atoms, and the
@@ -872,8 +874,10 @@ class MotifSearch(_Settings):
 
         Needs `max_rmsd`, `top_k` or both. Results are ordered by distance (ties by centre and
         rank). One is dropped when it shares more than `max_overlap` (0 to 1) of the motif's
-        atoms with a better one already kept. When no frame candidate exists the single
-        fallback result is returned (subject to the filters).
+        atoms with a better one already kept. The pool includes the match `align` returns, so the
+        best result is never worse than `align`'s (to 1e-9 relative), and a repeat of a match
+        from an earlier stage (another centre, pass or basis) keeps the lower distance. When no frame candidate exists the single fallback result is
+        returned (subject to the filters).
         """
         raw = self._core.find_all(
             _pack(motif, "motif"), _pack(structure, "structure"),
