@@ -29,6 +29,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `CommonSearch` keeps common parts whose least-squares refit pushes some pairs beyond the tolerance: deviation-weighted refits recover them, so both methods return more pairs on near-tolerance inputs and `method="exact"` certifies more matches.
 - The release workflow checks the tag against the crate version before either publish job runs; the sdist includes `tests/python`; CI builds the docs with warnings denied.
 - `SphericalAlign` treats a flat overlap grid (one atom, coincident atoms, radii far beyond the kernel width) as having no peak, so `strict` raises and the identity start is tagged `fallback` as documented.
 - Deserialising an alignment or match result rejects a rotation that is not a proper rotation matrix.

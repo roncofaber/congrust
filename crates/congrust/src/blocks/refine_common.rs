@@ -11,6 +11,8 @@ const COLLINEAR: f64 = 1e-3;
 const MIN_AXIS: f64 = 1e-12;
 /// The assignment first settles within this multiple of the tolerance, which keeps noisy starts from freezing in a smaller set.
 const LOOSE: f64 = 2.0;
+/// Most deviation-weighted refits of a set whose least-squares fit lost some of its pairs.
+const REWEIGHT_ROUNDS: usize = 16;
 
 #[derive(Debug, Default)]
 pub struct CommonWorkspace {
@@ -31,6 +33,8 @@ pub struct CommonFit {
     pub inverted: bool,
     pub matched_centroid: Point,
     pub a_centroid: Point,
+    /// Pairs held before the deviation-weighted refits, which only raise the count.
+    pub unweighted_len: usize,
 }
 
 fn sign(inverted: bool) -> f64 {
@@ -117,6 +121,47 @@ fn place(
     }
 }
 
+/// Kabsch fit of the pairs weighted by `weights`, or `None` for fewer than three pairs or a collinear set.
+fn place_weighted(
+    a: &[Point],
+    b: &[Point],
+    pairs: &[(u32, u32)],
+    weights: &[f64],
+    inverted: bool,
+    bufs: (&mut Vec<Point>, &mut Vec<Point>),
+) -> Option<Placed> {
+    let (ac, bc) = bufs;
+    ac.clear();
+    ac.extend(pairs.iter().map(|&(i, _)| a[i as usize]));
+    bc.clear();
+    bc.extend(pairs.iter().map(|&(_, j)| b[j as usize]));
+    if pairs.len() < 3 || is_collinear(ac) || is_collinear(bc) {
+        return None;
+    }
+    let total: f64 = weights.iter().sum();
+    let mean = |points: &[Point]| -> Point {
+        std::array::from_fn(|k| {
+            points
+                .iter()
+                .zip(weights)
+                .map(|(p, w)| w * p[k])
+                .sum::<f64>()
+                / total
+        })
+    };
+    let (a_centroid, matched_centroid) = (mean(ac), mean(bc));
+    for ((p, q), w) in ac.iter_mut().zip(bc.iter_mut()).zip(weights) {
+        let root = w.sqrt();
+        *p = sub(*p, a_centroid).map(|x| root * x);
+        *q = sub(*q, matched_centroid).map(|x| root * x);
+    }
+    Some(Placed {
+        rotation: fit_centered(ac, bc, inverted).0,
+        a_centroid,
+        matched_centroid,
+    })
+}
+
 fn residual2(a: &[Point], b: &[Point], pair: (u32, u32), placed: &Placed, s: f64) -> f64 {
     let moved = apply(
         &placed.rotation,
@@ -126,6 +171,13 @@ fn residual2(a: &[Point], b: &[Point], pair: (u32, u32), placed: &Placed, s: f64
     (0..3)
         .map(|k| (moved[k] + placed.a_centroid[k] - a[pair.0 as usize][k]).powi(2))
         .sum()
+}
+
+/// Keeps the largest set whose least-squares fit was followed by an assignment within the tolerance that held `held` pairs, fewer than the set.
+fn note_lost(lost: &mut Vec<(u32, u32)>, pairs: &[(u32, u32)], held: usize) {
+    if held < pairs.len() && pairs.len() > lost.len() {
+        *lost = pairs.to_vec();
+    }
 }
 
 fn keep_widest(
@@ -141,7 +193,7 @@ fn keep_widest(
     }
 }
 
-/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends. A least-squares fit can push pairs that were within the tolerance beyond it, so when an assignment within `tolerance` along the way, or under the start with `keep_start`, held more pairs than this result, that assignment is returned instead, with its least-squares fit when that keeps every pair within the tolerance and otherwise the transform it was made under, and `distance` measured there.
+/// Truncated least-squares refinement of a start rotation. The start acts about `pivot`, the point of `b` that is mapped onto the origin of `a`'s frame for the first assignment; afterwards the rotation acts about the centroid of the matched target atoms and the matched reference centroid takes the place of the origin. Pairs are re-assigned, first within twice the tolerance and then within `tolerance`, until the matched set repeats or `max_iter` fits were made, then pairs beyond the tolerance are dropped and the fit redone until none lies beyond, so every returned pair is within the tolerance. Each round drops at least one pair, so it ends. A least-squares fit can push pairs that were within the tolerance beyond it, so when an assignment within `tolerance` along the way, or under the start with `keep_start`, held more pairs than this result, that assignment is returned instead, with its least-squares fit when that keeps every pair within the tolerance and otherwise the transform it was made under, and `distance` measured there. When a set whose least-squares fit was followed by an assignment within `tolerance` holding fewer of its pairs, the set from the pass within twice the tolerance included, is larger than both, up to `REWEIGHT_ROUNDS` fits of it weighted by each pair's deviation under the previous fit (iteratively reweighted least squares towards the smallest largest deviation) are tried, and the assignment within `tolerance` under one of them is taken the same way when it holds more pairs. `unweighted_len` is the count before these fits.
 #[allow(clippy::too_many_arguments)]
 pub fn iterate(
     a: &[Point],
@@ -178,6 +230,7 @@ pub fn iterate(
 
     let mut pairs = Vec::new();
     let mut widest = None;
+    let mut lost = Vec::new();
     if keep_start {
         transform(&placed, rotated);
         let at_start = assign(a, rotated, a_groups, b_groups, tolerance, partial)?.0;
@@ -185,10 +238,12 @@ pub fn iterate(
     }
     for tol_k in [LOOSE * tolerance, tolerance] {
         transform(&placed, rotated);
-        pairs = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
+        let held = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
         if tol_k == tolerance {
-            keep_widest(&mut widest, &pairs, &placed);
+            keep_widest(&mut widest, &held, &placed);
+            note_lost(&mut lost, &pairs, held.len());
         }
+        pairs = held;
         let mut iteration = 0;
         while !pairs.is_empty() {
             placed = place(
@@ -204,6 +259,7 @@ pub fn iterate(
             let next = assign(a, rotated, a_groups, b_groups, tol_k, partial)?.0;
             if tol_k == tolerance {
                 keep_widest(&mut widest, &next, &placed);
+                note_lost(&mut lost, &pairs, next.len());
             }
             if next == pairs || iteration >= max_iter {
                 break;
@@ -237,6 +293,46 @@ pub fn iterate(
             (a_centred, b_centred),
         );
     };
+    let most = widest
+        .as_ref()
+        .map_or(0, |(wide, _): &(Vec<_>, _)| wide.len())
+        .max(pairs.len());
+    if lost.len() > most {
+        let mut weights = vec![1.0; lost.len()];
+        let mut best = most;
+        for _ in 0..REWEIGHT_ROUNDS {
+            let Some(trial) =
+                place_weighted(a, b, &lost, &weights, inverted, (a_centred, b_centred))
+            else {
+                break;
+            };
+            let d: Vec<f64> = lost
+                .iter()
+                .map(|&pair| residual2(a, b, pair, &trial, s).sqrt())
+                .collect();
+            if d.iter().filter(|&&x| x <= tolerance).count() > best {
+                transform(&trial, rotated);
+                let held = assign(a, rotated, a_groups, b_groups, tolerance, partial)?.0;
+                if held.len() > best {
+                    best = held.len();
+                    widest = Some((held, trial));
+                }
+            }
+            if best == lost.len() {
+                break;
+            }
+            for (w, x) in weights.iter_mut().zip(&d) {
+                *w *= x;
+            }
+            let total: f64 = weights.iter().sum();
+            if !(total > 0.0 && total.is_finite()) {
+                break;
+            }
+            for w in &mut weights {
+                *w /= total;
+            }
+        }
+    }
     if let Some((wide, at)) = widest.filter(|(wide, _)| wide.len() > pairs.len()) {
         let fitted = place(a, b, &wide, &at.rotation, inverted, (a_centred, b_centred));
         let d2_fitted: Vec<f64> = wide
@@ -262,6 +358,7 @@ pub fn iterate(
         inverted,
         matched_centroid: placed.matched_centroid,
         a_centroid: placed.a_centroid,
+        unweighted_len: most,
     })
 }
 

@@ -517,7 +517,11 @@ impl CommonSearch {
             CommonMethod::Exact => match run.exact(ws)? {
                 Exact::Done { found, upper_bound } => {
                     let mut found = found.map(|f| *f);
-                    if found.as_ref().map_or(0, |f| f.fit.pairs.len()) < upper_bound {
+                    // A count reached only through the deviation-weighted refits can come with a higher distance than the frames search finds for it.
+                    let (held, reweighted) = found.as_ref().map_or((0, false), |f| {
+                        (f.fit.pairs.len(), f.fit.pairs.len() > f.fit.unweighted_len)
+                    });
+                    if held < upper_bound || reweighted {
                         let frames = match run.search(ws) {
                             Ok((frames, done)) => {
                                 complete = done;
@@ -820,6 +824,7 @@ impl<'a> Run<'a> {
         };
 
         let mut best: Option<(CommonFit, u32, Point)> = None;
+        let mut unweighted = 0;
         let mut visited = 0u32;
         let mut a_rel = Vec::with_capacity(self.reference.len());
         let outcome = search_cliques(
@@ -864,13 +869,13 @@ impl<'a> Run<'a> {
                                 || (fit.pairs.len() == held.pairs.len()
                                     && fit.distance < held.distance)
                         });
+                    unweighted = unweighted.max(fit.unweighted_len);
                     if better {
                         best = Some((fit, rank, a_centroid));
                     }
                 }
-                Ok(Prune::AtMost(
-                    best.as_ref().map_or(0, |(f, _, _)| f.pairs.len()),
-                ))
+                // Pruning by the counts before the weighted refits still visits cliques that tie a weighted count with a lower distance.
+                Ok(Prune::AtMost(unweighted))
             },
         )?;
         let largest = match outcome {
@@ -1664,14 +1669,14 @@ mod tests {
     #[test]
     fn returns_none_below_min_matched() {
         let case = planted(3, 4, 4, false);
-        let base = search().with_min_matched(9).unwrap();
+        let base = search().with_min_matched(10).unwrap();
         assert_eq!(
             align(&base, &case.a, &case.la, &case.b, &case.lb)
                 .unwrap()
                 .n_matched(),
-            9
+            10
         );
-        let tight = search().with_min_matched(10).unwrap();
+        let tight = search().with_min_matched(11).unwrap();
         assert!(align(&tight, &case.a, &case.la, &case.b, &case.lb).is_none());
 
         let a = [[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [8.0, 3.0, 1.0]];
@@ -2374,7 +2379,7 @@ mod tests {
         let mut uncertified = 0;
         let mut from_frames = 0;
         for seed in 0..10u64 {
-            let case = planted(seed, 2, 2, seed % 2 == 0);
+            let case = planted_beyond(seed, 2, 2, seed % 2 == 0, 0.6);
             let frames = align(&search(), &case.a, &case.la, &case.b, &case.lb).unwrap();
             let r = align(&exact(), &case.a, &case.la, &case.b, &case.lb).unwrap();
             assert!(r.exact_completed, "seed {seed}");
@@ -2421,7 +2426,7 @@ mod tests {
         named(run(&limited.clone().with_strict(true), &case));
 
         let uncertified = (0..10u64)
-            .map(|seed| planted(seed, 2, 2, seed % 2 == 0))
+            .map(|seed| planted_beyond(seed, 2, 2, seed % 2 == 0, 0.6))
             .find(|case| !run(&exact(), case).unwrap().unwrap().certified())
             .expect("a case the exact search cannot certify");
         let limited = exact().with_max_work(Some(1)).unwrap();
@@ -2445,6 +2450,40 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, Error::InvalidParameter(_)));
+    }
+
+    /// Seven pairs deviate by 0.29 at the identity and three decoys by 0.55; the least-squares fit of the seven leaves the worst at 0.35, beyond the tolerance.
+    #[test]
+    fn keeps_pairs_a_least_squares_refit_pushes_beyond_tolerance() {
+        let b: Vec<Point> = vec![
+            [1.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+            [-1.0, 2.0, 0.0],
+            [-1.0, -2.0, 0.0],
+            [-1.0, 0.0, 2.0],
+            [-10.0, 1.0, 0.0],
+            [-10.0, -1.0, 0.0],
+            [-10.0, 0.0, 1.0],
+        ];
+        let mut a = b.clone();
+        for p in &mut a[..7] {
+            p[0] *= 1.29;
+        }
+        for p in &mut a[7..] {
+            p[0] -= 0.55;
+        }
+        let labels = [0u8; 10];
+        let c = CommonSearch::new(TOL)
+            .unwrap()
+            .with_method(CommonMethod::Exact);
+        let r = align(&c, &a, &labels, &b, &labels).unwrap();
+        assert_eq!(r.pairs_a, (0..7).collect::<Vec<u32>>());
+        let moved = r.apply(&b).unwrap();
+        for (&i, &j) in r.pairs_a.iter().zip(&r.pairs_b) {
+            assert!(dist(moved[j as usize], a[i as usize]) <= TOL);
+        }
     }
 
     #[test]
