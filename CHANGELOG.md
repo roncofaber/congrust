@@ -47,6 +47,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `pairwise` with an empty first set keeps the atom count, cell and validation of `others`, and `MotifSearch.align_many` reports an out-of-range `centres` index as an error of the motif.
 - Asymmetric `pairwise` certifies a cell when the merged bound of both directions closes the gap, and `CommonSearch` on equal sizes keeps the certificate proved by either role order.
 - `CommonSearch` frames finds a common part along a line when the atoms nearest a centre are collinear with it and the frame basis is widened to an atom outside that part, keeping the line result only when it matches more pairs or as many at a lower distance; when it is the only frame candidate, the translation-only fallback also runs without `strict` and replaces it on the same terms.
+- `MotifSearch.find_all` numbers `source_rank` per target centre without gaps.
 - `CommonSearch` refinement returns the widest set of pairs it assigned within the tolerance, under a frame start or along the way, when a least-squares refit would push some beyond it, so it matches more pairs when deviations sit near the tolerance.
 - `CommonSearch` and `MotifSearch` raise `Error` for integer labels on one structure and string labels on the other, as the aligners do; `CommonSearch` returned no match.
 

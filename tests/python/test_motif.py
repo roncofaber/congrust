@@ -184,6 +184,15 @@ def test_find_all_three_copies(rng):
         search.find_all(motif, structure, top_k=1, max_overlap=2.0)
 
 
+def test_find_all_source_ranks_have_no_gaps(rng):
+    placed, symbols = plant(rng, np.zeros(3))
+    points = np.concatenate([placed, rng.uniform(-3, 3, (25, 3))])
+    labels = symbols + list(rng.choice(sorted(set(SYMBOLS)), 25))
+    found = congrust.MotifSearch().find_all(S(MOTIF, SYMBOLS), S(points, labels), top_k=30)
+    ranks = {f.source_rank for f in found}
+    assert ranks == set(range(max(ranks) + 1))
+
+
 def test_align_many_ragged_and_thread_independent(rng):
     structures: list[Any] = []
     labels: list[Any] = []
@@ -284,6 +293,18 @@ def test_collinear_motif_rotation_stays_orthogonal(rng):
             np.linalg.norm(moved[3] - moved[4]), np.linalg.norm(off_axis[0] - off_axis[1]),
             atol=1e-10,
         )
+
+
+def test_fallback_beats_grown_basis_unless_strict(rng):
+    motif = np.vstack([[[i, 0.0, 0.0] for i in range(5)], [[5.0, 0.7, 0.3]]])
+    noisy = motif @ random_rotation(rng).T + [5.0, 1.0, 2.0] + rng.normal(0, 0.3, motif.shape)
+    target = np.vstack([noisy, rng.uniform(-6, 6, (9, 3)) + [5.0, 1.0, 2.0]])
+    lax = congrust.MotifSearch().align(congrust.Structure(motif), congrust.Structure(target))
+    strict = congrust.MotifSearch(strict=True).align(
+        congrust.Structure(motif), congrust.Structure(target)
+    )
+    assert (lax.source, strict.source) == ("fallback", "frame")
+    assert lax.distance < strict.distance
 
 
 def test_atoms_inputs_match_structures(rng):

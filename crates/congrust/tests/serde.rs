@@ -125,6 +125,10 @@ fn malformed_alignments_are_rejected_not_indexed() {
     })
     .is_err());
     assert!(broken(&|v| {
+        v["rotation"][0][0][0] = serde_json::json!(2.0);
+    })
+    .is_err());
+    assert!(broken(&|v| {
         v["shape"] = serde_json::json!([1, 3]);
     })
     .is_err());
@@ -175,6 +179,15 @@ fn deserialisation_validates_what_the_types_can_check() {
         }))
     };
     assert!(motif(json!([2, 0]), json!([1])).is_ok());
+    let forged = json!([[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    let mut value = serde_json::to_value(
+        MotifSearch::new()
+            .align(&Structure::new(&cloud()[..4]), &Structure::new(&cloud()))
+            .unwrap(),
+    )
+    .unwrap();
+    value["rotation"] = forged.clone();
+    assert!(serde_json::from_value::<MotifMatch>(value).is_err());
     assert!(motif(json!([999]), json!([])).is_err());
     assert!(motif(json!([0, 0]), json!([])).is_err());
     let images = |images: serde_json::Value| {
@@ -199,6 +212,16 @@ fn deserialisation_validates_what_the_types_can_check() {
         }))
     };
     assert!(common(json!([0]), json!([0])).is_ok());
+    let mut value = serde_json::to_value(
+        CommonSearch::new(0.1)
+            .unwrap()
+            .align(&Structure::new(&cloud()[..4]), &Structure::new(&cloud()))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    value["rotation"] = forged;
+    assert!(serde_json::from_value::<CommonMatch>(value).is_err());
     assert!(common(json!([]), json!([])).is_err());
     assert!(common(json!([0]), json!([0, 1])).is_err());
     assert!(common(json!([7]), json!([0])).is_err());

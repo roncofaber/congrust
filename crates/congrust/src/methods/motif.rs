@@ -452,7 +452,7 @@ impl MotifSearch {
         })
     }
 
-    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required; a `max_rmsd` of infinity keeps every match. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
+    /// Every distinct occurrence of the smaller structure in the larger one. The best `n_per_centre` frame candidates of each centre are refined, and the match `align` returns is added, so the best result is never worse than `align`'s by more than 1e-9 max(d, 1). A match with the `permutation` and `inverted` of one from an earlier stage (another centre, the tight pass, the other basis, or the added `align` match) is dropped, or replaces it when its distance is lower by more than 1e-9 max(d, 1). Results are sorted by distance, then centre index, then rank; the ranks of one centre run from 0 without gaps. A result is dropped when its matched target atoms overlap an already kept one by more than `max_overlap` times the motif size; then `max_rmsd` and `top_k` are applied. At least one of the two filters is required; a `max_rmsd` of infinity keeps every match. When no frame candidate exists, a single result tagged `Source::Fallback` is returned (subject to the filters), or `Error::Degenerate` with `strict`; when only a basis grown to the first atom that defines a frame gives candidates, the fallback match is also added unless `strict` is set.
     pub fn find_all_with(
         &self,
         motif: &Structure,
@@ -554,15 +554,16 @@ impl MotifSearch {
                 }
             }
             let max_distance = max_rmsd.map(|r| r * (n_m as f64).sqrt());
-            let mut out: Vec<MotifMatch> = kept
+            let mut kept: Vec<Found> = kept
                 .into_iter()
-                .filter(|(f, _)| max_distance.is_none_or(|m| f.distance <= m))
-                .map(|(f, _)| run.finish(f, swapped))
-                .collect::<Result<_>>()?;
+                .map(|(f, _)| f)
+                .filter(|f| max_distance.is_none_or(|m| f.distance <= m))
+                .collect();
             if let Some(k) = top_k {
-                out.truncate(k);
+                kept.truncate(k);
             }
-            Ok(out)
+            close_rank_gaps(&mut kept);
+            kept.into_iter().map(|f| run.finish(f, swapped)).collect()
         })
     }
 
@@ -671,6 +672,25 @@ impl Found {
         match self.source {
             Source::Frame { rank } => rank,
             _ => 0,
+        }
+    }
+}
+
+/// Renumbers the frame ranks of each centre to 0, 1, 2, ... in their existing order, so that dropped candidates leave no gaps.
+fn close_rank_gaps(found: &mut [Found]) {
+    let mut ranks: Vec<(usize, u32)> = found
+        .iter()
+        .filter_map(|f| match f.source {
+            Source::Frame { rank } => Some((f.centre, rank)),
+            _ => None,
+        })
+        .collect();
+    ranks.sort_unstable();
+    ranks.dedup();
+    for f in found {
+        if let Source::Frame { rank } = &mut f.source {
+            let at = ranks.binary_search(&(f.centre, *rank)).unwrap_or_default();
+            *rank = (at - ranks.partition_point(|&(c, _)| c < f.centre)) as u32;
         }
     }
 }

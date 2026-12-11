@@ -601,6 +601,14 @@ class PeriodicAlign(_Aligner):
         return self._core.strict
 
 
+_MEMBER_KINDS = (IterativeAlign, SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
+
+
+def _names(kinds, last="or"):
+    names = [k.__name__ for k in kinds]
+    return f"{', '.join(names[:-1])} {last} {names[-1]}"
+
+
 class BestOf(_Aligner):
     """Runs several methods and keeps the lowest distance for each pair.
 
@@ -631,12 +639,10 @@ class BestOf(_Aligner):
             methods = tuple(methods)
         except TypeError:
             raise Error("methods must be a sequence of alignment methods") from None
-        kinds = (IterativeAlign, SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
         for m in methods:
-            if not isinstance(m, kinds):
+            if not isinstance(m, _MEMBER_KINDS):
                 raise Error(
-                    "methods must be IterativeAlign, SphericalAlign, FrameAlign, "
-                    f"BranchBoundAlign or PeriodicAlign objects, got {type(m).__name__}"
+                    f"methods must be {_names(_MEMBER_KINDS)} objects, got {type(m).__name__}"
                 )
         if not methods:
             raise Error("methods must not be empty")
@@ -859,7 +865,8 @@ class MotifSearch(_Settings):
         """Every distinct occurrence of the smaller structure in the larger, best first.
 
         Needs `max_rmsd` (non-negative; `float("inf")` keeps every match), `top_k` or both.
-        Results are ordered by distance (ties by centre and rank). One is dropped when it shares
+        Results are ordered by distance (ties by centre and rank); `source_rank` counts the
+        results of one centre from 0 without gaps. One is dropped when it shares
         more than `max_overlap` (0 to 1) of the motif's atoms with a better one already kept. The
         pool includes the match `align` returns, so the best result is never worse than `align`'s
         (to 1e-9 relative), and a repeat of a match from an earlier stage (another centre, pass or
@@ -1084,8 +1091,7 @@ def _resolve(method, flags):
         return _default_aligner(any(flags))
     if not isinstance(method, _Aligner):
         raise Error(
-            "method must be one of the alignment methods (IterativeAlign, SphericalAlign, "
-            f"FrameAlign, BranchBoundAlign, PeriodicAlign, BestOf) or None, got {type(method).__name__}"
+            f"method must be {_names((*_MEMBER_KINDS, BestOf))}, or None, got {type(method).__name__}"
         )
     return method
 

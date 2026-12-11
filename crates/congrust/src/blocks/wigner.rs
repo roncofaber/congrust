@@ -88,26 +88,16 @@ fn top(l: i32, mp: i32, c: f64, s: f64) -> f64 {
 pub fn big_d(lmax: usize, r: &Rotation) -> Vec<Vec<Complex64>> {
     let (a, b, g) = to_euler_zyz(r);
     let d = SmallD::new(lmax, b);
-    (0..=lmax)
-        .map(|l| {
-            let w = 2 * l + 1;
-            let li = l as i32;
-            let mut out = Vec::with_capacity(w * w);
-            for m in -li..=li {
-                for mp in -li..=li {
-                    let phase = -(f64::from(m) * a + f64::from(mp) * g);
-                    out.push(Complex64::from_polar(d.get(l, m, mp), phase));
-                }
-            }
-            out
-        })
-        .collect()
+    (0..=lmax).map(|l| block(&d, l, a, g)).collect()
 }
 
 /// Block `l` of [`big_d`], without building the other blocks' complex entries.
 pub fn big_d_block(l: usize, r: &Rotation) -> Vec<Complex64> {
     let (a, b, g) = to_euler_zyz(r);
-    let d = SmallD::new(l, b);
+    block(&SmallD::new(l, b), l, a, g)
+}
+
+fn block(d: &SmallD, l: usize, a: f64, g: f64) -> Vec<Complex64> {
     let li = l as i32;
     let w = 2 * l + 1;
     let mut out = Vec::with_capacity(w * w);
@@ -198,6 +188,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn big_d_block_is_bit_identical_to_the_matching_block_of_big_d() {
+        let r = from_euler_zyz(0.4, 1.1, -2.3);
+        let all = big_d(12, &r);
+        for (l, want) in all.iter().enumerate() {
+            let got = big_d_block(l, &r);
+            assert!(
+                got.iter()
+                    .zip(want)
+                    .all(|(x, y)| x.re.to_bits() == y.re.to_bits()
+                        && x.im.to_bits() == y.im.to_bits())
+            );
         }
     }
 

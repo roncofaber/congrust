@@ -272,6 +272,7 @@ def test_releases_gil(rng):
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 def test_forked_child_can_run_batches_after_parent_used_the_pool(rng):
     sets = np.stack([random_cluster(rng, 8) for _ in range(6)])
     aligner = congrust.IterativeAlign()
