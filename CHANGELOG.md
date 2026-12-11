@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- `FrameAlign` scores frame candidates in order of how closely their atom pairs match the reference basis, which tightens pruning early: 1.1-5.6x faster on most benchmark sets and unchanged on small molecules and random clusters, with identical results.
+- `FrameAlign` scores frame candidates in order of how closely their atom pairs match the reference basis, which tightens pruning early: in the Python wheels (release profile with `codegen-units = 1`) 1.1-5.6x faster on most benchmark sets and unchanged on small molecules and random clusters, with identical results.
+- Release builds use `codegen-units = 1`; Rust users can set it in their own release profile for the same speed (see [Rust API](docs/rust.md)).
 
 ## [0.2.0] - 2026-12-11
 

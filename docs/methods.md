@@ -16,7 +16,7 @@ Branch and bound suits small clusters; periodic branch and bound costs about 1 s
 
 ## Speed
 
-`FrameAlign` spends its time scoring frame candidates, so `max_iter` does not change it. `n_frames=1` is 1.4-6 times faster and still finds exact copies, at a loss on distorted structures. A lower `k_ref` or `cutoff_factor` is not always faster: a `k_ref` whose nearest atoms hold too few conditioned pairs also runs the extended basis search (see [Frame basis](#frame-basis)). For `MotifSearch`, `k_ref=2` is 2-4.5 times faster at a small loss on noisy motifs; `k_ref=2, cutoff_factor=1.2, n_frames=1` is 6-15 times faster and gives up the wide pass, so motif atoms displaced beyond 1.2 times the motif radius can be missed.
+The figures compare with the defaults `k_ref=4` and `n_frames=8`, with `cutoff_factor=1.2` for `FrameAlign` and 1.5 for `MotifSearch`. `FrameAlign` spends its time scoring frame candidates, so `max_iter` does not change it. `n_frames=1` is 1.4-6 times faster and still finds exact copies, at a loss on distorted structures. A lower `k_ref` or `cutoff_factor` is not always faster: a `k_ref` whose nearest atoms hold too few conditioned pairs also runs the extended basis search (see [Frame basis](#frame-basis)). For `MotifSearch`, `k_ref=2` is 2-4.5 times faster and finds noisy motifs less often (9-atom motifs of a Lennard-Jones cluster with noise 0.05: 2% against 6%). `k_ref=2, cutoff_factor=1.2, n_frames=1` is 6-15 times faster and finds the same matches on undistorted motifs, but gives up the wide pass and fits thermally distorted Li solvation shells with a 24-26% higher mean RMSD.
 
 ## Finding a motif in a larger structure
 

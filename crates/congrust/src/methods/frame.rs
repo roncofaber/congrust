@@ -600,6 +600,7 @@ impl FrameKernel {
         let prune = !*unpruned;
         #[cfg(not(test))]
         let prune = true;
+        debug_assert!(top.is_empty());
         let orientations: &[bool] = if self.invert {
             &[false, true]
         } else {

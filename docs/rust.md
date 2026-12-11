@@ -27,4 +27,6 @@ fn main() -> congrust::Result<()> {
 
 Settings are set with `with_*` builders; those that validate return a `Result`, and `SphericalAlign::new(scale, lmax)` takes its two settings as arguments. Batch calls take `BatchOptions::default().with_threads(..)`. The `serde` feature makes the result types serializable. The [conventions](conventions.md) apply unchanged, with `R @ x` on column vectors where the Python formulas write `x @ rotation.T`.
 
+Set `codegen-units = 1` under `[profile.release]` in your own `Cargo.toml` to match the speed of the Python wheels, which are built that way.
+
 The full API reference is on [docs.rs](https://docs.rs/congrust).
