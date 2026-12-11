@@ -228,6 +228,7 @@ pub struct CommonSearchWorkspace {
 
 #[derive(Debug, Default)]
 struct Counting {
+    order: Vec<(f64, u32)>,
     hits: Vec<(f64, u32, u32)>,
     taken_reference: Vec<bool>,
     taken_target: Vec<bool>,
@@ -1169,7 +1170,7 @@ fn complement(sorted_or_not: &[u32], len: usize) -> Vec<u32> {
     (0..len as u32).filter(|&i| !taken[i as usize]).collect()
 }
 
-/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index; returns the number of pairs and the sum of their squared distances.
+/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index. Both point sets are centred, so only atoms whose radii differ by at most `tolerance` can match; returns the number of pairs and the sum of their squared distances.
 fn count_within(
     reference: &[Point],
     ref_ids: &[u32],
@@ -1179,14 +1180,25 @@ fn count_within(
     scratch: &mut Counting,
 ) -> (usize, f64) {
     let Counting {
+        order,
         hits,
         taken_reference: taken_ref,
         taken_target,
     } = scratch;
     let tol2 = tolerance * tolerance;
     hits.clear();
+    order.clear();
+    order.extend(target.iter().enumerate().map(|(e, t)| (norm(*t), e as u32)));
+    order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
     for (a, r) in reference.iter().enumerate() {
-        for (e, t) in target.iter().enumerate() {
+        let ra = norm(*r);
+        let margin = tolerance * (1.0 + 1e-9) + 1e-12 * ra;
+        let lo = order.partition_point(|x| x.0 < ra - margin);
+        for &(re, e) in &order[lo..] {
+            if re > ra + margin {
+                break;
+            }
+            let (e, t) = (e as usize, &target[e as usize]);
             if ref_ids[a] != target_ids[e] {
                 continue;
             }
@@ -1231,6 +1243,64 @@ mod tests {
 
     fn dist(a: Point, b: Point) -> f64 {
         norm(sub(a, b))
+    }
+
+    fn count_within_unpruned(
+        reference: &[Point],
+        ref_ids: &[u32],
+        target: &[Point],
+        target_ids: &[u32],
+        tolerance: f64,
+    ) -> (usize, f64) {
+        let mut hits = Vec::new();
+        for (a, r) in reference.iter().enumerate() {
+            for (e, t) in target.iter().enumerate() {
+                let d2: f64 = (0..3).map(|k| (r[k] - t[k]).powi(2)).sum();
+                if ref_ids[a] == target_ids[e] && d2 <= tolerance * tolerance {
+                    hits.push((d2, a, e));
+                }
+            }
+        }
+        hits.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        let (mut ta, mut te) = (vec![false; reference.len()], vec![false; target.len()]);
+        let (mut count, mut sum) = (0, 0.0);
+        for (d2, a, e) in hits {
+            if !ta[a] && !te[e] {
+                ta[a] = true;
+                te[e] = true;
+                count += 1;
+                sum += d2;
+            }
+        }
+        (count, sum)
+    }
+
+    #[test]
+    fn radius_window_matches_unpruned_count_with_ties() {
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let mut scratch = Counting::default();
+        for _ in 0..200 {
+            let grid = |rng: &mut ChaCha8Rng| -> Point {
+                std::array::from_fn(|_| rng.gen_range(-3..=3) as f64 * 0.15)
+            };
+            let reference: Vec<Point> = (0..rng.gen_range(1..40)).map(|_| grid(&mut rng)).collect();
+            let target: Vec<Point> = (0..rng.gen_range(1..40)).map(|_| grid(&mut rng)).collect();
+            let ref_ids: Vec<u32> = reference.iter().map(|_| rng.gen_range(0..2)).collect();
+            let target_ids: Vec<u32> = target.iter().map(|_| rng.gen_range(0..2)).collect();
+            for tolerance in [0.0, 0.15, 0.3, 0.45] {
+                let pruned = count_within(
+                    &reference,
+                    &ref_ids,
+                    &target,
+                    &target_ids,
+                    tolerance,
+                    &mut scratch,
+                );
+                let plain =
+                    count_within_unpruned(&reference, &ref_ids, &target, &target_ids, tolerance);
+                assert_eq!((pruned.0, pruned.1.to_bits()), (plain.0, plain.1.to_bits()));
+            }
+        }
     }
 
     fn separated(
