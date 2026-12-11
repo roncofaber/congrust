@@ -253,6 +253,8 @@ enum Exact {
     Done {
         found: Option<Box<Found>>,
         upper_bound: usize,
+        /// The most pairs any clique held before the deviation-weighted refits.
+        unweighted: usize,
     },
     /// The name of the guard that stopped the search.
     Limit(&'static str),
@@ -515,13 +517,15 @@ impl CommonSearch {
                 (found, None)
             }
             CommonMethod::Exact => match run.exact(ws)? {
-                Exact::Done { found, upper_bound } => {
+                Exact::Done {
+                    found,
+                    upper_bound,
+                    unweighted,
+                } => {
                     let mut found = found.map(|f| *f);
-                    // A count reached only through the deviation-weighted refits can come with a higher distance than the frames search finds for it.
-                    let (held, reweighted) = found.as_ref().map_or((0, false), |f| {
-                        (f.fit.pairs.len(), f.fit.pairs.len() > f.fit.unweighted_len)
-                    });
-                    if held < upper_bound || reweighted {
+                    let held = found.as_ref().map_or(0, |f| f.fit.pairs.len());
+                    // A count no clique reached without the deviation-weighted refits can come with a higher distance than the frames search finds for it.
+                    if held < upper_bound || unweighted < held {
                         let frames = match run.search(ws) {
                             Ok((frames, done)) => {
                                 complete = done;
@@ -898,6 +902,7 @@ impl<'a> Run<'a> {
         Ok(Exact::Done {
             found,
             upper_bound: largest.max(matched),
+            unweighted,
         })
     }
 
