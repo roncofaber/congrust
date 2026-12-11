@@ -7,7 +7,7 @@ use crate::methods::{
 };
 use crate::{
     Aligner, Alignment, BatchOptions, BranchBoundAlign, Error, FrameAlign, IterativeAlign,
-    Permutation, Point, Structure,
+    PeriodicAlign, Permutation, Point, Structure,
 };
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -821,14 +821,20 @@ fn empty_pairwise_runs_the_capability_checks() {
     let err = iterative.pairwise(&celled, None, &opts).unwrap_err();
     assert_eq!(
         iterative.pairwise(&[], Some(&celled), &opts).unwrap_err(),
-        err
+        Error::Other {
+            index: 0,
+            error: Box::new(err)
+        }
     );
     let plain = [Structure::new(&points)];
     let mixed = [plain[0].clone(), celled[0].clone()];
-    assert_eq!(
-        iterative.pairwise(&[], Some(&mixed), &opts).unwrap_err(),
-        err
-    );
+    let err = iterative.pairwise(&[], Some(&mixed), &opts).unwrap_err();
+    assert!(matches!(&err, Error::Other { index: 1, .. }), "{err}");
+
+    let periodic = PeriodicAlign::new();
+    let cells = [celled[0].clone(), celled[0].clone()];
+    let empty = periodic.pairwise(&[], Some(&cells), &opts).unwrap();
+    assert!(empty.periodic() && empty.shape() == (0, 2));
 }
 
 #[test]

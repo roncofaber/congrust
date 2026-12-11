@@ -422,7 +422,14 @@ impl CommonSearch {
                 let slack = 1e-9 * f.distance.max(1.0);
                 let second_wins = s.n_matched() > f.n_matched()
                     || (s.n_matched() == f.n_matched() && s.distance < f.distance - slack);
-                Some(if second_wins { s } else { f })
+                let (mut kept, other) = if second_wins { (s, f) } else { (f, s) };
+                kept.exact_completed |= other.exact_completed;
+                kept.upper_bound = match (kept.upper_bound, other.upper_bound) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+                .map(|bound| bound.max(kept.n_matched()));
+                Some(kept)
             }
             (f, s) => f.or(s),
         };

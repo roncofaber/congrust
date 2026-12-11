@@ -46,6 +46,17 @@ def pair(rng, n_extra_a=3, n_extra_b=4, inverted=False):
     return a, b, a_symbols, b_symbols, expected_b
 
 
+def test_equal_sizes_keep_the_certificate_of_either_role_order():
+    a = np.array([[3.97,0.989,1.218],[0.89,3.168,0.707],[1.658,2.848,0.425],[3.636,0.346,1.73],[1.419,3.614,2.672],[2.526,3.929,0.525],[0.785,2.915,2.302]])
+    b = np.array([[1.045,-0.431,3.102],[1.192,1.714,4.227],[-2.015,-0.487,3.689],[-2.506,0.284,3.353],[2.904,3.11,2.05],[2.735,1.783,0.756],[1.645,0.122,2.928]])
+    labels = ["a"] * len(a)
+    search = congrust.CommonSearch(TOL, method="exact", max_expansions=3000, max_nodes=4000)
+    result = search.align(S(a, labels), S(b, labels))
+    padded = search.align(S(np.vstack([a, [[100.0, 100.0, 100.0]]]), [*labels, "x"]), S(b, labels))
+    assert padded.exact_completed
+    assert result.exact_completed and result.upper_bound == padded.upper_bound
+
+
 @pytest.mark.parametrize("method", ["frames", "exact"])
 @pytest.mark.parametrize("inverted", [False, True])
 def test_planted_common_part(rng, method, inverted):

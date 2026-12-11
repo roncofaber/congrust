@@ -51,6 +51,11 @@ pub(crate) trait GroupAligner: Sync {
         true
     }
 
+    /// The certificate tolerance `abs_tol + rel_tol * distance` of a kernel that proves lower bounds, `None` for one that does not.
+    fn certificate_tolerance(&self, _distance: f64) -> Option<f64> {
+        None
+    }
+
     /// Whether the alignments follow the periodic convention, whose results store their cell.
     fn periodic(&self) -> bool {
         self.periodic_cell().is_some()
@@ -61,6 +66,10 @@ pub(crate) trait GroupAligner: Sync {
         None
     }
     fn prepare(&self, structure: &[Point]) -> Result<Self::Prepared>;
+
+    /// Records whether a prepared structure carries weights of its own; a pair is aligned under the weights of the call only when one of its structures does.
+    fn set_weighted(&self, _prepared: &mut Self::Prepared, _weighted: bool) {}
+
     fn workspace(&self) -> Self::Workspace;
     fn align_prepared(
         &self,
@@ -355,6 +364,7 @@ struct Weighted<'k, K: GroupAligner> {
 struct WeightedPrepared<P> {
     inner: P,
     points: Vec<Point>,
+    weighted: bool,
 }
 
 impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
@@ -377,6 +387,10 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         self.inner.symmetric()
     }
 
+    fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
+        self.inner.certificate_tolerance(distance)
+    }
+
     fn periodic_cell(&self) -> Option<&Cell> {
         self.inner.periodic_cell()
     }
@@ -385,7 +399,12 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         Ok(WeightedPrepared {
             inner: self.inner.prepare(structure)?,
             points: structure.to_vec(),
+            weighted: true,
         })
+    }
+
+    fn set_weighted(&self, prepared: &mut Self::Prepared, weighted: bool) {
+        prepared.weighted = weighted;
     }
 
     fn workspace(&self) -> K::Workspace {
@@ -398,6 +417,11 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
         target: &Self::Prepared,
         ws: &mut K::Workspace,
     ) -> Result<Alignment> {
+        if !reference.weighted && !target.weighted {
+            return self
+                .inner
+                .align_prepared(&reference.inner, &target.inner, ws);
+        }
         Ok(self.inner.named(self.inner.align_prepared_weighted(
             &reference.inner,
             &target.inner,
@@ -413,15 +437,31 @@ impl<K: GroupAligner> GroupAligner for Weighted<'_, K> {
     }
 }
 
+fn with_others<'a>(
+    columns: &'a Option<Vec<Laid<'a>>>,
+    others: Option<&'a [Structure<'a>]>,
+) -> Option<(&'a [Laid<'a>], &'a [Structure<'a>])> {
+    columns.as_deref().zip(others)
+}
+
+fn mark_weighted<A: GroupAligner>(kernel: &A, prepared: &mut [A::Prepared], from: &[Structure]) {
+    for (p, s) in prepared.iter_mut().zip(from) {
+        kernel.set_weighted(p, s.weights().is_some());
+    }
+}
+
 fn many_with<A: GroupAligner>(
     kernel: &A,
-    reference: &[Point],
+    reference: &Structure,
     laid: &[Laid],
+    targets: &[Structure],
     out: batch::Output,
 ) -> Result<Alignments> {
-    let prepared_reference = kernel.prepare(reference)?;
-    let prepared =
+    let mut prepared_reference = kernel.prepare(reference.positions())?;
+    kernel.set_weighted(&mut prepared_reference, reference.weights().is_some());
+    let mut prepared =
         batch::prepare_with(kernel, laid.len(), |i| &laid[i].target).map_err(prepare_error)?;
+    mark_weighted(kernel, &mut prepared, targets);
     let mut result = batch::run_grid(
         kernel,
         std::slice::from_ref(&prepared_reference),
@@ -435,20 +475,23 @@ fn many_with<A: GroupAligner>(
 fn pairs_with<A: GroupAligner>(
     kernel: &A,
     rows: &[Laid],
-    columns: Option<&[Laid]>,
+    row_structures: &[Structure],
+    columns: Option<(&[Laid], &[Structure])>,
     out: batch::Output,
 ) -> Result<Alignments> {
-    let prepared_rows =
+    let mut prepared_rows =
         batch::prepare_with(kernel, rows.len(), |i| &rows[i].target).map_err(prepare_error)?;
+    mark_weighted(kernel, &mut prepared_rows, row_structures);
     let row_orders = orders_of(rows);
     let (mut result, orders) = match columns {
         None => (
             batch::run_pairs(kernel, &prepared_rows, out)?,
             row_orders.clone(),
         ),
-        Some(columns) => {
-            let prepared = batch::prepare_with(kernel, columns.len(), |i| &columns[i].target)
+        Some((columns, column_structures)) => {
+            let mut prepared = batch::prepare_with(kernel, columns.len(), |i| &columns[i].target)
                 .map_err(|(index, error)| in_others(index, error))?;
+            mark_weighted(kernel, &mut prepared, column_structures);
             (
                 batch::run_grid(kernel, &prepared_rows, &prepared, out)?,
                 orders_of(columns),
@@ -515,14 +558,14 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
             )?;
             let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
             match weights {
-                None => many_with(&*kernel, own.reference, &laid, out),
+                None => many_with(&*kernel, reference, &laid, targets, out),
                 Some(w) => {
                     self.check_weights()?;
                     let weighted = Weighted {
                         inner: &*kernel,
                         weights: per_atom(&own.ids, &w),
                     };
-                    many_with(&weighted, own.reference, &laid, out)
+                    many_with(&weighted, reference, &laid, targets, out)
                 }
             }
         })?
@@ -535,20 +578,21 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
         opts: &BatchOptions,
     ) -> Result<Alignments> {
         let out = opts.output();
-        let Some(layout) = structures.first() else {
-            let others = others.unwrap_or(&[]);
-            for other in others {
-                self.check_cell(other.cell().is_some())?;
-            }
-            if others.iter().any(|s| s.weights().is_some()) {
-                self.check_weights()?;
-            }
-            return Alignments::new((0, others.len()), 0, out, None);
+        let Some(layout) = structures.first().or_else(|| others?.first()) else {
+            return Alignments::new((0, 0), 0, out, None);
         };
-        let own = Canonical::new(layout, layout)?;
-        self.check_cell(own.cell.is_some())?;
+        let from_others = structures.is_empty();
+        let on_layout = |error| {
+            if from_others {
+                in_others(0, error)
+            } else {
+                error
+            }
+        };
+        let own = Canonical::new(layout, layout).map_err(on_layout)?;
+        self.check_cell(own.cell.is_some()).map_err(on_layout)?;
         if layout.is_empty() {
-            return Err(Error::Empty);
+            return Err(on_layout(Error::Empty));
         }
         batch::in_pool(opts.threads, || {
             let rows = lay_out(layout, structures, in_structure)?;
@@ -576,14 +620,26 @@ impl<K: Recompose + GroupAligner> Aligner for Labelled<K> {
             };
             let kernel = self.kernel(&own.ids, own.cell.as_ref())?;
             match weights {
-                None => pairs_with(&*kernel, &rows, columns.as_deref(), out),
+                None => pairs_with(
+                    &*kernel,
+                    &rows,
+                    structures,
+                    with_others(&columns, others),
+                    out,
+                ),
                 Some(w) => {
                     self.check_weights()?;
                     let weighted = Weighted {
                         inner: &*kernel,
                         weights: per_atom(&own.ids, &w),
                     };
-                    pairs_with(&weighted, &rows, columns.as_deref(), out)
+                    pairs_with(
+                        &weighted,
+                        &rows,
+                        structures,
+                        with_others(&columns, others),
+                        out,
+                    )
                 }
             }
         })?

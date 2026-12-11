@@ -889,8 +889,12 @@ pub(crate) fn run_pairs<A: GroupAligner>(
                     (forward, reverse)
                 };
                 if let (Some(a), Some(b)) = (kept.lower_bound, other.lower_bound) {
-                    kept.lower_bound = Some(a.max(b).min(kept.distance));
-                    kept.certified |= other.certified;
+                    let lower = a.max(b).min(kept.distance);
+                    kept.lower_bound = Some(lower);
+                    kept.certified = match m.certificate_tolerance(kept.distance) {
+                        Some(tol) => kept.distance - lower <= tol,
+                        None => kept.certified | other.certified,
+                    };
                 }
                 if use_reverse && slot.is_full() {
                     slot.write(&m.transposed(&kept)?);

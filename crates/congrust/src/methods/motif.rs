@@ -360,6 +360,15 @@ impl MotifSearch {
         self.find_all_with(motif, structure, Some(max_rmsd), None, DEFAULT_MAX_OVERLAP)
     }
 
+    fn check_centres(&self, motif_len: usize) -> Result<()> {
+        match self.centres.iter().flatten().find(|&&c| c >= motif_len) {
+            Some(c) => Err(Error::InvalidParameter(format!(
+                "centres index {c} is out of range for a motif of {motif_len} atoms"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn inputs<'s>(
         &self,
         a: &'s Structure,
@@ -510,6 +519,7 @@ impl MotifSearch {
         }
         reject_weights("MotifSearch", &[motif])?;
         check_labelled(motif.positions(), motif.len())?;
+        self.check_centres(motif.len())?;
         map_structures(
             structures,
             opts.threads,
@@ -568,17 +578,10 @@ impl MotifSearch {
             }
         }
         let counts: Vec<usize> = motif_groups.iter().map(|m| m.len()).collect();
+        self.check_centres(motif_points.len())?;
         let centres: Vec<Option<usize>> = match &self.centres {
             None => vec![None],
-            Some(centres) => {
-                if let Some(&c) = centres.iter().find(|&&c| c >= motif_points.len()) {
-                    return Err(Error::InvalidParameter(format!(
-                        "centres index {c} is out of range for a motif of {} atoms",
-                        motif_points.len()
-                    )));
-                }
-                centres.iter().map(|&c| Some(c)).collect()
-            }
+            Some(centres) => centres.iter().map(|&c| Some(c)).collect(),
         };
         let runs: Vec<Run> = centres
             .into_iter()
@@ -1977,6 +1980,11 @@ mod tests {
             search.align_many(&far, &[], &opts(None)),
             Err(Error::OutOfRange)
         );
+        let misplaced = MotifSearch::new().with_centres(vec![99]).unwrap();
+        assert!(matches!(
+            misplaced.align_many(&m, &[], &opts(None)),
+            Err(Error::InvalidParameter(_))
+        ));
         let distances_only = BatchOptions {
             distances_only: true,
             ..Default::default()

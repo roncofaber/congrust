@@ -82,6 +82,16 @@ def test_zero_structures_give_empty_results(structures, distances_only):
             assert batch.permutation.shape[:-1] == shape
 
 
+def test_empty_first_set_keeps_the_layout_of_the_others(structures):
+    _, targets = structures
+    batch = congrust.IterativeAlign().pairwise(np.empty((0, N, 3)), targets)
+    assert batch.permutation.shape == (0, 5, N)
+    assert batch.apply(targets).shape == (0, 5, N, 3)
+    cells = [congrust.Structure(np.zeros((4, 3)), cell=[c] * 3) for c in (8.0, 9.0)]
+    with pytest.raises(congrust.Error, match="others"):
+        congrust.PeriodicAlign().pairwise([], cells)
+
+
 def test_distances_only(structures):
     references, targets = structures
     aligner = congrust.IterativeAlign()
@@ -304,3 +314,16 @@ def test_weights_reach_batch_calls(rng):
     assert not np.allclose(weighted.distance, plain.distance)
     pair = aligner.pairwise([build(reference, heavy)], [build(t, heavy) for t in targets])
     np.testing.assert_allclose(pair.distance[0], single)
+
+
+def test_weights_do_not_reach_unweighted_pairs(rng):
+    labels = [0] * 4 + [1] * 4
+    heavy = np.array([1.0] * 4 + [9.0] * 4)
+    reference = congrust.Structure(random_cluster(rng, 8), labels)
+    plain = congrust.Structure(random_cluster(rng, 8), labels)
+    weighted = congrust.Structure(random_cluster(rng, 8), labels, weights=heavy)
+    aligner = congrust.IterativeAlign()
+    alone = aligner.align(reference, plain).distance
+    assert aligner.align(reference, weighted).distance != alone
+    assert aligner.align_many(reference, [weighted, plain]).distance[1] == alone
+    assert aligner.pairwise([reference, plain, weighted]).distance[0, 1] == alone

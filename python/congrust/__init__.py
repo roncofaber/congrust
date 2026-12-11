@@ -273,7 +273,8 @@ class _Aligner(_Settings):
         raw = self._core.pairwise(rows, columns, _threads(threads), distances_only)
         n = len(rows)
         shape = (n, n if columns is None else len(columns))
-        return _alignments(raw, shape, _atoms_of(rows), distances_only)
+        layout = rows if len(rows) or columns is None else columns
+        return _alignments(raw, shape, _atoms_of(layout), distances_only)
 
 
 class IterativeAlign(_Aligner):

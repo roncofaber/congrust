@@ -402,6 +402,18 @@ impl BestOfKernel {
     }
 }
 
+impl BestOfKernel {
+    /// Whether the member's search covers the alignments of every member, so that its lower bound holds for the result.
+    fn covers(&self, m: &AnyKernel) -> bool {
+        let mirrored = self.members.iter().any(AnyKernel::inverts);
+        let rotated = self
+            .members
+            .iter()
+            .any(|m| m.cell().is_some() && m.symmetries());
+        (m.inverts() || !mirrored) && (m.cell().is_none() || m.symmetries() || !rotated)
+    }
+}
+
 impl GroupAligner for BestOfKernel {
     type Prepared = Vec<AnyPrepared>;
     type Workspace = Vec<AnyWorkspace>;
@@ -421,6 +433,14 @@ impl GroupAligner for BestOfKernel {
 
     fn symmetric(&self) -> bool {
         self.members.iter().all(AnyKernel::symmetric)
+    }
+
+    fn certificate_tolerance(&self, distance: f64) -> Option<f64> {
+        self.members
+            .iter()
+            .filter(|m| self.covers(m))
+            .filter_map(|m| m.certificate_tolerance(distance))
+            .max_by(f64::total_cmp)
     }
 
     fn weights_unsupported(&self) -> Option<&'static str> {
@@ -469,25 +489,17 @@ impl GroupAligner for BestOfKernel {
     ) -> Result<Alignment> {
         self.check_prepared(reference, target, ws)?;
         let mut best = self.members[0].align_prepared(&reference[0], &target[0], &mut ws[0])?;
-        let mirrored = self.members.iter().any(AnyKernel::inverts);
-        let rotated = self
-            .members
-            .iter()
-            .any(|m| m.cell().is_some() && m.symmetries());
-        let covers = |m: &AnyKernel| {
-            (m.inverts() || !mirrored) && (m.cell().is_none() || m.symmetries() || !rotated)
-        };
         let mut bounds = Vec::new();
         for (i, m) in self.members.iter().enumerate() {
             if i > 0 {
                 let a = m.align_prepared(&reference[i], &target[i], &mut ws[i])?;
-                if let Some(lb) = a.lower_bound.filter(|_| covers(m)) {
+                if let Some(lb) = a.lower_bound.filter(|_| self.covers(m)) {
                     bounds.push((i, lb));
                 }
                 if a.distance < best.distance {
                     best = a;
                 }
-            } else if let Some(lb) = best.lower_bound.filter(|_| covers(m)) {
+            } else if let Some(lb) = best.lower_bound.filter(|_| self.covers(m)) {
                 bounds.push((0, lb));
             }
         }
