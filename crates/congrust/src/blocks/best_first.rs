@@ -32,7 +32,7 @@ pub trait Space {
 pub struct Outcome {
     /// Cell bounds computed, roots included.
     pub computed: usize,
-    /// Smallest bound among the open cells, if any remain.
+    /// Smallest bound among the open cells, if any remain; zero when the budget ran out before every root was bounded.
     pub open_bound: Option<f64>,
     /// False when the search stopped on `max_cells` with cells left to examine.
     pub completed: bool,
@@ -97,7 +97,7 @@ impl<C> Ord for Open<C> {
     }
 }
 
-/// Best-first search that stops when the smallest open bound is within `tolerance(distance)` of the incumbent distance or after `max_cells` bounds.
+/// Best-first search that stops when the smallest open bound is within `tolerance(distance)` of the incumbent distance or after `max_cells` bounds, roots included.
 pub fn search<S: Space>(
     space: &mut S,
     tolerance: impl Fn(f64) -> f64,
@@ -107,6 +107,13 @@ pub fn search<S: Space>(
     let mut seq = 0u64;
     let mut computed = 0usize;
     for (domain, cell) in space.roots() {
+        if computed >= max_cells {
+            return Ok(Outcome {
+                computed,
+                open_bound: Some(0.0),
+                completed: false,
+            });
+        }
         space.enter(domain, &cell);
         space.evaluate_upper(domain, &cell)?;
         computed += 1;
@@ -173,6 +180,7 @@ mod tests {
 
     struct Interval {
         target: f64,
+        roots: u8,
         best: Option<(f64, f64)>,
     }
 
@@ -186,7 +194,11 @@ mod tests {
         type Cell = (f64, f64);
 
         fn roots(&self) -> Vec<(u8, (f64, f64))> {
-            vec![(0, (-1.0, 1.0))]
+            let width = 2.0 / f64::from(self.roots);
+            let edge = |d: u8| -1.0 + width * f64::from(d);
+            (0..self.roots)
+                .map(|d| (d, (edge(d), edge(d + 1))))
+                .collect()
         }
 
         fn children(&self, &(lo, hi): &(f64, f64)) -> Vec<(f64, f64)> {
@@ -223,6 +235,7 @@ mod tests {
     fn interval_search_finds_the_minimum_and_certifies() {
         let mut space = Interval {
             target: 0.3137,
+            roots: 1,
             best: None,
         };
         let out = search(&mut space, |d| 1e-6 + 1e-6 * d, 100_000).unwrap();
@@ -237,6 +250,7 @@ mod tests {
     fn budget_stop_between_two_children_keeps_the_parent_open() {
         let mut space = Interval {
             target: 0.3137,
+            roots: 1,
             best: None,
         };
         let out = search(&mut space, |_| 0.0, 2).unwrap();
@@ -246,9 +260,23 @@ mod tests {
     }
 
     #[test]
+    fn budget_counts_the_root_cells() {
+        let mut space = Interval {
+            target: 0.3137,
+            roots: 2,
+            best: None,
+        };
+        let out = search(&mut space, |_| 0.0, 1).unwrap();
+        assert!(!out.completed);
+        assert_eq!(out.computed, 1);
+        assert_eq!(out.open_bound, Some(0.0));
+    }
+
+    #[test]
     fn interval_search_reports_a_budget_stop() {
         let mut space = Interval {
             target: 0.3137,
+            roots: 1,
             best: None,
         };
         let out = search(&mut space, |_| 0.0, 3).unwrap();

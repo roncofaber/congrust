@@ -4,6 +4,7 @@ use crate::blocks::groups::{assign_into, Groups};
 use crate::blocks::refine::rotate_into;
 use crate::blocks::rotation::Rotation;
 use crate::{Error, Point, Result};
+use std::f64::consts::PI;
 
 #[derive(Debug, Default, Clone)]
 pub struct Workspace {
@@ -100,13 +101,20 @@ pub fn pair_costs(problem: &Problem, delta: f64, ws: &mut Workspace) {
         ..
     } = *problem;
     ws.cost.clear();
+    let sin_cos = delta.sin_cos();
     for group in groups.iter() {
         for &i in group {
             let i = i as usize;
             for &j in group {
                 let j = j as usize;
-                ws.cost
-                    .push(pair_bound(a[i], ws.rotated[j], norm_a[i], norm_b[j], delta));
+                ws.cost.push(pair_bound(
+                    a[i],
+                    ws.rotated[j],
+                    norm_a[i],
+                    norm_b[j],
+                    delta,
+                    sin_cos,
+                ));
             }
         }
     }
@@ -147,14 +155,19 @@ pub fn reduce_matrix(groups: &Groups, exact: bool, ws: &mut Workspace) -> Result
     Ok(total)
 }
 
-/// Squared-distance lower bound of one pair, `b` already rotated and signed. The angle comes from `atan2` of the cross and dot products, which stays accurate for nearly parallel and nearly antiparallel pairs where `acos` loses about 1e-9.
-fn pair_bound(a: Point, b: Point, na: f64, nb: f64, delta: f64) -> f64 {
+/// Squared-distance lower bound of one pair, `b` already rotated and signed, for a cube of half-angle `delta` in `[0, pi]` with `sin_cos = delta.sin_cos()`. With `phi` the angle between `a` and `b`, the bound is `na^2 + nb^2 - 2 na nb cos(max(phi - delta, 0))`. On `[0, pi]`, `phi <= delta` exactly when `cos phi >= cos delta`; otherwise `na nb cos(phi - delta) = dot(a, b) cos delta + |a x b| sin delta`, which needs no angle.
+fn pair_bound(a: Point, b: Point, na: f64, nb: f64, delta: f64, sin_cos: (f64, f64)) -> f64 {
     if na == 0.0 || nb == 0.0 {
         return na * na + nb * nb;
     }
-    let phi = norm(cross(a, b)).atan2(dot(a, b));
-    let cos = (phi - delta).max(0.0).cos();
-    (na * na + nb * nb - 2.0 * na * nb * cos).max(0.0)
+    let (sin_delta, cos_delta) = sin_cos;
+    let d = dot(a, b);
+    let closest = if delta >= PI || d >= na * nb * cos_delta {
+        na * nb
+    } else {
+        d * cos_delta + norm(cross(a, b)) * sin_delta
+    };
+    (na * na + nb * nb - 2.0 * closest).max(0.0)
 }
 
 /// Optimal within-group assignment of the squared distances after rotating `b` by `s R`: the cost of a feasible alignment, hence an upper bound on the minimum. The assignment itself is left in `ws.permutation()`.
@@ -188,7 +201,6 @@ mod tests {
     use crate::Permutation;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha8Rng;
-    use std::f64::consts::PI;
 
     fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
         let mut out = Vec::new();
@@ -285,6 +297,29 @@ mod tests {
                 .unwrap();
                 assert!(lb <= truth + 1e-9, "trial {trial}: {lb} > {truth}");
             }
+        }
+    }
+
+    #[test]
+    fn pair_bound_matches_the_angle_form() {
+        let mut rng = ChaCha8Rng::seed_from_u64(22);
+        for trial in 0..200_000 {
+            let (a, b) = (random_point(&mut rng), random_point(&mut rng));
+            let (na, nb) = (norm(a), norm(b));
+            let delta = match trial % 4 {
+                0 => PI,
+                1 => rng.gen_range(0.5 * PI..PI),
+                _ => rng.gen_range(1e-6..=PI),
+            };
+            let phi = norm(cross(a, b)).atan2(dot(a, b));
+            let cos = (phi - delta).max(0.0).cos();
+            let angle_form = (na * na + nb * nb - 2.0 * na * nb * cos).max(0.0);
+            let bound = pair_bound(a, b, na, nb, delta, delta.sin_cos());
+            let tol = 1e-12 * (na * na + nb * nb);
+            assert!(
+                (bound - angle_form).abs() <= tol,
+                "trial {trial}: {bound} vs {angle_form}"
+            );
         }
     }
 
