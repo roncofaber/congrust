@@ -16,6 +16,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo doc -p congrust --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo clippy -p congrust --all-targets --features serde -- -D warnings
       - run: cargo test -p congrust --features serde --test serde
       - uses: actions/setup-python@v5

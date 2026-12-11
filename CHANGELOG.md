@@ -26,6 +26,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- The release workflow checks the tag against the crate version before either publish job runs; the sdist includes `tests/python`; the NumPy floor is 1.26, the oldest version CI tests; CI builds the docs with warnings denied.
 - `SphericalAlign` treats a flat overlap grid (one atom, coincident atoms, radii far beyond the kernel width) as having no peak, so `strict` raises and the identity start is tagged `fallback` as documented.
 - Deserialising an alignment or match result rejects a rotation that is not a proper rotation matrix.
 - `MotifSearch` builds frames for a motif whose nearest atoms are collinear with the central atom and whose farther atoms bend from that line by less than 30 degrees, keeping the principal-axes fallback only when it fits better, and no longer raises for it with `strict`.

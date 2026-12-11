@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Physics",
 ]
-dependencies = ["numpy>=1.21"]
+dependencies = ["numpy>=1.26"]
 dynamic = ["version"]
 
 [project.urls]
@@ -37,6 +37,7 @@ manifest-path = "crates/congrust-py/Cargo.toml"
 python-source = "python"
 module-name = "congrust._core"
 features = ["pyo3/extension-module"]
+include = [{ path = "tests/python/**/*.py", format = "sdist" }]
 
 [tool.ruff]
 target-version = "py310"
