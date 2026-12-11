@@ -188,9 +188,15 @@ def test_find_all_source_ranks_have_no_gaps(rng):
     placed, symbols = plant(rng, np.zeros(3))
     points = np.concatenate([placed, rng.uniform(-3, 3, (25, 3))])
     labels = symbols + list(rng.choice(sorted(set(SYMBOLS)), 25))
-    found = congrust.MotifSearch().find_all(S(MOTIF, SYMBOLS), S(points, labels), top_k=30)
-    ranks = {f.source_rank for f in found}
-    assert ranks == set(range(max(ranks) + 1))
+    found = congrust.MotifSearch(centres=[0]).find_all(
+        S(MOTIF, SYMBOLS), S(points, labels), top_k=30
+    )
+    by_centre: dict[int, list[int]] = {}
+    for f in found:
+        by_centre.setdefault(int(f.permutation[0]), []).append(f.source_rank)
+    assert len(by_centre) > 1
+    for ranks in by_centre.values():
+        assert sorted(set(ranks)) == list(range(len(set(ranks))))
 
 
 def test_align_many_ragged_and_thread_independent(rng):

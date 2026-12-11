@@ -604,9 +604,9 @@ class PeriodicAlign(_Aligner):
 _MEMBER_KINDS = (IterativeAlign, SphericalAlign, FrameAlign, BranchBoundAlign, PeriodicAlign)
 
 
-def _names(kinds, last="or"):
+def _names(kinds):
     names = [k.__name__ for k in kinds]
-    return f"{', '.join(names[:-1])} {last} {names[-1]}"
+    return f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 class BestOf(_Aligner):
@@ -1091,7 +1091,7 @@ def _resolve(method, flags):
         return _default_aligner(any(flags))
     if not isinstance(method, _Aligner):
         raise Error(
-            f"method must be {_names((*_MEMBER_KINDS, BestOf))}, or None, got {type(method).__name__}"
+            f"method must be None or {_names((*_MEMBER_KINDS, BestOf))}, got {type(method).__name__}"
         )
     return method
 
