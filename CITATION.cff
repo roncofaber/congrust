@@ -1,4 +1,4 @@
-cff-version: 0.3.0
+cff-version: 1.2.0
 message: "If you use congrust, please cite it as below."
 type: software
 title: congrust
@@ -6,8 +6,8 @@ abstract: "Alignment of atomic structures: translation, rotation, optional inver
 authors:
   - family-names: Roncoroni
     given-names: Fabrice
-version: 0.2.0
-date-released: 2026-12-11
+version: 0.3.1
+date-released: 2026-12-21
 repository-code: "https://github.com/roncofaber/congrust"
 license:
   - MIT
