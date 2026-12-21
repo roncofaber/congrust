@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Fits of collinear or nearly collinear atoms no longer return a wrong rotation on rare occasions.
+- `CommonSearch` fits collinear matched atoms by least squares and no longer loses pairs to a poor fit.
+- `PeriodicAlign` with `symmetries` no longer treats slightly unequal short axes as equal in strongly elongated cells, which gave a rotation that was not orthogonal.
+
 ## [0.3.0] - 2026-12-11
 
 ### Breaking

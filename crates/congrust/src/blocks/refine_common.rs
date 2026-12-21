@@ -1,5 +1,5 @@
 use crate::alignment::Source;
-use crate::blocks::geometry::{centroid, cross, norm, rotate_point, sub};
+use crate::blocks::geometry::{centroid, cross, dot, norm, rotate_point, sub};
 use crate::blocks::groups::Groups;
 use crate::blocks::kabsch::fit_centered;
 use crate::blocks::partial::{self, assign};
@@ -49,24 +49,19 @@ fn apply(rotation: &Rotation, s: f64, p: Point) -> Point {
     rotate_point(rotation, s, p)
 }
 
-/// Index of the point farthest from the first one and the unit-free axis towards it, or `None` when all points coincide.
-fn principal_axis(points: &[Point]) -> Option<(usize, Point)> {
-    let (q, d) = points
-        .iter()
-        .enumerate()
-        .map(|(i, &p)| (i, norm(sub(p, points[0]))))
-        .fold((0, 0.0), |best, x| if x.1 > best.1 { x } else { best });
-    (d > MIN_AXIS).then(|| (q, sub(points[q], points[0])))
-}
-
 fn is_collinear(points: &[Point]) -> bool {
-    let Some((_, u)) = principal_axis(points) else {
-        return true;
-    };
-    let n = norm(u);
-    points
+    let (u, n) = points
         .iter()
-        .all(|&p| norm(cross(sub(p, points[0]), u)) <= COLLINEAR * n * n)
+        .map(|&p| sub(p, points[0]))
+        .map(|d| (d, norm(d)))
+        .fold(
+            ([0.0; 3], 0.0),
+            |best, x| if x.1 > best.1 { x } else { best },
+        );
+    n <= MIN_AXIS
+        || points
+            .iter()
+            .all(|&p| norm(cross(sub(p, points[0]), u)) <= COLLINEAR * n * n)
 }
 
 #[derive(Clone, Copy)]
@@ -76,11 +71,56 @@ struct Placed {
     matched_centroid: Point,
 }
 
-/// Fits the pairs: Kabsch for three or more non-collinear pairs, the minimal rotation of the pair axis (keeping the turn about it of `current`) for two pairs or a line, translation only for one pair or coincident atoms.
+/// Minimal change of `current` that fits centered points best when one of the sets is a line, which leaves the turn about it free: the dominant pair of directions of the correlation, by power iteration from the line. `None` when the sets define no direction.
+fn fit_axis(
+    ac: &[Point],
+    bc: &[Point],
+    b_is_line: bool,
+    current: &Rotation,
+    s: f64,
+) -> Option<Rotation> {
+    let unit = |v: Point| {
+        let n = norm(v);
+        (n > MIN_AXIS).then(|| v.map(|x| x / n))
+    };
+    let farthest = |points: &[Point]| {
+        unit(points.iter().fold(
+            [0.0; 3],
+            |best, &p| {
+                if norm(p) > norm(best) {
+                    p
+                } else {
+                    best
+                }
+            },
+        ))
+    };
+    let image = |axis: Point, from: &[Point], to: &[Point]| {
+        let mut sum = [0.0; 3];
+        for (p, q) in from.iter().zip(to) {
+            let along = dot(*p, axis);
+            for (x, y) in sum.iter_mut().zip(q) {
+                *x += along * y;
+            }
+        }
+        unit(sum)
+    };
+    let v = if b_is_line {
+        image(farthest(bc)?, bc, ac)?
+    } else {
+        farthest(ac)?
+    };
+    let u = image(v, ac, bc)?;
+    let v = image(u, bc, ac)?;
+    Some(matmul(&rotation_between(apply(current, s, u), v), current))
+}
+
+/// Fits the pairs, weighted by `weights` when given: Kabsch for three or more non-collinear pairs, the best rotation of the pair axis (keeping the turn about it of `current`) for two pairs or a line, translation only for one pair or coincident atoms.
 fn place(
     a: &[Point],
     b: &[Point],
     pairs: &[(u32, u32)],
+    weights: Option<&[f64]>,
     current: &Rotation,
     inverted: bool,
     bufs: (&mut Vec<Point>, &mut Vec<Point>),
@@ -90,76 +130,46 @@ fn place(
     ac.extend(pairs.iter().map(|&(i, _)| a[i as usize]));
     bc.clear();
     bc.extend(pairs.iter().map(|&(_, j)| b[j as usize]));
-    let a_centroid = centroid(ac);
-    let matched_centroid = centroid(bc);
-    let s = sign(inverted);
-    let rotation = if pairs.len() >= 3 && !is_collinear(ac) && !is_collinear(bc) {
-        for p in ac.iter_mut() {
-            *p = sub(*p, a_centroid);
+    let b_is_line = is_collinear(bc);
+    let line = pairs.len() < 3 || b_is_line || is_collinear(ac);
+    let mean = |points: &[Point]| match weights {
+        None => centroid(points),
+        Some(weights) => {
+            let total: f64 = weights.iter().sum();
+            std::array::from_fn(|k| {
+                points
+                    .iter()
+                    .zip(weights)
+                    .map(|(p, w)| w * p[k])
+                    .sum::<f64>()
+                    / total
+            })
         }
-        for p in bc.iter_mut() {
-            *p = sub(*p, matched_centroid);
+    };
+    let (a_centroid, matched_centroid) = (mean(ac), mean(bc));
+    for p in ac.iter_mut() {
+        *p = sub(*p, a_centroid);
+    }
+    for p in bc.iter_mut() {
+        *p = sub(*p, matched_centroid);
+    }
+    if let Some(weights) = weights {
+        for ((p, q), w) in ac.iter_mut().zip(bc.iter_mut()).zip(weights) {
+            let root = w.sqrt();
+            *p = p.map(|x| root * x);
+            *q = q.map(|x| root * x);
         }
-        fit_centered(ac, bc, inverted).0
+    }
+    let rotation = if line {
+        fit_axis(ac, bc, b_is_line, current, sign(inverted)).unwrap_or(*current)
     } else {
-        let axis = principal_axis(bc).and_then(|(q, u)| {
-            let v = sub(ac[q], ac[0]);
-            (norm(v) > MIN_AXIS).then_some((u, v))
-        });
-        match axis {
-            Some((u, v)) => {
-                let image = apply(current, s, u);
-                matmul(&rotation_between(image, v), current)
-            }
-            None => *current,
-        }
+        fit_centered(ac, bc, inverted).0
     };
     Placed {
         rotation,
         a_centroid,
         matched_centroid,
     }
-}
-
-/// Kabsch fit of the pairs weighted by `weights`, or `None` for fewer than three pairs or a collinear set.
-fn place_weighted(
-    a: &[Point],
-    b: &[Point],
-    pairs: &[(u32, u32)],
-    weights: &[f64],
-    inverted: bool,
-    bufs: (&mut Vec<Point>, &mut Vec<Point>),
-) -> Option<Placed> {
-    let (ac, bc) = bufs;
-    ac.clear();
-    ac.extend(pairs.iter().map(|&(i, _)| a[i as usize]));
-    bc.clear();
-    bc.extend(pairs.iter().map(|&(_, j)| b[j as usize]));
-    if pairs.len() < 3 || is_collinear(ac) || is_collinear(bc) {
-        return None;
-    }
-    let total: f64 = weights.iter().sum();
-    let mean = |points: &[Point]| -> Point {
-        std::array::from_fn(|k| {
-            points
-                .iter()
-                .zip(weights)
-                .map(|(p, w)| w * p[k])
-                .sum::<f64>()
-                / total
-        })
-    };
-    let (a_centroid, matched_centroid) = (mean(ac), mean(bc));
-    for ((p, q), w) in ac.iter_mut().zip(bc.iter_mut()).zip(weights) {
-        let root = w.sqrt();
-        *p = sub(*p, a_centroid).map(|x| root * x);
-        *q = sub(*q, matched_centroid).map(|x| root * x);
-    }
-    Some(Placed {
-        rotation: fit_centered(ac, bc, inverted).0,
-        a_centroid,
-        matched_centroid,
-    })
 }
 
 fn residual2(a: &[Point], b: &[Point], pair: (u32, u32), placed: &Placed, s: f64) -> f64 {
@@ -250,6 +260,7 @@ pub fn iterate(
                 a,
                 b,
                 &pairs,
+                None,
                 &placed.rotation,
                 inverted,
                 (a_centered, b_centered),
@@ -288,6 +299,7 @@ pub fn iterate(
             a,
             b,
             &pairs,
+            None,
             &placed.rotation,
             inverted,
             (a_centered, b_centered),
@@ -297,15 +309,19 @@ pub fn iterate(
         .as_ref()
         .map_or(0, |(wide, _): &(Vec<_>, _)| wide.len())
         .max(pairs.len());
-    if lost.len() > most {
+    if lost.len() > most && lost.len() >= 3 {
         let mut weights = vec![1.0; lost.len()];
         let mut best = most;
         for _ in 0..REWEIGHT_ROUNDS {
-            let Some(trial) =
-                place_weighted(a, b, &lost, &weights, inverted, (a_centered, b_centered))
-            else {
-                break;
-            };
+            let trial = place(
+                a,
+                b,
+                &lost,
+                Some(&weights),
+                &placed.rotation,
+                inverted,
+                (a_centered, b_centered),
+            );
             let d: Vec<f64> = lost
                 .iter()
                 .map(|&pair| residual2(a, b, pair, &trial, s).sqrt())
@@ -338,6 +354,7 @@ pub fn iterate(
             a,
             b,
             &wide,
+            None,
             &at.rotation,
             inverted,
             (a_centered, b_centered),
@@ -631,6 +648,41 @@ mod tests {
             sum += r * r;
         }
         assert!((sum.sqrt() - fit.distance).abs() < 1e-12);
+    }
+
+    #[test]
+    fn collinear_pairs_are_fitted_by_least_squares() {
+        let line: Vec<Point> = [0.0, 1.0, 2.5, 3.5].map(|x| [x, 0.0, 0.0]).to_vec();
+        let bent = vec![
+            [0.0, 0.12, 0.0],
+            [1.0, -0.1, 0.05],
+            [2.5, 0.0, -0.1],
+            [3.5, 0.15, 0.0],
+        ];
+        let g = Groups::single(4);
+        for (a, b) in [(&line, &bent), (&bent, &line)] {
+            let fit = iterate(
+                a,
+                b,
+                &g,
+                &g,
+                0.3,
+                rot(2, 5.0),
+                false,
+                [0.0; 3],
+                50,
+                false,
+                &mut CommonWorkspace::default(),
+            )
+            .unwrap();
+            assert_eq!(fit.pairs.len(), 4);
+            let best = crate::blocks::kabsch::fit(a, b, false).unwrap().distance();
+            assert!(
+                (fit.distance - best).abs() < 1e-9,
+                "{} vs {best}",
+                fit.distance
+            );
+        }
     }
 
     #[test]

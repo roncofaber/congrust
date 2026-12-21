@@ -1,7 +1,6 @@
 use crate::alignment::{Alignment, Permutation, Source};
 use crate::blocks::geometry::{centered, check_finite, check_magnitude};
 use crate::{Error, Point, Result};
-use nalgebra::{Matrix4, SymmetricEigen};
 
 type Rot = [[f64; 3]; 3];
 type Key = [[f64; 4]; 4];
@@ -10,6 +9,7 @@ const NEWTON_MAX_ITER: usize = 50;
 const NEWTON_TOL: f64 = 1e-14;
 const GAP_MIN: f64 = 1e-2;
 const ADJUGATE_MIN: f64 = 1e-6;
+const JACOBI_MAX_SWEEPS: usize = 30;
 
 fn correlation(reference: &[Point], target: &[Point], s: f64) -> Rot {
     let mut c = [[0.0; 3]; 3];
@@ -85,6 +85,43 @@ fn direct_distance(reference: &[Point], target: &[Point], rotation: &Rot, s: f64
     sq.sqrt()
 }
 
+/// Eigenvector of the largest eigenvalue by cyclic Jacobi rotations. The QR iteration of nalgebra's `SymmetricEigen` can return vectors that are not eigenvectors when eigenvalues coincide to rounding, as they do for collinear points.
+fn top_eigenvector(mut a: Key) -> [f64; 4] {
+    let mut v: Key = std::array::from_fn(|i| std::array::from_fn(|j| f64::from(i == j)));
+    let largest = a.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let negligible = 0.1 * f64::EPSILON * largest;
+    for _ in 0..JACOBI_MAX_SWEEPS {
+        let mut rotated = false;
+        for p in 0..3 {
+            for q in p + 1..4 {
+                if a[p][q].abs() <= negligible {
+                    continue;
+                }
+                rotated = true;
+                let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+                let t = 1f64.copysign(theta) / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let s = t * c;
+                for row in a.iter_mut().chain(v.iter_mut()) {
+                    (row[p], row[q]) = (c * row[p] - s * row[q], s * row[p] + c * row[q]);
+                }
+                for k in 0..4 {
+                    (a[p][k], a[q][k]) = (c * a[p][k] - s * a[q][k], s * a[p][k] + c * a[q][k]);
+                }
+                a[p][q] = 0.0;
+                a[q][p] = 0.0;
+            }
+        }
+        if !rotated {
+            break;
+        }
+    }
+    let best = (0..4)
+        .max_by(|&i, &j| a[i][i].total_cmp(&a[j][j]))
+        .unwrap_or(0);
+    v.map(|row| row[best])
+}
+
 pub(crate) fn fit_centered(reference: &[Point], target: &[Point], inverted: bool) -> (Rot, f64) {
     fit_centered_qcp(reference, target, inverted)
         .unwrap_or_else(|| fit_centered_eigen(reference, target, inverted))
@@ -97,13 +134,8 @@ pub(crate) fn fit_centered_eigen(
 ) -> (Rot, f64) {
     debug_assert_eq!(reference.len(), target.len());
     let s = if inverted { -1.0 } else { 1.0 };
-    let k = key_matrix(&correlation(reference, target, s));
-    let eig = SymmetricEigen::new(Matrix4::from_fn(|i, j| k[i][j]));
-    let best = (0..4)
-        .max_by(|&i, &j| eig.eigenvalues[i].total_cmp(&eig.eigenvalues[j]))
-        .unwrap_or(0);
-    let q = eig.eigenvectors.column(best);
-    let rotation = rotation_from_quaternion([q[0], q[1], q[2], q[3]]);
+    let key = key_matrix(&correlation(reference, target, s));
+    let rotation = rotation_from_quaternion(top_eigenvector(key));
     (rotation, direct_distance(reference, target, &rotation, s))
 }
 
@@ -571,6 +603,20 @@ mod tests {
                 assert_eq!(distance, ed);
                 assert_abs_diff_eq!(det(&rotation), 1.0, epsilon = 1e-12);
             }
+        }
+    }
+
+    /// The top eigenvalue of the key matrix is double for a line, up to rounding.
+    #[test]
+    fn exact_copies_of_a_line_fit_exactly() {
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(11);
+        for trial in 0..20000 {
+            let [r, q] = [(); 2].map(|_| random_rotation(&mut rng));
+            let line: Vec<Point> = (0..6).map(|k| [1.28 * f64::from(k), 0.0, 0.0]).collect();
+            let reference = transformed(&line, &r, 1.0, [1.0, -2.0, 0.5]);
+            let target = transformed(&line, &q, 1.0, [-0.3, 0.7, 2.0]);
+            let distance = fit(&reference, &target, false).unwrap().distance();
+            assert!(distance < 1e-10, "trial {trial}: {distance}");
         }
     }
 
