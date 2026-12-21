@@ -10,8 +10,8 @@ pub struct Workspace {
     path: Vec<usize>,
     row_of_col: Vec<usize>,
     col_of_row: Vec<usize>,
-    remaining: Vec<usize>,
-    visited_cols: Vec<usize>,
+    /// Columns reached by the current path search: the column, its path length and its dual.
+    visited: Vec<(usize, f64, f64)>,
     pub(crate) cost: Vec<f64>,
     group_v: Vec<Vec<f64>>,
     pub(crate) chosen: Vec<u32>,
@@ -40,7 +40,6 @@ impl Workspace {
         self.row_of_col.resize(n_cols, UNASSIGNED);
         self.col_of_row.clear();
         self.col_of_row.resize(n_rows, UNASSIGNED);
-        self.visited_cols.clear();
     }
 }
 
@@ -138,6 +137,25 @@ pub(crate) fn cost_bound(n_rows: usize, n_cols: usize) -> f64 {
     f64::MAX / (2.0 * (n_rows as f64 + n_cols as f64))
 }
 
+/// Smallest entry and its first position, or `None` when none is below infinity.
+fn first_min(values: &[f64]) -> Option<(usize, f64)> {
+    let smaller = |a: f64, b: f64| if b < a { b } else { a };
+    let (chunks, rest) = values.as_chunks::<4>();
+    let lanes = chunks.iter().fold([f64::INFINITY; 4], |m, c| {
+        std::array::from_fn(|k| smaller(m[k], c[k]))
+    });
+    let min = lanes
+        .iter()
+        .chain(rest)
+        .fold(f64::INFINITY, |m, &x| smaller(m, x));
+    if min == f64::INFINITY {
+        return None;
+    }
+    let at = values.iter().position(|&x| x == min)?;
+    Some((at, values[at]))
+}
+
+/// Dijkstra step of the assignment: the cheapest alternating path from row `start` to a free column. Every pass runs over all columns so that it vectorizes; a visited column gets the dual -infinity, which keeps it from being improved, and an infinite distance, which keeps it from being chosen, until the end.
 fn shortest_augmenting_path(
     ws: &mut Workspace,
     cost: &[f64],
@@ -150,53 +168,61 @@ fn shortest_augmenting_path(
         shortest,
         path,
         row_of_col,
-        remaining,
-        visited_cols,
+        visited,
         ..
     } = ws;
-    shortest.fill(f64::INFINITY);
-    remaining.clear();
-    remaining.extend(0..n_cols);
-    visited_cols.clear();
-
-    let mut min_val = 0.0;
-    let mut row = start;
-    loop {
-        let row_cost = &cost[row * n_cols..(row + 1) * n_cols];
-        let offset = min_val - u[row];
-        let mut best_pos = UNASSIGNED;
-        let mut best_val = f64::INFINITY;
-        for (pos, &j) in remaining.iter().enumerate() {
-            let reduced = offset + row_cost[j] - v[j];
-            let s = &mut shortest[j];
-            if reduced < *s {
-                *s = reduced;
-                path[j] = row;
-            }
-            if *s < best_val {
-                best_val = *s;
-                best_pos = pos;
-            }
-        }
-        if best_pos == UNASSIGNED {
-            return Err(Error::InvalidCost("no free column is reachable".into()));
-        }
-        let best_col = remaining.remove(best_pos);
-        min_val = best_val;
-        visited_cols.push(best_col);
-        if row_of_col[best_col] == UNASSIGNED {
-            u[start] += min_val;
-            for &j in visited_cols.iter() {
-                let delta = min_val - shortest[j];
-                if j != best_col {
-                    u[row_of_col[j]] += delta;
-                }
-                v[j] -= delta;
-            }
-            return Ok(best_col);
-        }
-        row = row_of_col[best_col];
+    visited.clear();
+    let (v, shortest, path) = (
+        &mut v[..n_cols],
+        &mut shortest[..n_cols],
+        &mut path[..n_cols],
+    );
+    let offset = 0.0 - u[start];
+    let row_cost = &cost[start * n_cols..(start + 1) * n_cols];
+    for ((s, c), v) in shortest.iter_mut().zip(row_cost).zip(v.iter()) {
+        *s = offset + c - v;
     }
+    path.fill(start);
+    let sink = loop {
+        let Some((col, min_val)) = first_min(shortest) else {
+            break None;
+        };
+        visited.push((col, min_val, v[col]));
+        let row = row_of_col[col];
+        if row == UNASSIGNED {
+            break Some((col, min_val));
+        }
+        v[col] = f64::NEG_INFINITY;
+        shortest[col] = f64::INFINITY;
+        let offset = min_val - u[row];
+        let row_cost = &cost[row * n_cols..(row + 1) * n_cols];
+        for (((s, p), c), v) in shortest
+            .iter_mut()
+            .zip(path.iter_mut())
+            .zip(row_cost)
+            .zip(v.iter())
+        {
+            let reduced = offset + c - v;
+            let better = reduced < *s;
+            *s = if better { reduced } else { *s };
+            *p = if better { row } else { *p };
+        }
+    };
+    let Some((sink, min_val)) = sink else {
+        for &(j, _, dual) in visited.iter() {
+            v[j] = dual;
+        }
+        return Err(Error::InvalidCost("no free column is reachable".into()));
+    };
+    u[start] += min_val;
+    for &(j, reached, dual) in visited.iter() {
+        let delta = min_val - reached;
+        if j != sink {
+            u[row_of_col[j]] += delta;
+        }
+        v[j] = dual - delta;
+    }
+    Ok(sink)
 }
 
 fn augment(ws: &mut Workspace, sink: usize, start: usize) {

@@ -250,33 +250,44 @@ pub(super) fn ranked_pairs(
     limits: PairLimits,
 ) {
     pairs.clear();
+    let order = |a: &(f64, u32, u32), b: &(f64, u32, u32)| {
+        a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+    };
+    // Largest deviation that can still be among the kept pairs, lowered whenever the list is trimmed.
+    let mut cutoff = f64::INFINITY;
+    let mut trimmed = false;
     for (&p, &np) in near.iter().zip(near_norms) {
         if label_of(p) != wanted.0 {
             continue;
         }
         let bp = points[p as usize];
         let dp = (np - ri).abs();
-        if dp > limits.slack {
+        if dp > limits.slack || dp > cutoff {
             continue;
         }
         for (&q, &nq) in near.iter().zip(near_norms) {
             if p == q || label_of(q) != wanted.1 {
                 continue;
             }
-            let bq = points[q as usize];
             let dq = (nq - rj).abs();
-            let dd = (norm(sub(bp, bq)) - dij).abs();
-            if dq > limits.slack || dd > limits.slack {
+            if dq > limits.slack || dp + dq > cutoff {
+                continue;
+            }
+            let dd = (norm(sub(bp, points[q as usize])) - dij).abs();
+            if dd > limits.slack || dp + dq + dd > cutoff {
                 continue;
             }
             pairs.push((dp + dq + dd, p, q));
+            if limits.max_pairs > 0 && pairs.len() >= limits.max_pairs.saturating_mul(4) {
+                let (_, last, _) = pairs.select_nth_unstable_by(limits.max_pairs - 1, order);
+                cutoff = last.0;
+                pairs.truncate(limits.max_pairs);
+                trimmed = true;
+            }
         }
     }
-    if pairs.len() > limits.max_pairs {
-        let order = |a: &(f64, u32, u32), b: &(f64, u32, u32)| {
-            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
-        };
-        if limits.max_pairs > 0 {
+    if trimmed || pairs.len() > limits.max_pairs {
+        if limits.max_pairs > 0 && pairs.len() > limits.max_pairs {
             pairs.select_nth_unstable_by(limits.max_pairs - 1, order);
         }
         pairs.truncate(limits.max_pairs);

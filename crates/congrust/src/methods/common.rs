@@ -229,6 +229,8 @@ pub struct CommonSearchWorkspace {
 #[derive(Debug, Default)]
 struct Counting {
     order: Vec<(f64, u32)>,
+    /// (reference, target) pairs that some rotation about the origin can bring within the tolerance.
+    reachable: Vec<(u32, u32)>,
     hits: Vec<(f64, u32, u32)>,
     taken_reference: Vec<bool>,
     taken_target: Vec<bool>,
@@ -1058,6 +1060,13 @@ impl<'a> Run<'a> {
         ws.env_ids.clear();
         ws.env_ids
             .extend(env.indices.iter().map(|&k| self.target_ids[k as usize]));
+        ws.counting.set_reachable(
+            &center.relative,
+            &self.ref_ids,
+            &ws.relative,
+            &ws.env_ids,
+            self.cfg.tolerance,
+        );
         let reach = center.r_nbr + 2.0 * self.cfg.tolerance;
         ws.near.clear();
         ws.near.extend((1..env.len() as u32).filter(|&p| {
@@ -1081,9 +1090,7 @@ impl<'a> Run<'a> {
         rotate_into(&mut ws.rotated, &rotation, s, &ws.relative);
         let (count, sum) = count_within(
             &center.relative,
-            &self.ref_ids,
             &ws.rotated,
-            &ws.env_ids,
             self.cfg.tolerance,
             &mut ws.counting,
         );
@@ -1238,42 +1245,59 @@ fn complement(sorted_or_not: &[u32], len: usize) -> Vec<u32> {
     (0..len as u32).filter(|&i| !taken[i as usize]).collect()
 }
 
-/// Greedy one-to-one matching of same-id atoms within `tolerance`, nearest pairs first with ties by index. By the triangle inequality, only atoms whose distances from the origin differ by at most `tolerance` can match; returns the number of pairs and the sum of their squared distances.
+impl Counting {
+    /// Lists the same-id pairs whose distances from the origin differ by at most `tolerance`. By the triangle inequality no other pair can match, whatever the rotation.
+    fn set_reachable(
+        &mut self,
+        reference: &[Point],
+        ref_ids: &[u32],
+        target: &[Point],
+        target_ids: &[u32],
+        tolerance: f64,
+    ) {
+        let Counting {
+            order, reachable, ..
+        } = self;
+        order.clear();
+        order.extend(target.iter().enumerate().map(|(e, t)| (norm(*t), e as u32)));
+        order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        reachable.clear();
+        for (a, r) in reference.iter().enumerate() {
+            let ra = norm(*r);
+            let margin = tolerance * (1.0 + 1e-9) + 1e-12 * ra;
+            let lo = order.partition_point(|x| x.0 < ra - margin);
+            reachable.extend(
+                order[lo..]
+                    .iter()
+                    .take_while(|x| x.0 <= ra + margin)
+                    .filter(|x| ref_ids[a] == target_ids[x.1 as usize])
+                    .map(|x| (a as u32, x.1)),
+            );
+        }
+    }
+}
+
+/// Greedy one-to-one matching within `tolerance` of the pairs listed by `set_reachable` for the unrotated `target`, nearest pairs first with ties by index; returns the number of pairs and the sum of their squared distances.
 fn count_within(
     reference: &[Point],
-    ref_ids: &[u32],
     target: &[Point],
-    target_ids: &[u32],
     tolerance: f64,
     scratch: &mut Counting,
 ) -> (usize, f64) {
     let Counting {
-        order,
+        reachable,
         hits,
         taken_reference: taken_ref,
         taken_target,
+        ..
     } = scratch;
     let tol2 = tolerance * tolerance;
     hits.clear();
-    order.clear();
-    order.extend(target.iter().enumerate().map(|(e, t)| (norm(*t), e as u32)));
-    order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
-    for (a, r) in reference.iter().enumerate() {
-        let ra = norm(*r);
-        let margin = tolerance * (1.0 + 1e-9) + 1e-12 * ra;
-        let lo = order.partition_point(|x| x.0 < ra - margin);
-        for &(re, e) in &order[lo..] {
-            if re > ra + margin {
-                break;
-            }
-            let (e, t) = (e as usize, &target[e as usize]);
-            if ref_ids[a] != target_ids[e] {
-                continue;
-            }
-            let d2: f64 = (0..3).map(|k| (r[k] - t[k]).powi(2)).sum();
-            if d2 <= tol2 {
-                hits.push((d2, a as u32, e as u32));
-            }
+    for &(a, e) in reachable.iter() {
+        let (r, t) = (&reference[a as usize], &target[e as usize]);
+        let d2: f64 = (0..3).map(|k| (r[k] - t[k]).powi(2)).sum();
+        if d2 <= tol2 {
+            hits.push((d2, a, e));
         }
     }
     hits.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
@@ -1356,14 +1380,8 @@ mod tests {
             let ref_ids: Vec<u32> = reference.iter().map(|_| rng.gen_range(0..2)).collect();
             let target_ids: Vec<u32> = target.iter().map(|_| rng.gen_range(0..2)).collect();
             for tolerance in [0.0, 0.15, 0.3, 0.45] {
-                let pruned = count_within(
-                    &reference,
-                    &ref_ids,
-                    &target,
-                    &target_ids,
-                    tolerance,
-                    &mut scratch,
-                );
+                scratch.set_reachable(&reference, &ref_ids, &target, &target_ids, tolerance);
+                let pruned = count_within(&reference, &target, tolerance, &mut scratch);
                 let plain =
                     count_within_unpruned(&reference, &ref_ids, &target, &target_ids, tolerance);
                 assert_eq!((pruned.0, pruned.1.to_bits()), (plain.0, plain.1.to_bits()));

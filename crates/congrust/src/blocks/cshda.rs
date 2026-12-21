@@ -3,14 +3,16 @@ use crate::blocks::groups::Groups;
 use crate::Permutation;
 use crate::{Error, Point, Result};
 
+/// Pairs sorted at a time per atom still to match.
+const CHUNK_PER_ATOM: usize = 4;
+
 #[derive(Debug, Default, Clone)]
 pub struct Workspace {
+    #[cfg(test)]
     pairs: Vec<(f64, u32, u32)>,
     taken_reference: Vec<bool>,
     taken_target: Vec<bool>,
-    d2: Vec<f64>,
-    holder: Vec<u32>,
-    prop: Vec<(f64, u32)>,
+    keys: Vec<u128>,
 }
 
 #[cfg(test)]
@@ -50,108 +52,19 @@ pub fn distance_below(
     threshold: f64,
 ) -> Result<Option<f64>> {
     validate(reference, target, reference_groups, target_groups)?;
-    let finite = reference
-        .iter()
-        .chain(target)
-        .all(|p| p.iter().all(|x| x.is_finite()));
-    if !finite || !threshold.is_finite() {
-        let h = run(reference, target, reference_groups, target_groups, ws, None)?;
-        return Ok((h < threshold).then_some(h));
-    }
-    Ok(deferred_below(
+    let limit = threshold * threshold * (1.0 + 1e-12);
+    let h = closest_first(
         reference,
         target,
         reference_groups,
         target_groups,
         ws,
-        threshold,
-    ))
+        limit,
+    );
+    Ok(h.filter(|&h| h < threshold))
 }
 
-/// Inputs must be validated and finite, and `threshold` finite. Rows propose in (d2, j) order and a target keeps the proposer with the smaller (d2, i). Both orders come from the strict order (d2, i, j) on pairs, so the stable matching is unique and equals the closest-pair-first matching of `run`.
-fn deferred_below(
-    reference: &[Point],
-    target: &[Point],
-    reference_groups: &Groups,
-    target_groups: &Groups,
-    ws: &mut Workspace,
-    threshold: f64,
-) -> Option<f64> {
-    let limit = threshold * threshold * (1.0 + 1e-12);
-    let Workspace {
-        taken_target,
-        d2,
-        holder,
-        prop,
-        ..
-    } = ws;
-    d2.clear();
-    // Every reference atom ends at least as far as its nearest same-group target atom.
-    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
-        for &i in rm {
-            let r = reference[i as usize];
-            let mut near = f64::INFINITY;
-            for &j in tm {
-                let t = target[j as usize];
-                let d = (0..3).map(|c| (r[c] - t[c]).powi(2)).sum::<f64>();
-                near = near.min(d);
-                d2.push(d);
-            }
-            if near.sqrt() >= threshold {
-                return None;
-            }
-        }
-    }
-    taken_target.clear();
-    taken_target.resize(target.len(), false);
-    let mut worst = 0.0_f64;
-    let mut offset = 0;
-    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
-        let nt = tm.len();
-        let block = &d2[offset..offset + rm.len() * nt];
-        offset += block.len();
-        holder.clear();
-        holder.resize(nt, u32::MAX);
-        prop.clear();
-        prop.resize(rm.len(), (0.0, u32::MAX));
-        for start in 0..rm.len() {
-            let mut a = start;
-            loop {
-                let (cd, cb) = prop[a];
-                let mut next: Option<(f64, usize)> = None;
-                for (b, &d) in block[a * nt..(a + 1) * nt].iter().enumerate() {
-                    let later = cb == u32::MAX || d > cd || (d == cd && tm[b] > tm[cb as usize]);
-                    if later
-                        && d <= limit
-                        && next.is_none_or(|(nd, nb)| d < nd || (d == nd && tm[b] < tm[nb]))
-                    {
-                        next = Some((d, b));
-                    }
-                }
-                let (d, b) = next?;
-                prop[a] = (d, b as u32);
-                let h = holder[b];
-                if h == u32::MAX {
-                    holder[b] = a as u32;
-                    break;
-                }
-                let hd = prop[h as usize].0;
-                if d < hd || (d == hd && rm[a] < rm[h as usize]) {
-                    holder[b] = a as u32;
-                    a = h as usize;
-                }
-            }
-        }
-        for &(d, b) in prop.iter() {
-            taken_target[tm[b as usize] as usize] = true;
-            worst = worst.max(d);
-        }
-    }
-    let h = worst.sqrt();
-    (h < threshold).then_some(h)
-}
-
-/// The Hausdorff distance of `assign` without building the permutation, for scoring many candidates without allocating.
+/// The Hausdorff distance of the closest-pair-first assignment, without its permutation.
 pub fn distance(
     reference: &[Point],
     target: &[Point],
@@ -159,7 +72,100 @@ pub fn distance(
     target_groups: &Groups,
     ws: &mut Workspace,
 ) -> Result<f64> {
-    run(reference, target, reference_groups, target_groups, ws, None)
+    validate(reference, target, reference_groups, target_groups)?;
+    Ok(closest_first(
+        reference,
+        target,
+        reference_groups,
+        target_groups,
+        ws,
+        f64::INFINITY,
+    )
+    .unwrap_or(f64::INFINITY))
+}
+
+/// Matches the closest pair of free atoms first, ties by reference and then target index, using only pairs of squared distance up to `limit`; None when an atom of the reference is left over. The pairs are ordered a chunk at a time, and those of matched atoms are dropped in between, so most are never sorted. A squared distance is not negative, so its bits order as its value and a key holds the pair as (distance, reference, target).
+fn closest_first(
+    reference: &[Point],
+    target: &[Point],
+    reference_groups: &Groups,
+    target_groups: &Groups,
+    ws: &mut Workspace,
+    limit: f64,
+) -> Option<f64> {
+    let Workspace {
+        taken_reference,
+        taken_target,
+        keys,
+        ..
+    } = ws;
+    taken_reference.clear();
+    taken_reference.resize(reference.len(), false);
+    taken_target.clear();
+    taken_target.resize(target.len(), false);
+    let mut worst = 0.0_f64;
+    // Without a limit a pair at a NaN distance is kept, ordered last; public calls reject such coordinates.
+    let unlimited = limit == f64::INFINITY;
+    for (rm, tm) in reference_groups.iter().zip(target_groups.iter()) {
+        let most = rm.len() * tm.len();
+        if keys.len() < most {
+            keys.resize(most, 0);
+        }
+        let mut len = 0;
+        for &i in rm {
+            let r = reference[i as usize];
+            let row = len;
+            for &j in tm {
+                let t = target[j as usize];
+                let (x, y, z) = (r[0] - t[0], r[1] - t[1], r[2] - t[2]);
+                let d2 = x * x + y * y + z * z;
+                keys[len] = u128::from(d2.to_bits()) << 64 | u128::from(i) << 32 | u128::from(j);
+                len += usize::from(unlimited | (d2 <= limit));
+            }
+            if len == row {
+                return None;
+            }
+        }
+        let mut pairs = &mut keys[..len];
+        let mut left = rm.len();
+        while left > 0 {
+            if pairs.is_empty() {
+                return None;
+            }
+            let chunk = CHUNK_PER_ATOM * left;
+            let rest = if pairs.len() > 2 * chunk {
+                pairs.select_nth_unstable(chunk - 1);
+                let (head, rest) = pairs.split_at_mut(chunk);
+                pairs = head;
+                rest
+            } else {
+                &mut []
+            };
+            pairs.sort_unstable();
+            for &key in pairs.iter() {
+                let (i, j) = ((key >> 32) as u32 as usize, key as u32 as usize);
+                if taken_reference[i] || taken_target[j] {
+                    continue;
+                }
+                taken_reference[i] = true;
+                taken_target[j] = true;
+                worst = worst.max(f64::from_bits((key >> 64) as u64));
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+            let mut kept = 0;
+            for k in 0..rest.len() {
+                let key = rest[k];
+                let (i, j) = ((key >> 32) as u32 as usize, key as u32 as usize);
+                rest[kept] = key;
+                kept += usize::from(!taken_reference[i] & !taken_target[j]);
+            }
+            pairs = &mut rest[..kept];
+        }
+    }
+    Some(worst.sqrt())
 }
 
 fn validate(
@@ -200,6 +206,8 @@ fn validate(
     Ok(())
 }
 
+/// The definition of the assignment: every pair in order. The tests hold `closest_first` to it.
+#[cfg(test)]
 fn run(
     reference: &[Point],
     target: &[Point],

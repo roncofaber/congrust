@@ -54,7 +54,9 @@ pub(crate) fn lattice_ops(cell: &Cell, invert: bool) -> Vec<LatticeOp> {
             g[i][j] = dot(l[i], l[j]);
         }
     }
-    let scale = g.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    // Relative to the two axes compared, so that a long axis does not loosen the test of the short ones.
+    let tol: [[f64; 3]; 3] =
+        std::array::from_fn(|i| std::array::from_fn(|j| METRIC_TOL * (g[i][i] * g[j][j]).sqrt()));
     const DIGITS: [i32; 3] = [0, 1, -1];
     let mut ops = Vec::new();
     for code in 0..3usize.pow(9) {
@@ -77,8 +79,7 @@ pub(crate) fn lattice_ops(cell: &Cell, invert: bool) -> Vec<LatticeOp> {
             [mf[0][2], mf[1][2], mf[2][2]],
         ];
         let p = mat_mul(&mat_mul(&mf, &g), &mt);
-        let preserved =
-            (0..3).all(|i| (0..3).all(|j| (p[i][j] - g[i][j]).abs() <= METRIC_TOL * scale));
+        let preserved = (0..3).all(|i| (0..3).all(|j| (p[i][j] - g[i][j]).abs() <= tol[i][j]));
         if !preserved {
             continue;
         }
@@ -152,6 +153,12 @@ mod tests {
         let c = Cell::new([[4.0, 0.0, 0.0], [-2.0, 4.0 * h, 0.0], [0.0, 0.0, 6.0]]).unwrap();
         assert_eq!(symmetry_ops(&c, true).len(), 24);
         assert_eq!(symmetry_ops(&c, false).len(), 12);
+    }
+
+    #[test]
+    fn long_axis_does_not_equate_unequal_short_axes() {
+        assert_eq!(symmetry_ops(&cell([5.0, 5.0001, 500.0]), true).len(), 8);
+        assert_eq!(symmetry_ops(&cell([5.0, 5.0, 500.0]), true).len(), 16);
     }
 
     #[test]
