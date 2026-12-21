@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- `FrameAlign`, `MotifSearch` and `CommonSearch` are faster, with identical results.
+
 ### Fixed
 
 - Fits of collinear or nearly collinear atoms no longer return a wrong rotation on rare occasions.
